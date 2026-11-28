@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback, Fragment } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { uiZoom } from "@/lib/uiZoom";
+import DawProjectSwitcher from "@/components/DawProjectSwitcher";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
 import WaveSurfer from "wavesurfer.js";
@@ -1122,13 +1123,17 @@ export default function DAWPage() {
       {/* ── Header ── */}
       <div className="md:h-[72px] px-4 md:px-8 py-3 md:py-0 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-0 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
         <div className="flex items-center gap-2 md:gap-3 min-w-0">
-          <h1 className="text-lg md:text-2xl font-bold truncate" style={{ color: "var(--text)" }}>Producer Workspace</h1>
+          <h1 className="text-lg md:text-2xl font-bold truncate flex-shrink-0" style={{ color: "var(--text)" }}>
+            <span className="hidden sm:inline">Producer Workspace</span><span className="sm:hidden">DAW</span>
+          </h1>
           {isStemsProject && (
             <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border flex-shrink-0"
               style={{ color: trackColor, borderColor: trackColor + "40", backgroundColor: trackColor + "15" }}>
               Stems
             </span>
           )}
+          {/* Switch to another DAW project without leaving the workspace */}
+          <DawProjectSwitcher currentId={String(params.id)} currentName={project.name} accent={trackColor} />
         </div>
         <div className="flex items-center gap-2">
           {exportStatus && <span className="text-xs md:text-sm" style={{ color: exportStatus.includes("✓") ? trackColor : masterColor }}>{exportStatus}</span>}

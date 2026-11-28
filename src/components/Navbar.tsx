@@ -26,6 +26,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
+  const [dawAllowed, setDawAllowed] = useState(false); // Pro / Studio / admin / super_user
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const [notifOpen, setNotifOpen] = useState(false);
@@ -50,8 +51,10 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       if (data.user?.email) setUserEmail(data.user.email);
       if (data.user?.id) {
         const { data: profile } = await supabase
-          .from("profiles").select("role").eq("id", data.user.id).single();
+          .from("profiles").select("role, plan").eq("id", data.user.id).single();
         if (profile?.role === "admin") setIsAdmin(true);
+        const unrestricted = profile?.role === "admin" || profile?.role === "super_user";
+        if (unrestricted || (profile?.plan ?? "free") !== "free") setDawAllowed(true);
       }
     });
     loadNotifications();
@@ -152,7 +155,11 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     { href: "/projects", label: "Home" },
     { href: "/projects/list", label: "My Projects" },
     { href: "/projects/decoder", label: "Decoder" },
+    // DAW only for plans that include it
+    ...(dawAllowed ? [{ href: "/projects/daw", label: "DAW" }] : []),
   ];
+  const isActive = (href: string) =>
+    href === "/projects/daw" ? pathname === href || /^\/projects\/[^/]+\/daw$/.test(pathname ?? "") : pathname === href;
 
   const helpItems = [
     { href: "/projects/help/getting-started", label: "Getting started", Icon: Rocket },
@@ -164,7 +171,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   ];
 
   const iconBtn = "flex items-center justify-center w-8 h-8 md:w-9 md:h-9 rounded-lg border transition-colors";
-  const dropdownBase = "absolute right-0 top-full mt-2 rounded-xl overflow-hidden animate-fade-in z-50";
+  // Phones: full-width panel under the bar (anchored menus ran off-screen). md+: anchored to the icon.
+  const dropdownBase = "fixed left-3 right-3 top-16 md:absolute md:left-auto md:right-0 md:top-full md:mt-2 rounded-xl overflow-hidden animate-fade-in z-50";
   const dropdownStyle = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "0 8px 24px var(--shadow)" };
 
   return (
@@ -186,10 +194,10 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
               key={link.href}
               onClick={() => router.push(link.href)}
               className="text-sm font-medium transition-colors relative pb-1"
-              style={{ color: pathname === link.href ? accentColor : "var(--text-muted)" }}
+              style={{ color: isActive(link.href) ? accentColor : "var(--text-muted)" }}
             >
               {link.label}
-              {pathname === link.href && (
+              {isActive(link.href) && (
                 <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full"
                   style={{ backgroundColor: accentColor }} />
               )}
@@ -213,7 +221,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             </button>
 
             {notifOpen && (
-              <div className={`${dropdownBase} w-72 md:w-80`} style={dropdownStyle}>
+              <div className={`${dropdownBase} md:w-80`} style={dropdownStyle}>
                 <div className="px-4 py-3 flex items-center justify-between"
                   style={{ borderBottom: "1px solid var(--border)" }}>
                   <p className="text-sm font-semibold" style={{ color: "var(--text)" }}>Notifications</p>
@@ -290,7 +298,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             </button>
 
             {helpOpen && (
-              <div className={`${dropdownBase} w-56`} style={dropdownStyle}>
+              <div className={`${dropdownBase} md:w-56`} style={dropdownStyle}>
                 <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
                   <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">Help &amp; support</p>
                 </div>
@@ -321,7 +329,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             </button>
 
             {settingsOpen && (
-              <div className={`${dropdownBase} w-48`} style={dropdownStyle}>
+              <div className={`${dropdownBase} md:w-48`} style={dropdownStyle}>
                 <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
                   <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">Settings</p>
                 </div>
@@ -362,7 +370,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             </button>
 
             {dropdownOpen && (
-              <div className={`${dropdownBase} w-52`} style={dropdownStyle}>
+              <div className={`${dropdownBase} md:w-52`} style={dropdownStyle}>
                 <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>Signed in as</p>
                   <p className="text-sm truncate mt-0.5" style={{ color: "var(--text)" }}>{userEmail}</p>
@@ -430,12 +438,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
               key={link.href}
               onClick={() => { router.push(link.href); setMobileOpen(false); }}
               className="w-full flex items-center px-6 py-4 text-sm font-medium transition-colors"
-              style={{ color: pathname === link.href ? accentColor : "var(--text)" }}
+              style={{ color: isActive(link.href) ? accentColor : "var(--text)" }}
               onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
               onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
             >
               {link.label}
-              {pathname === link.href && (
+              {isActive(link.href) && (
                 <span className="ml-2 w-1.5 h-1.5 rounded-full flex-shrink-0"
                   style={{ backgroundColor: accentColor }} />
               )}
