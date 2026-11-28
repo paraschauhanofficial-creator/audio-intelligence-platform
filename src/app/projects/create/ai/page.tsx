@@ -173,7 +173,7 @@ export default function AIProjectPage() {
         <Navbar accentColor="#00B7FF" />
       </div>
 
-      <div className="relative z-10 max-w-3xl mx-auto px-8 py-12">
+      <div className="relative z-10 max-w-3xl xl:max-w-4xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
         <h2 className="text-4xl font-bold mb-3" style={{ color: "var(--text)" }}>Create AI Assisted Project</h2>
         <p className="mb-10" style={{ color: "var(--text-muted)" }}>Tell us about your project and let AI handle the production.</p>
 

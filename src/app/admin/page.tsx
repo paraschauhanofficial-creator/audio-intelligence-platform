@@ -212,7 +212,7 @@ export default function AdminPage() {
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
       <Navbar accentColor="#00B7FF" />
 
-      <div className="max-w-6xl mx-auto px-8 py-12">
+      <div className="max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
 
         <div className="flex items-center justify-between mb-8">
           <div>

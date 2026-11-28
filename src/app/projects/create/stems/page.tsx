@@ -263,7 +263,7 @@ export default function CreateStemsPage() {
   // ── UPLOAD PHASE ──────────────────────────────────────────────────────────
   if (phase === "upload") return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="h-[72px] border-b px-8 flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
+      <div className="h-[72px] border-b px-4 sm:px-8 flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
         <div>
           <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>New Stems Project</h1>
           <p className="text-xs mt-0.5" style={{ color: accentColor }}>{workflowLabel}</p>
@@ -378,7 +378,7 @@ export default function CreateStemsPage() {
 
   return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="h-[72px] border-b px-8 flex items-center justify-between flex-shrink-0" style={{ borderColor: "var(--border)" }}>
+      <div className="h-[72px] border-b px-4 sm:px-8 flex items-center justify-between flex-shrink-0" style={{ borderColor: "var(--border)" }}>
         <div>
           <h1 className="text-xl font-bold" style={{ color: "var(--text)" }}>Stem Identification</h1>
           <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>

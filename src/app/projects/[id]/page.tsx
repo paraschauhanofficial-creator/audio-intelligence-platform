@@ -1115,7 +1115,7 @@ const workflowLabel =
       <Navbar accentColor={accentColor} />
 
       {egressBlocked && (
-        <div className="px-8 py-3 text-center text-sm" style={{ backgroundColor: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
+        <div className="px-4 sm:px-8 py-3 text-center text-sm" style={{ backgroundColor: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
           You've hit your monthly preview/playback limit. It resets on the 1st of next month —{" "}
           <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">
             upgrade for more
@@ -1123,7 +1123,7 @@ const workflowLabel =
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto px-8 py-12">
+      <div className="max-w-7xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
 
         {/* Project Header */}
 
@@ -1754,9 +1754,9 @@ style={{
 
   {/* Frequency Spectrum Analysis */}
   <div className="rounded-2xl overflow-hidden border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-    <div className="flex items-center justify-between mb-4 px-6 pt-6">
-      <h3 className="text-xl font-semibold" style={{ color: "var(--text)" }}>Frequency Spectrum</h3>
-      <div className="flex items-center gap-4 pr-6">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4 px-4 sm:px-6 pt-5 sm:pt-6">
+      <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text)" }}>Frequency Spectrum</h3>
+      <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
               <div className="w-6 h-0.5 rounded-full" style={{ backgroundColor: accentColor }} />
               <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Original Mix</span>

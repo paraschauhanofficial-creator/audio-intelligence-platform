@@ -133,7 +133,7 @@ export default function NotificationsPage() {
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
       <Navbar accentColor="#00B7FF" />
 
-      <div className="max-w-3xl mx-auto px-8 py-12">
+      <div className="max-w-3xl xl:max-w-4xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
 
         <div className="flex items-center gap-3 mb-4">
           <button onClick={() => router.push("/projects")}
@@ -151,7 +151,7 @@ export default function NotificationsPage() {
           </div>
           {notifications.length > 0 && (
             <button onClick={deleteAll} disabled={clearingAll}
-              className="px-4 py-2 rounded-lg border text-sm font-semibold transition disabled:opacity-50"
+              className="px-3 sm:px-4 py-2 rounded-lg border text-sm font-semibold transition disabled:opacity-50 whitespace-nowrap flex-shrink-0"
               style={{ borderColor: "#FF6B4A40", color: "#FF6B4A" }}>
               {clearingAll ? "Deleting..." : "Delete all"}
             </button>

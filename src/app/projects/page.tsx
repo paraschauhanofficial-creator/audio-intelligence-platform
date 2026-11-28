@@ -31,6 +31,15 @@ const CARDS = [
     active: true,
   },
   {
+    id: "decoder",
+    title: "Decode a Track",
+    subtitle: "Decoder",
+    description: "Drop in any finished song and split it into vocals, drums, bass, guitar, piano and more — play, download and keep every stem.",
+    color: "#F0A500",
+    href: "/projects/decoder",
+    active: true,
+  },
+  {
   id: "instruments",
   title: "Generate Instruments",
   subtitle: "New",
@@ -272,6 +281,11 @@ export default function ProjectsPage() {
             .swiper-button-next::after {
               font-size: 11px;
               font-weight: bold;
+            }
+            /* Phones: swipe instead — the arrows would cover the next card */
+            @media (max-width: 639px) {
+              .swiper-button-prev,
+              .swiper-button-next { display: none !important; }
             }
             .swiper-button-disabled {
               opacity: 0 !important;

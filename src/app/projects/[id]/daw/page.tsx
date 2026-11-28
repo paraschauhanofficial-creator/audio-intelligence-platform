@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback, Fragment } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { uiZoom } from "@/lib/uiZoom";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
 import WaveSurfer from "wavesurfer.js";
@@ -783,8 +784,9 @@ export default function DAWPage() {
   // ─────────────────────────────────────────────────────────────────────────
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const w = rect.width - trackHeaderWidth;
-    const x = e.clientX - rect.left - trackHeaderWidth;
+    const z = uiZoom(); // screen px → layout px on scaled (2K–5K) screens
+    const w = rect.width / z - trackHeaderWidth;
+    const x = (e.clientX - rect.left) / z - trackHeaderWidth;
     if (x < 0) return;
     seekTo(Math.max(0, Math.min(1, x / w)));
   };
@@ -794,8 +796,8 @@ export default function DAWPage() {
   // ─────────────────────────────────────────────────────────────────────────
   const startResize = (e: React.MouseEvent) => {
     e.stopPropagation(); isDragging.current = true;
-    const sx = e.clientX; const sw = trackHeaderWidth;
-    const onMove = (e: MouseEvent) => { if (!isDragging.current) return; setTrackHeaderWidth(Math.max(120, Math.min(300, sw + (e.clientX - sx)))); };
+    const sx = e.clientX; const sw = trackHeaderWidth; const z = uiZoom();
+    const onMove = (e: MouseEvent) => { if (!isDragging.current) return; setTrackHeaderWidth(Math.max(120, Math.min(300, sw + (e.clientX - sx) / z))); };
     const onUp   = () => { isDragging.current = false; window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
     window.addEventListener("mousemove", onMove); window.addEventListener("mouseup", onUp);
   };
@@ -1108,7 +1110,7 @@ export default function DAWPage() {
     <div className="h-screen overflow-hidden flex flex-col" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
 
       {egressBlocked && (
-        <div className="px-8 py-3 text-center text-sm flex-shrink-0"
+        <div className="px-4 sm:px-8 py-3 text-center text-sm flex-shrink-0"
           style={{ backgroundColor: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
           You've hit your monthly preview/playback limit. It resets on the 1st of next month —{" "}
           <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">
@@ -1146,7 +1148,7 @@ export default function DAWPage() {
 
         {/* ── Session Bar ── */}
         <div className="grid grid-cols-2 md:grid-cols-[2fr_1fr_1fr_1fr_2fr] gap-2 md:gap-4 mb-3 md:mb-4 flex-shrink-0">
-          <div className="rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+          <div className="col-span-2 md:col-span-1 rounded-xl p-3 border min-w-0" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
             <p className="text-xs" style={{ color: "var(--text-muted)" }}>Project</p>
             <p className="text-xl font-semibold truncate" style={{ color: "var(--text)" }}>{project.name}</p>
           </div>
@@ -1166,7 +1168,7 @@ export default function DAWPage() {
               {isStemsProject ? `${tracks.length}` : project.time_signature || "--"}
             </p>
           </div>
-          <div className="rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+          <div className="col-span-2 md:col-span-1 rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
             <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>Transport</p>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -1183,7 +1185,7 @@ export default function DAWPage() {
                   onMouseEnter={e => (e.currentTarget.style.color = trackColor)}
                   onMouseLeave={e => (e.currentTarget.style.color = "var(--text-muted)")}>▶|</button>
               </div>
-              <span className="text-sm font-mono" style={{ color: trackColor }}>{currentTime} / {duration}</span>
+              <span className="text-sm font-mono whitespace-nowrap" style={{ color: trackColor }}>{currentTime} / {duration}</span>
             </div>
           </div>
         </div>

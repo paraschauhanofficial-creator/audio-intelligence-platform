@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { deleteProjectCompletely } from "@/lib/deleteProject";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
 
@@ -22,6 +23,7 @@ const STAGE_COLORS: Record<string, string> = {
   processing: "#F0A500",
   uploaded:   "#00B7FF",
   analysed:   "#A78BFA",
+  analysing:  "#F0A500",
   error:      "#FF6B4A",
 };
 
@@ -30,6 +32,7 @@ const STAGE_LABEL: Record<string, string> = {
   processing: "Processing",
   uploaded:   "Uploaded",
   analysed:   "Analysed",
+  analysing:  "Working",
   error:      "Error",
 };
 
@@ -40,13 +43,29 @@ function formatDate(iso: string) {
 }
 
 function ProjectCard({
-  project, accentColor, isDarkMode,
+  project, accentColor, isDarkMode, onDeleted,
 }: {
   project: Project;
   accentColor: string;
   isDarkMode: boolean;
+  onDeleted: (id: string) => void;
 }) {
   const router = useRouter();
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await deleteProjectCompletely(project.id);
+      onDeleted(project.id);
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "Delete failed");
+      setDeleting(false);
+    }
+  };
   const stage = (project.processing_stage ?? "uploaded").toLowerCase();
   const stageColor = STAGE_COLORS[stage] ?? "#71717A";
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
@@ -54,6 +73,8 @@ function ProjectCard({
 
   const isStems = project.workflow === "ai_assisted_stems" || project.workflow === "producer_mode_stems";
   const isProducer = project.workflow === "producer_mode" || project.workflow === "producer_mode_stems";
+  const isDecoder = project.workflow === "decoder";
+  const tagColor = isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
 
   return (
     <div
@@ -92,12 +113,12 @@ function ProjectCard({
         <span
           className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
           style={{
-            backgroundColor: (isStems ? "#A78BFA" : "#71717A") + "20",
-            color: isStems ? "#A78BFA" : "#71717A",
-            border: `1px solid ${isStems ? "#A78BFA" : "#71717A"}40`,
+            backgroundColor: tagColor + "20",
+            color: tagColor,
+            border: `1px solid ${tagColor}40`,
           }}
         >
-          {isStems ? "Stems" : "Mix"}
+          {isDecoder ? "Decoded" : isStems ? "Stems" : "Mix"}
         </span>
 
         {/* Stage badge */}
@@ -132,9 +153,9 @@ function ProjectCard({
       {/* Action buttons — routing matches original list page logic exactly */}
       <div className="flex flex-col gap-2 mt-2">
 
-        {/* Open Project — goes to /projects/[id] for all workflows */}
+        {/* Open Project — /projects/[id], except Decoder songs which open in the Decoder */}
         <button
-          onClick={() => router.push(`/projects/${project.id}`)}
+          onClick={() => router.push(isDecoder ? `/projects/decoder?project=${project.id}` : `/projects/${project.id}`)}
           className="w-full py-2 rounded-xl text-xs font-semibold transition-all duration-200"
           style={{
             backgroundColor: accentColor + "15",
@@ -181,19 +202,61 @@ function ProjectCard({
           </button>
         )}
 
+        {/* Delete — wipes the project's files, rows and cached copies */}
+        {confirming ? (
+          <div className="rounded-xl p-2.5" style={{ backgroundColor: "#FF6B4A14", border: "1px solid #FF6B4A40" }}>
+            <p className="text-[11px] mb-2" style={{ color: textColor }}>
+              Delete this project and all its files? This can&apos;t be undone.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={handleDelete}
+                disabled={deleting}
+                className="flex-1 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50"
+                style={{ backgroundColor: "#FF6B4A", color: "#0A0A0A" }}
+              >
+                {deleting ? "Deleting..." : "Delete"}
+              </button>
+              <button
+                onClick={() => { setConfirming(false); setDeleteError(""); }}
+                disabled={deleting}
+                className="flex-1 py-1.5 rounded-lg text-xs font-semibold"
+                style={{ color: mutedColor, border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"}` }}
+              >
+                Cancel
+              </button>
+            </div>
+            {deleteError && <p className="text-[10px] mt-2" style={{ color: "#FF6B4A" }}>{deleteError}</p>}
+          </div>
+        ) : (
+          <button
+            onClick={() => setConfirming(true)}
+            className="w-full py-2 rounded-xl text-xs font-semibold transition-all duration-200"
+            style={{ color: mutedColor, border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}` }}
+            onMouseEnter={e => { e.currentTarget.style.color = "#FF6B4A"; e.currentTarget.style.borderColor = "#FF6B4A50"; }}
+            onMouseLeave={e => { e.currentTarget.style.color = mutedColor; e.currentTarget.style.borderColor = isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"; }}
+          >
+            Delete Project
+          </button>
+        )}
+
       </div>
     </div>
   );
 }
 
 function ProjectRow({
-  title, subtitle, accentColor, projects, isDarkMode,
+  title, subtitle, accentColor, projects, isDarkMode, onDeleted,
+  emptyHref = "/projects", emptyText,
 }: {
   title: string;
   subtitle: string;
   accentColor: string;
   projects: Project[];
   isDarkMode: boolean;
+  onDeleted: (id: string) => void;
+  emptyHref?: string;
+  emptyText?: string;
 }) {
   const router = useRouter();
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
@@ -202,7 +265,7 @@ function ProjectRow({
   return (
     <div className="mb-14">
       {/* Section header */}
-      <div className="flex items-end gap-4 mb-5 px-8">
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-1 mb-5 px-4 sm:px-8">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.2em] mb-1"
             style={{ color: accentColor }}>
@@ -220,12 +283,12 @@ function ProjectRow({
       {/* Empty state */}
       {projects.length === 0 ? (
         <div
-          className="mx-8 rounded-2xl flex flex-col items-center justify-center py-12 cursor-pointer transition-all duration-200"
+          className="mx-4 sm:mx-8 rounded-2xl flex flex-col items-center justify-center py-12 cursor-pointer transition-all duration-200"
           style={{
             backgroundColor: isDarkMode ? "rgba(17,24,39,0.5)" : "rgba(234,228,216,0.5)",
             border: `1px dashed ${accentColor}40`,
           }}
-          onClick={() => router.push("/projects")}
+          onClick={() => router.push(emptyHref)}
           onMouseEnter={e => e.currentTarget.style.borderColor = accentColor + "80"}
           onMouseLeave={e => e.currentTarget.style.borderColor = accentColor + "40"}
         >
@@ -239,16 +302,14 @@ function ProjectRow({
             No projects yet
           </p>
           <p className="text-xs" style={{ color: mutedColor }}>
-            Create your first {title} project
+            {emptyText ?? `Create your first ${title} project`}
           </p>
         </div>
       ) : (
         /* Horizontal scroll row */
         <div
-          className="flex gap-4 overflow-x-auto pb-3"
+          className="flex gap-4 overflow-x-auto pb-3 px-4 sm:px-8"
           style={{
-            paddingLeft: 32,
-            paddingRight: 32,
             scrollbarWidth: "none",
             msOverflowStyle: "none",
           }}
@@ -259,6 +320,7 @@ function ProjectRow({
               project={p}
               accentColor={accentColor}
               isDarkMode={isDarkMode}
+              onDeleted={onDeleted}
             />
           ))}
         </div>
@@ -316,6 +378,8 @@ export default function ProjectsListPage() {
   const producerProjects = projects.filter(
     p => p.workflow === "producer_mode" || p.workflow === "producer_mode_stems"
   );
+  const decoderProjects = projects.filter(p => p.workflow === "decoder");
+  const removeProject = (id: string) => setProjects(prev => prev.filter(p => p.id !== id));
 
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
   const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
@@ -446,13 +510,13 @@ export default function ProjectsListPage() {
 
         {/* Page header */}
         <div
-          className="px-8 mb-10"
+          className="px-4 sm:px-8 mb-8 sm:mb-10"
           style={{
             transform: `translate(${parallax.x * 0.3}px, ${parallax.y * 0.3}px)`,
             transition: "transform 0.2s ease-out",
           }}
         >
-          <h1 className="text-4xl font-bold mb-2" style={{ color: textColor }}>
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2" style={{ color: textColor }}>
             My Projects
           </h1>
           <p className="text-sm" style={{ color: mutedColor }}>
@@ -474,6 +538,7 @@ export default function ProjectsListPage() {
               accentColor="#00B7FF"
               projects={aiProjects}
               isDarkMode={isDarkMode}
+              onDeleted={removeProject}
             />
             <ProjectRow
               title="Take Control"
@@ -481,6 +546,17 @@ export default function ProjectsListPage() {
               accentColor="#14D8C4"
               projects={producerProjects}
               isDarkMode={isDarkMode}
+              onDeleted={removeProject}
+            />
+            <ProjectRow
+              title="Decoded Tracks"
+              subtitle="Decoder"
+              accentColor="#F0A500"
+              projects={decoderProjects}
+              isDarkMode={isDarkMode}
+              onDeleted={removeProject}
+              emptyHref="/projects/decoder"
+              emptyText="Decode your first track into stems"
             />
           </>
         )}

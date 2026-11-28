@@ -151,6 +151,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const navLinks = [
     { href: "/projects", label: "Home" },
     { href: "/projects/list", label: "My Projects" },
+    { href: "/projects/decoder", label: "Decoder" },
   ];
 
   const helpItems = [

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
 import AudioBackground from "@/components/AudioBackground";
-import { Shield, Crown, User as UserIcon, Music2, Mic2, Sparkles, HardDrive, Waves, Trash2 } from "lucide-react";
+import { Shield, Crown, User as UserIcon, Music2, Mic2, Sparkles, HardDrive, Waves, Trash2, AudioLines } from "lucide-react";
 
 interface Profile {
   id: string;
@@ -20,6 +20,7 @@ interface ProjectStats {
   total: number;
   mixProjects: number;
   stemsProjects: number;
+  decoderProjects: number;
   completed: number;
 }
 
@@ -73,12 +74,13 @@ function Meter({
 export default function ProfilePage() {
   const router = useRouter();
   const [profile, setProfile]               = useState<Profile | null>(null);
-  const [stats, setStats]                   = useState<ProjectStats>({ total: 0, mixProjects: 0, stemsProjects: 0, completed: 0 });
+  const [stats, setStats]                   = useState<ProjectStats>({ total: 0, mixProjects: 0, stemsProjects: 0, decoderProjects: 0, completed: 0 });
   const [recentProjects, setRecentProjects] = useState<any[]>([]);
   const [loading, setLoading]               = useState(true);
   const [editingName, setEditingName]       = useState(false);
   const [nameInput, setNameInput]           = useState("");
   const [storageUsedBytes, setStorageUsedBytes]           = useState(0);
+  const [decoderStorageBytes, setDecoderStorageBytes]     = useState(0);
   const [egressUsedBytes, setEgressUsedBytes]             = useState(0);
   const [egressTrackingAvailable, setEgressTrackingAvailable] = useState(true);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -124,25 +126,32 @@ export default function ProfilePage() {
     setNameInput(profileData.full_name || "");
 
     const { data: projects } = await supabase
-      .from("projects").select("workflow, status, created_at, name")
+      .from("projects").select("id, workflow, status, created_at, name")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false });
 
+    const decoderIds = new Set((projects ?? []).filter(p => p.workflow === "decoder").map(p => p.id));
+
     if (projects) {
-      const mixProjects   = projects.filter(p => p.workflow === "ai_assisted" || p.workflow === "producer_mode").length;
-      const stemsProjects = projects.filter(p => p.workflow === "ai_assisted_stems" || p.workflow === "producer_mode_stems").length;
-      const completed     = projects.filter(p => p.status === "completed").length;
-      setStats({ total: projects.length, mixProjects, stemsProjects, completed });
+      const mixProjects     = projects.filter(p => p.workflow === "ai_assisted" || p.workflow === "producer_mode").length;
+      const stemsProjects   = projects.filter(p => p.workflow === "ai_assisted_stems" || p.workflow === "producer_mode_stems").length;
+      const decoderProjects = decoderIds.size;
+      const completed       = projects.filter(p => p.status === "completed").length;
+      setStats({ total: projects.length, mixProjects, stemsProjects, decoderProjects, completed });
       setRecentProjects(projects.slice(0, 5));
     }
 
+    // Decoder songs live in the same two tables, so they're already inside the
+    // total — the split below is only for showing the breakdown.
     const [{ data: mixFiles }, { data: stemFiles }] = await Promise.all([
-      supabase.from("project_files").select("file_size").eq("user_id", user.id),
-      supabase.from("project_stems").select("file_size").eq("user_id", user.id),
+      supabase.from("project_files").select("file_size, project_id").eq("user_id", user.id),
+      supabase.from("project_stems").select("file_size, project_id").eq("user_id", user.id),
     ]);
-    const mixBytes  = (mixFiles  ?? []).reduce((sum, f: any) => sum + (f.file_size ?? 0), 0);
-    const stemBytes = (stemFiles ?? []).reduce((sum, f: any) => sum + (f.file_size ?? 0), 0);
-    setStorageUsedBytes(mixBytes + stemBytes);
+    const allFiles  = [...(mixFiles ?? []), ...(stemFiles ?? [])] as { file_size: number | null; project_id: string }[];
+    const totalBytes   = allFiles.reduce((sum, f) => sum + (f.file_size ?? 0), 0);
+    const decoderBytes = allFiles.filter(f => decoderIds.has(f.project_id)).reduce((sum, f) => sum + (f.file_size ?? 0), 0);
+    setStorageUsedBytes(totalBytes);
+    setDecoderStorageBytes(decoderBytes);
 
     // Same server-side sum the budget gate uses — meter and gate can never disagree
     const { data: egressSum, error: eventsErr } = await supabase.rpc("egress_used_this_month");
@@ -210,6 +219,9 @@ export default function ProfilePage() {
   const badge            = roleBadge(profile.role);
   const planDisplay      = PLAN_DISPLAY[profile.plan];
   const planStorageBytes = STORAGE_BUDGET[profile.plan];
+  const storageNote = decoderStorageBytes > 0
+    ? `Includes ${formatBytes(decoderStorageBytes)} of decoded tracks (original songs + stems).`
+    : undefined;
   const egressBudget     = EGRESS_BUDGET[profile.plan];
   const initials         = (profile.full_name || profile.email).slice(0, 2).toUpperCase();
   const isUnlimited      = profile.role === "admin" || profile.role === "super_user";
@@ -222,24 +234,24 @@ export default function ProfilePage() {
         <Navbar accentColor={accentColor} />
       </div>
 
-      <div className="relative z-10 max-w-5xl mx-auto px-8 py-12">
+      <div className="relative z-10 max-w-5xl xl:max-w-6xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
 
         {/* Identity card */}
-        <div className="backdrop-blur-sm rounded-2xl p-8 mb-6 flex items-center gap-6 border"
+        <div className="backdrop-blur-sm rounded-2xl p-5 sm:p-8 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6 border"
           style={{ backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
-          <div className="w-20 h-20 rounded-full flex items-center justify-center text-2xl font-bold flex-shrink-0"
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold flex-shrink-0"
             style={{ backgroundColor: accentColor + "20", color: accentColor }}>
             {initials}
           </div>
 
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-3 mb-1">
+          <div className="flex-1 min-w-0 w-full">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-1">
               {editingName ? (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text" value={nameInput} onChange={e => setNameInput(e.target.value)}
                     placeholder="Your name"
-                    className="rounded-lg px-3 py-1.5 text-xl font-bold focus:outline-none border transition"
+                    className="rounded-lg px-3 py-1.5 text-xl font-bold focus:outline-none border transition min-w-0 w-full sm:w-auto"
                     style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}
                     onFocus={e => (e.currentTarget.style.borderColor = accentColor)}
                     onBlur={e => (e.currentTarget.style.borderColor = "var(--border)")}
@@ -252,7 +264,7 @@ export default function ProfilePage() {
                 </div>
               ) : (
                 <>
-                  <h2 className="text-2xl font-bold" style={{ color: "var(--text)" }}>{profile.full_name || "Add your name"}</h2>
+                  <h2 className="text-xl sm:text-2xl font-bold break-words" style={{ color: "var(--text)" }}>{profile.full_name || "Add your name"}</h2>
                   <button onClick={() => setEditingName(true)} className="text-xs transition" style={{ color: "var(--text-muted)" }}>Edit</button>
                 </>
               )}
@@ -265,7 +277,7 @@ export default function ProfilePage() {
                 </span>
               )}
             </div>
-            <p className="text-sm" style={{ color: "var(--text-muted)" }}>{profile.email}</p>
+            <p className="text-sm break-all" style={{ color: "var(--text-muted)" }}>{profile.email}</p>
             <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
               Member since {new Date(profile.created_at).toLocaleDateString("en-US", { month: "long", year: "numeric" })}
             </p>
@@ -275,7 +287,7 @@ export default function ProfilePage() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.4fr] gap-6 mb-6">
 
           {/* Plan card */}
-          <div className="backdrop-blur-sm rounded-2xl p-6 border"
+          <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
             style={{ backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold" style={{ color: "var(--text)" }}>Current Plan</h3>
@@ -304,7 +316,7 @@ export default function ProfilePage() {
                   <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Unlimited feature access — generous resource ceiling still applies</p>
                 </div>
                 <div className="space-y-4 pt-4" style={{ borderTop: "1px solid var(--border)" }}>
-                  <Meter label="Project storage" used={storageUsedBytes} total={25 * 1024 * 1024 * 1024} color="#F0A500" icon={HardDrive} isDarkMode={isDarkMode} />
+                  <Meter label="Project storage" used={storageUsedBytes} total={25 * 1024 * 1024 * 1024} color="#F0A500" icon={HardDrive} isDarkMode={isDarkMode} note={storageNote} />
                   {egressTrackingAvailable ? (
                     <Meter label="Preview & playback (this month)" used={egressUsedBytes} total={20 * 1024 * 1024 * 1024} color="#F0A500" icon={Waves} isDarkMode={isDarkMode}
                       note="Real bytes transferred this month — admin/super_user are capped at the same ceiling as Studio, not literal infinity." />
@@ -333,7 +345,7 @@ export default function ProfilePage() {
                   </div>
                 </div>
                 <div className="space-y-4 pt-4" style={{ borderTop: "1px solid var(--border)" }}>
-                  <Meter label="Project storage" used={storageUsedBytes} total={planStorageBytes} color={planDisplay.color} icon={HardDrive} isDarkMode={isDarkMode} />
+                  <Meter label="Project storage" used={storageUsedBytes} total={planStorageBytes} color={planDisplay.color} icon={HardDrive} isDarkMode={isDarkMode} note={storageNote} />
                   {egressTrackingAvailable ? (
                     <Meter label="Preview & playback (this month)" used={egressUsedBytes} total={egressBudget} color={planDisplay.color} icon={Waves} isDarkMode={isDarkMode}
                       note="Real bytes transferred this month — not your exact Supabase bill (cached egress is billed cheaper by Supabase but counted at full size here)." />
@@ -352,7 +364,7 @@ export default function ProfilePage() {
           </div>
 
           {/* Stats grid */}
-          <div className="backdrop-blur-sm rounded-2xl p-6 border"
+          <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
             style={{ backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
             <h3 className="text-lg font-semibold mb-4" style={{ color: "var(--text)" }}>Your Activity</h3>
             <div className="grid grid-cols-2 gap-4">
@@ -378,12 +390,20 @@ export default function ProfilePage() {
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>Stems Projects</p>
                 </div>
               </div>
+              <div className="col-span-2 rounded-xl p-4 flex items-center gap-3" style={{ backgroundColor: "var(--background)" }}>
+                <AudioLines size={20} style={{ color: "var(--text-muted)" }} />
+                <div className="flex-1">
+                  <p className="text-xl font-bold" style={{ color: "var(--text)" }}>{stats.decoderProjects}</p>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>Decoded Tracks</p>
+                </div>
+                <span className="text-xs" style={{ color: "var(--text-muted)" }}>{formatBytes(decoderStorageBytes)}</span>
+              </div>
             </div>
           </div>
         </div>
 
         {/* Recent projects */}
-        <div className="backdrop-blur-sm rounded-2xl p-6 border"
+        <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
           style={{ backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-semibold" style={{ color: "var(--text)" }}>Recent Projects</h3>
@@ -401,19 +421,20 @@ export default function ProfilePage() {
             <div className="space-y-2">
               {recentProjects.map((p, i) => {
                 const isProducer = p.workflow?.includes("producer");
-                const color = isProducer ? "#14D8C4" : "#00B7FF";
+                const isDecoder = p.workflow === "decoder";
+                const color = isDecoder ? "#F0A500" : isProducer ? "#14D8C4" : "#00B7FF";
                 const isStems = p.workflow?.includes("stems");
                 return (
-                  <div key={i} className="flex items-center justify-between px-4 py-3 rounded-lg border transition"
+                  <div key={i} className="flex items-center justify-between gap-3 px-3 sm:px-4 py-3 rounded-lg border transition"
                     style={{ borderColor: "var(--border)" }}
                     onMouseEnter={e => (e.currentTarget.style.borderColor = isDarkMode ? "#374151" : "#a1a1aa")}
                     onMouseLeave={e => (e.currentTarget.style.borderColor = "var(--border)")}>
-                    <div className="flex items-center gap-3">
-                      {isStems ? <Mic2 size={16} style={{ color }} /> : <Music2 size={16} style={{ color }} />}
-                      <span className="text-sm" style={{ color: "var(--text)" }}>{p.name}</span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="flex-shrink-0">{isDecoder ? <AudioLines size={16} style={{ color }} /> : isStems ? <Mic2 size={16} style={{ color }} /> : <Music2 size={16} style={{ color }} />}</span>
+                      <span className="text-sm truncate" style={{ color: "var(--text)" }}>{p.name}</span>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+                      <span className="hidden sm:inline text-xs whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
                         {new Date(p.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                       </span>
                       <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full"
@@ -429,7 +450,7 @@ export default function ProfilePage() {
         </div>
 
         {/* Danger zone */}
-        <div className="backdrop-blur-sm rounded-2xl p-6 mt-6 border"
+        <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 mt-6 border"
           style={{ backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)", borderColor: "#FF6B4A40" }}>
           <div className="flex items-center justify-between gap-4 flex-wrap">
             <div>
