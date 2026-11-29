@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useCssParallax } from "@/lib/parallax";
 import { GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import { useRouter } from "next/navigation";
 import { Trash2, Lock } from "lucide-react";
@@ -27,7 +28,7 @@ export default function ProducerProjectPage() {
 
   // Theme — identical pattern to every other migrated page (see projects/page.tsx)
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  useCssParallax();
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -39,15 +40,6 @@ export default function ProducerProjectPage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -20;
-      const y = (e.clientY / window.innerHeight - 0.5) * -14;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   useEffect(() => {
     (async () => {
@@ -174,7 +166,7 @@ export default function ProducerProjectPage() {
 
   return (
     <div className="min-h-screen relative overflow-hidden" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       <div className="relative z-20">
         <Navbar accentColor={ACCENT} />

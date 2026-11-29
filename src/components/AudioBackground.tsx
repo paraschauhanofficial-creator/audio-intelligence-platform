@@ -6,7 +6,7 @@ interface AudioBackgroundProps {
   parallax?: { x: number; y: number };
 }
 
-export default function AudioBackground({ parallax, lightMode = false }: AudioBackgroundProps & { lightMode?: boolean } = {}) {
+export default function AudioBackground({ parallax, lightMode = false, cssParallax = false }: AudioBackgroundProps & { lightMode?: boolean; cssParallax?: boolean } = {}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const lightModeRef = useRef(lightMode);
 
@@ -170,7 +170,7 @@ export default function AudioBackground({ parallax, lightMode = false }: AudioBa
       position: "fixed", top: 0, left: 0,
       width: "100%", height: "100%", // fills the screen at any page scale
       zIndex: 0, pointerEvents: "none",
-      transform: parallax ? `translate(${parallax.x}px, ${parallax.y}px)` : undefined,
+      transform: cssParallax ? "translate(var(--px, 0px), var(--py, 0px))" : parallax ? `translate(${parallax.x}px, ${parallax.y}px)` : undefined,
       transition: "transform 0.15s ease-out",
       willChange: "transform",
     }} />

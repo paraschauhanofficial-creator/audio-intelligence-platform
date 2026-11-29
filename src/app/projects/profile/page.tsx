@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useCssParallax } from "@/lib/parallax";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
@@ -89,7 +90,7 @@ export default function ProfilePage() {
 
   // Theme — identical pattern to every other migrated page (see projects/page.tsx)
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax, setParallax]     = useState({ x: 0, y: 0 });
+  useCssParallax();
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -101,15 +102,6 @@ export default function ProfilePage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -20;
-      const y = (e.clientY / window.innerHeight - 0.5) * -14;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   useEffect(() => { loadProfile(); }, []);
 
@@ -207,7 +199,7 @@ export default function ProfilePage() {
   if (loading || !profile) {
     return (
       <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-        <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+        <AudioBackground cssParallax lightMode={!isDarkMode} />
         <Navbar accentColor={accentColor} />
         <div className="relative z-10 flex items-center justify-center h-[60vh]" style={{ color: "var(--text-muted)" }}>
           Loading profile...
@@ -229,7 +221,7 @@ export default function ProfilePage() {
 
   return (
     <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
       <div className="relative z-20">
         <Navbar accentColor={accentColor} />
       </div>

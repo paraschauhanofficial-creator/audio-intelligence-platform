@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useCssParallax } from "@/lib/parallax";
 import { useEffect, useState, useRef } from "react";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
@@ -92,8 +93,8 @@ const CARDS: HomeCard[] = [
 export default function ProjectsPage() {
   const router = useRouter();
   const [current, setCurrent] = useState(0);
-  const [parallax, setParallax] = useState({ x: 0, y: 0 });
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkMode] = useState(() =>
+    typeof document === "undefined" ? true : !document.documentElement.classList.contains("theme-light"));
   // null = still loading (no lock flash); true = Pro/Studio/admin/super_user
   const [isPro, setIsPro] = useState<boolean | null>(null);
 
@@ -117,15 +118,7 @@ export default function ProjectsPage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -20;
-      const y = (e.clientY / window.innerHeight - 0.5) * -14;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
+  useCssParallax(); // CSS-variable parallax — no re-render per mouse move (that caused the twitch)
 
   const textColor = isDarkMode ? "white" : "#1A1714";
   const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
@@ -136,13 +129,13 @@ export default function ProjectsPage() {
       className="min-h-screen relative overflow-hidden"
       style={{ backgroundColor: "var(--background)", color: "var(--text)" }}
     >
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       {/* Scribble SVG layer */}
       <div
         className="fixed inset-0 z-[1] pointer-events-none"
         style={{
-          transform: `translate(${parallax.x * 1.8}px, ${parallax.y * 1.8}px)`,
+          transform: "translate(calc(var(--px, 0px) * 1.8), calc(var(--py, 0px) * 1.8))",
           transition: "transform 0.18s ease-out",
           willChange: "transform",
         }}
@@ -296,7 +289,7 @@ export default function ProjectsPage() {
         <div
           className="text-center mb-10 md:mb-12 px-4"
           style={{
-            transform: `translate(${parallax.x * 0.3}px, ${parallax.y * 0.3}px)`,
+            transform: "translate(calc(var(--px, 0px) * 0.3), calc(var(--py, 0px) * 0.3))",
             transition: "transform 0.2s ease-out",
           }}
         >
@@ -393,7 +386,6 @@ export default function ProjectsPage() {
                         : `radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? "26" : "14"} 0%, rgba(240,235,226,0) 55%), rgb(240,235,226)`,
                       // The outer glow and border always use the card's own colour
                       border: `1px solid ${isActive ? c.color + "8c" : line}`,
-                      backdropFilter: "blur(14px)",
                       boxShadow: isActive
                         ? `0 0 0 1px ${c.color}26, 0 0 60px ${c.color}33, 0 28px 70px rgba(0,0,0,0.35)`
                         : "0 10px 36px rgba(0,0,0,0.18)",
@@ -412,6 +404,7 @@ export default function ProjectsPage() {
                         style={{ backgroundColor: c.color + "1f", border: `1px solid ${c.color}40`, color: c.color }}>
                         <Icon size={26} strokeWidth={1.75} />
                       </div>
+                      {c.pro && isPro === null && <span className="h-[26px] w-[62px]" aria-hidden />}
                       {c.pro && isPro !== null && (
                         <span
                           className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] px-2.5 py-1 rounded-full"

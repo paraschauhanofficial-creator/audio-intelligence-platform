@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useCssParallax } from "@/lib/parallax";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { deleteProjectCompletely } from "@/lib/deleteProject";
@@ -332,7 +333,7 @@ function ProjectRow({
 export default function ProjectsListPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  useCssParallax(14, 10);
   const [isDarkMode, setIsDarkMode] = useState(true);
 
   useEffect(() => {
@@ -347,15 +348,6 @@ export default function ProjectsListPage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -14;
-      const y = (e.clientY / window.innerHeight - 0.5) * -10;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -389,13 +381,13 @@ export default function ProjectsListPage() {
       className="min-h-screen relative overflow-hidden"
       style={{ backgroundColor: "var(--background)", color: "var(--text)" }}
     >
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       {/* Scribble SVG layer */}
       <div
         className="fixed inset-0 z-[1] pointer-events-none"
         style={{
-          transform: `translate(${parallax.x * 1.8}px, ${parallax.y * 1.8}px)`,
+          transform: "translate(calc(var(--px, 0px) * 1.8), calc(var(--py, 0px) * 1.8))",
           transition: "transform 0.18s ease-out",
           willChange: "transform",
         }}
@@ -512,7 +504,7 @@ export default function ProjectsListPage() {
         <div
           className="px-4 sm:px-8 mb-8 sm:mb-10"
           style={{
-            transform: `translate(${parallax.x * 0.3}px, ${parallax.y * 0.3}px)`,
+            transform: "translate(calc(var(--px, 0px) * 0.3), calc(var(--py, 0px) * 0.3))",
             transition: "transform 0.2s ease-out",
           }}
         >

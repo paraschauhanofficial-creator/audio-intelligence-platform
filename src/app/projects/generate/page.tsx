@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useCssParallax } from "@/lib/parallax";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
@@ -94,7 +95,7 @@ export default function GenerateInstrumentsPage() {
 
   const [userPlan,   setUserPlan]   = useState<string>("free");
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax,   setParallax]   = useState({ x: 0, y: 0 });
+  useCssParallax();
 
   // Main state
   const [type,       setType]       = useState<"rhythm"|"melody"|null>(null);
@@ -136,8 +137,6 @@ export default function GenerateInstrumentsPage() {
     });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
-    const mm = (e: MouseEvent) => setParallax({ x: (e.clientX/window.innerWidth - 0.5) * -20, y: (e.clientY/window.innerHeight - 0.5) * -14 });
-    window.addEventListener("mousemove", mm);
 
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
@@ -150,7 +149,7 @@ export default function GenerateInstrumentsPage() {
       setUserPlan(plan);
     })();
 
-    return () => { observer.disconnect(); window.removeEventListener("mousemove", mm); };
+    return () => { observer.disconnect(); };
   }, []);
 
   const canMidi = userPlan === "pro" || userPlan === "studio";
@@ -311,7 +310,7 @@ export default function GenerateInstrumentsPage() {
 
   return (
     <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
       <div className="relative z-20">
         <Navbar accentColor={accentColor} />
       </div>

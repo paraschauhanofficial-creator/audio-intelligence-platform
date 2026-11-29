@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { useCssParallax } from "@/lib/parallax";
 import { useEffect, useState } from "react";
 import { Sun, Moon } from "lucide-react";
 import AudioBackground from "@/components/AudioBackground";
 
 export default function HomePage() {
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  useCssParallax();
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -19,15 +20,6 @@ export default function HomePage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -20;
-      const y = (e.clientY / window.innerHeight - 0.5) * -14;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   const toggleTheme = () => {
     const nextDark = !isDarkMode;
@@ -49,12 +41,12 @@ export default function HomePage() {
     <main className="min-h-screen relative overflow-hidden"
       style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
 
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       {/* Scribble SVG layer */}
       <div className="fixed inset-0 z-[1] pointer-events-none"
         style={{
-          transform: `translate(${parallax.x * 1.8}px, ${parallax.y * 1.8}px)`,
+          transform: "translate(calc(var(--px, 0px) * 1.8), calc(var(--py, 0px) * 1.8))",
           transition: "transform 0.18s ease-out",
         }}>
         <svg width="100%" height="100%" viewBox="0 0 1440 900"
@@ -124,7 +116,7 @@ export default function HomePage() {
       {/* Hero */}
       <section className="relative z-10 flex flex-col items-center justify-center text-center px-6 py-24 md:py-32"
         style={{
-          transform: `translate(${parallax.x * 0.3}px, ${parallax.y * 0.3}px)`,
+          transform: "translate(calc(var(--px, 0px) * 0.3), calc(var(--py, 0px) * 0.3))",
           transition: "transform 0.2s ease-out",
         }}>
         <p className="text-xs uppercase tracking-[4px] mb-6" style={{ color: mutedColor }}>

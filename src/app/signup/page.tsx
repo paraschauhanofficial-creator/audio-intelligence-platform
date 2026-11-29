@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useCssParallax } from "@/lib/parallax";
 import Link from "next/link";
 import { Sun, Moon } from "lucide-react";
 import { signUp, signInWithGoogle } from "@/lib/auth";
@@ -21,7 +22,7 @@ export default function SignupPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax, setParallax] = useState({ x: 0, y: 0 });
+  useCssParallax();
   const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
@@ -34,16 +35,6 @@ export default function SignupPage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      setParallax({
-        x: (e.clientX / window.innerWidth - 0.5) * -20,
-        y: (e.clientY / window.innerHeight - 0.5) * -14,
-      });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   const toggleTheme = () => {
     const nextDark = !isDarkMode;
@@ -85,7 +76,7 @@ export default function SignupPage() {
     <div className="min-h-screen relative flex flex-col"
       style={{ backgroundColor: "var(--background)" }}>
 
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       {/* Navbar */}
       <nav className="relative z-10 px-6 py-5 flex items-center justify-between"

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useCssParallax } from "@/lib/parallax";
 import { useRouter } from 'next/navigation';
 import { Check, Sparkles, Crown, Zap } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
@@ -64,7 +65,7 @@ export default function UpgradePage() {
 
   // Theme — identical pattern to every other migrated page (see projects/page.tsx)
   const [isDarkMode, setIsDarkMode] = useState(true);
-  const [parallax, setParallax]     = useState({ x: 0, y: 0 });
+  useCssParallax();
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -76,15 +77,6 @@ export default function UpgradePage() {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const x = (e.clientX / window.innerWidth - 0.5) * -20;
-      const y = (e.clientY / window.innerHeight - 0.5) * -14;
-      setParallax({ x, y });
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
 
   useEffect(() => {
     (async () => {
@@ -112,7 +104,7 @@ export default function UpgradePage() {
 
   return (
     <div className="relative min-h-screen" style={{ backgroundColor: "var(--background)" }}>
-      <AudioBackground parallax={parallax} lightMode={!isDarkMode} />
+      <AudioBackground cssParallax lightMode={!isDarkMode} />
       <div className="relative z-20">
         <Navbar accentColor="#00B7FF" />
       </div>
