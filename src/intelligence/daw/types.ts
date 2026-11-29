@@ -29,8 +29,10 @@ export interface ChannelSettings {
   sideBoost: number;       // M/S side gain (width === "ms")
   eq: ChannelEq;
   comp: CompSettings;      // pre-fader channel compressor
-  reverbSend: number;      // 0 … 1
+  reverbSend: number;      // 0 … 1 (linear send gain)
   delaySend: number;       // 0 … 1
+  reverbPre?: boolean;     // send taken before the fader (true) or after it (default)
+  delayPre?: boolean;
   mute: boolean;
   solo: boolean;
 }
@@ -39,6 +41,8 @@ export interface MasterSettings {
   busTrimDb: number;       // mix-bus trim (AI pre-master gain staging)
   inputGain: number;       // dB into the master chain (AI: auto gain to target)
   lowShelfGain: number; lowShelfFreq: number;
+  bell1Gain: number; bell1Freq: number; bell1Q: number;   // parametric bells between the shelves
+  bell2Gain: number; bell2Freq: number; bell2Q: number;
   highShelfGain: number; highShelfFreq: number;
   saturationDrive: number; // soft-clip threshold, linear 0.5 … 1 (1 = off)
   limiterCeiling: number;  // dBTP
@@ -48,10 +52,50 @@ export interface MasterSettings {
   bypass: { eq: boolean; clip: boolean; limiter: boolean };
 }
 
+export type ReverbMode = "room" | "chamber" | "plate" | "hall" | "airy" | "cosmic";
+/** Our reverb (send return). Generated impulse — see ../daw/reverb.ts. */
+export interface ReverbSettings {
+  mode: ReverbMode;
+  mix: number;         // 0 dry … 1 wet (on a send keep it at 1)
+  preDelayMs: number;  // 0 … 250
+  size: number;        // 0 … 1 (early-reflection spread, build-up)
+  decay: number;       // RT60 tail, seconds 0.2 … 12
+  damping: number;     // Hz — highs above this die faster
+  diffusion: number;   // 0 grainy … 1 smooth
+  early: number;       // 0 … 1 early reflections level
+  lowCut: number;      // Hz on the return
+  highCut: number;     // Hz on the return
+  width: number;       // 0 mono … 1 natural … 1.5 extra wide
+  mod: number;         // 0 … 1 movement in the tail
+  returnDb: number;    // return level
+}
+export type DelayNote = "1/1" | "1/2" | "1/4" | "1/8" | "1/16" | "1/32";
+export type DelayFeel = "straight" | "dotted" | "triplet";
+/** Our delay (send return) — tempo sync with straight / dotted / triplet, ping-pong, filters, drive, mod. */
+export interface DelaySettings {
+  sync: boolean;
+  bpm: number;
+  note: DelayNote;
+  feel: DelayFeel;
+  ms: number;          // used when sync is off
+  feedback: number;    // 0 … 0.95
+  pingPong: boolean;
+  hpf: number;         // Hz, in the feedback loop
+  lpf: number;         // Hz, in the feedback loop
+  drive: number;       // 0 … 1 analog-style saturation in the loop
+  modRate: number;     // Hz
+  modDepth: number;    // ms
+  width: number;       // 0 mono … 1 full stereo
+  mix: number;         // 0 dry … 1 wet
+  returnDb: number;
+}
+
 export interface FxSettings {
-  reverbSeconds: number;   // plate/hall decay
-  delayMs: number;         // tempo-synced by the AI
-  delayFeedback: number;   // 0…0.9
+  reverbSeconds: number;   // legacy summary (= reverb.decay)
+  delayMs: number;         // legacy summary (= delay time)
+  delayFeedback: number;   // legacy summary
+  reverb?: ReverbSettings;
+  delay?: DelaySettings;
 }
 
 export interface MixDecisionSnapshot {
@@ -89,12 +133,43 @@ export function defaultMaster(): MasterSettings {
   return {
     busTrimDb: 0, inputGain: 0,
     lowShelfGain: 0, lowShelfFreq: 110,
+    bell1Gain: 0, bell1Freq: 350, bell1Q: 0.9, bell2Gain: 0, bell2Freq: 3000, bell2Q: 0.9,
     highShelfGain: 0, highShelfFreq: 9000,
     saturationDrive: 0.95, limiterCeiling: -1, limiterRelease: 120,
     targetLUFS: -14,
     glue: { ...COMP_OFF, ratio: 2, attack: 30, release: 200, knee: 6, threshold: -20 },
     bypass: { eq: false, clip: false, limiter: false },
   };
+}
+
+export const REVERB_MODES: Record<ReverbMode, { label: string; hint: string; preset: Omit<ReverbSettings, "mode" | "mix" | "returnDb" | "lowCut" | "highCut"> }> = {
+  room:    { label: "Room",    hint: "Small, close, natural",       preset: { preDelayMs: 4,  size: 0.25, decay: 0.7, damping: 6000,  diffusion: 0.7,  early: 0.7,  width: 0.9, mod: 0.05 } },
+  chamber: { label: "Chamber", hint: "Dense, warm, vocal-friendly", preset: { preDelayMs: 12, size: 0.45, decay: 1.4, damping: 5500,  diffusion: 0.85, early: 0.5,  width: 1,   mod: 0.1 } },
+  plate:   { label: "Plate",   hint: "Bright, smooth, classic",     preset: { preDelayMs: 18, size: 0.35, decay: 2.0, damping: 9000,  diffusion: 1,    early: 0.15, width: 1.1, mod: 0.15 } },
+  hall:    { label: "Hall",    hint: "Big, slow build, lush",       preset: { preDelayMs: 30, size: 0.8,  decay: 2.8, damping: 5000,  diffusion: 0.9,  early: 0.45, width: 1.15, mod: 0.2 } },
+  airy:    { label: "Airy",    hint: "Open, shimmering top",        preset: { preDelayMs: 25, size: 0.6,  decay: 3.5, damping: 14000, diffusion: 0.95, early: 0.2,  width: 1.3, mod: 0.35 } },
+  cosmic:  { label: "Cosmic",  hint: "Huge, swelling, ambient",     preset: { preDelayMs: 60, size: 1,    decay: 8,   damping: 7000,  diffusion: 1,    early: 0.05, width: 1.4, mod: 0.6 } },
+};
+export function defaultReverb(decay = 2.2): ReverbSettings {
+  return { mode: "plate", mix: 1, ...REVERB_MODES.plate.preset, decay, lowCut: 180, highCut: 14000, returnDb: 0 };
+}
+export function defaultDelay(ms = 375, feedback = 0.32): DelaySettings {
+  return { sync: false, bpm: 120, note: "1/8", feel: "dotted", ms, feedback, pingPong: false, hpf: 150, lpf: 5000, drive: 0.1, modRate: 0.4, modDepth: 0, width: 1, mix: 1, returnDb: 0 };
+}
+export const NOTE_BEATS: Record<DelayNote, number> = { "1/1": 4, "1/2": 2, "1/4": 1, "1/8": 0.5, "1/16": 0.25, "1/32": 0.125 };
+export const FEEL_MULT: Record<DelayFeel, number> = { straight: 1, dotted: 1.5, triplet: 2 / 3 };
+/** Delay time in seconds (tempo-synced or free). */
+export function delaySeconds(d: DelaySettings): number {
+  const t = d.sync && d.bpm > 0 ? (60 / d.bpm) * NOTE_BEATS[d.note] * FEEL_MULT[d.feel] : d.ms / 1000;
+  return Math.max(0.005, Math.min(3.9, t));
+}
+/** Full reverb/delay settings, filled in from the legacy summary when a session predates them. */
+export function reverbOf(fx: FxSettings): ReverbSettings { return fx.reverb ? { ...defaultReverb(), ...fx.reverb } : defaultReverb(fx.reverbSeconds); }
+export function delayOf(fx: FxSettings): DelaySettings { return fx.delay ? { ...defaultDelay(), ...fx.delay } : defaultDelay(fx.delayMs, fx.delayFeedback); }
+/** Keep the legacy summary fields in step (the AI and older code read them). */
+export function withFx(fx: FxSettings, p: { reverb?: ReverbSettings; delay?: DelaySettings }): FxSettings {
+  const reverb = p.reverb ?? reverbOf(fx), delay = p.delay ?? delayOf(fx);
+  return { reverbSeconds: reverb.decay, delayMs: Math.round(delaySeconds(delay) * 1000), delayFeedback: delay.feedback, reverb, delay };
 }
 
 export function defaultFx(): FxSettings { return { reverbSeconds: 2.2, delayMs: 375, delayFeedback: 0.32 }; }

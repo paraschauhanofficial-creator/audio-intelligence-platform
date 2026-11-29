@@ -24,10 +24,16 @@ import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, 
 import { loadState, saveState, makeAiSnapshot, freshState, masterFromColumns, type SaveResult } from "@/intelligence/daw/session";
 import type { MixDecisionSnapshot, FxSettings } from "@/intelligence/daw/types";
 import { GENRES, genreById, resolveGenre } from "@/intelligence/genre/profiles";
-import { mixStemsWithDecisions, type MixerStemRecord } from "@/intelligence/mixer";
+import { mixStemsWithDecisions, genreFx, type MixerStemRecord } from "@/intelligence/mixer";
 import { planMaster, toStereo } from "@/intelligence/master/auraMaster";
 import { measureBufferLoudness, type LoudnessReport } from "@/intelligence/loudness/bs1770";
-import { ChannelStrip, ChannelInspector } from "@/components/daw/ChannelStrip";
+import { ChannelStrip, ChannelInspector, type PluginKind } from "@/components/daw/ChannelStrip";
+import { PluginWindow } from "@/components/daw/plugins/PluginWindow";
+import { EqPlugin, channelBands, masterBands, patchChannel, patchMaster, resetChannelEq } from "@/components/daw/plugins/EqPlugin";
+import { CompPlugin } from "@/components/daw/plugins/CompPlugin";
+import { ReverbPlugin, DelayPlugin, SendBlock, REVERB_COLOR, DELAY_COLOR } from "@/components/daw/plugins/SpacePlugins";
+import { reverbOf, delayOf, withFx } from "@/intelligence/daw/types";
+import { SongInfoChip, songInfoFrom, detectSongInfo, type SongInfo } from "@/components/daw/SongInfo";
 import { Fader, LevelMeter } from "@/components/daw/Controls";
 import LoudnessPanel from "@/components/daw/LoudnessPanel";
 import MasterRack from "@/components/daw/MasterRack";
@@ -66,6 +72,7 @@ async function planAi(stems: boolean, tracks: Track[], bufs: Record<string, Audi
   } else {
     channels = { [tracks[0].id]: defaultChannel() };
     premix = toStereo(bufs[tracks[0].id]);
+    fx = genreFx(g, tempo); // same genre space + tempo-synced delay as the stems mixer
   }
   const plan = await planMaster(premix, { genre: genreText ?? "", ...(ceiling != null ? { limiterCeiling: ceiling } : {}) });
   return makeAiSnapshot(channels, { ...plan.settings, busTrimDb }, g.id, fx);
@@ -82,6 +89,8 @@ export default function DAWPage() {
   const projectId = String(params.id);
 
   const [project, setProject] = useState<any>(null);
+  const [engineSr, setEngineSr] = useState(48000);
+  const [songInfo, setSongInfo] = useState<SongInfo | null>(null);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [buffers, setBuffers] = useState<Record<string, AudioBuffer>>({});
   const [state, setState] = useState<DawState | null>(null);
@@ -189,6 +198,8 @@ export default function DAWPage() {
         if (list.length === 0) throw new Error("This project has no audio yet.");
         if (cancelled) return;
         setTracks(list);
+        const info = songInfoFrom(proj, list.map(t => t.record).filter(Boolean));
+        setSongInfo(info);
 
         // Audio — browser cache first; Supabase only on a miss (egress-gated).
         const bufs: Record<string, AudioBuffer> = {};
@@ -228,7 +239,7 @@ export default function DAWPage() {
         if (!st || !st.ai || outdated || (stems && Object.keys(st.ai.channels).length === 0)) {
           setStatus(`Rebuilding the AI mix and master for this project (${resolveGenre(proj.genre).label})…`);
           const legacy = masterFromColumns(proj);
-          const ai = await planAi(stems, loaded, bufs, proj.genre ?? null, proj.tempo ?? null, legacy.limiterCeiling);
+          const ai = await planAi(stems, loaded, bufs, proj.genre ?? null, info.tempo, legacy.limiterCeiling);
           st = !st ? freshState(ai)
             : outdated && untouched ? { ...freshState(ai), lastExport: st.lastExport ?? null }
             : { ...st, ai, genre: ai.genre };
@@ -247,6 +258,7 @@ export default function DAWPage() {
         lastSaved.current = proj.daw_state ? JSON.stringify({ c: proj.daw_state.channels, m: proj.daw_state.master }) : "";
         setState(st);
         setSelected(loaded.length === 1 ? loaded[0].id : "master");
+        setEngineSr(engine.sampleRate);
         setPhase("ready");
         if (!proj.daw_state) scheduleSave(800); else setSaveUi("saved");
       } catch (e: any) {
@@ -259,9 +271,51 @@ export default function DAWPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
+  /** A new song tempo flows into the delay: a synced delay follows it; an untouched AI delay gets locked to it. */
+  const followTempo = (tempo: number | null) => {
+    if (!tempo) return;
+    update(st => {
+      const d = delayOf(st.fx);
+      const g = genreById(st.genre);
+      const aiUntouched = !!st.ai && JSON.stringify(st.fx) === JSON.stringify(st.ai.fx);
+      if (aiUntouched) { const fx = genreFx(g, tempo); return { ...st, fx, ai: st.ai ? { ...st.ai, fx } : st.ai }; }
+      if (d.sync && Math.abs(d.bpm - tempo) > 0.005) return { ...st, fx: withFx(st.fx, { delay: { ...d, bpm: tempo } }) };
+      return st;
+    });
+  };
+  const saveSongInfo = async (i: SongInfo) => {
+    setSongInfo(i);
+    if (i.tempo !== songInfo?.tempo) followTempo(i.tempo);
+    const patch = { tempo: i.tempo, musical_key: i.key, scale: i.scale, time_signature: i.meter };
+    setProject((p: typeof project) => ({ ...p, ...patch }));
+    await supabase.from("projects").update(patch).eq("id", projectId);
+  };
+
+  // Tempo / key / meter: fill any gap with our own engines once the audio is in (no upload, no egress),
+  // then remember it on the project so it's never worked out twice.
+  const detecting = useRef(false);
+  useEffect(() => {
+    if (phase !== "ready" || !songInfo || detecting.current) return;
+    if (songInfo.tempo && songInfo.key && songInfo.meter) return;
+    detecting.current = true;
+    (async () => {
+      const found = await detectSongInfo(songInfo, tracks.filter(t => buffers[t.id]).map(t => ({ buffer: buffers[t.id], section: t.section, name: t.name })));
+      setSongInfo(found);
+      if (found.tempo !== songInfo.tempo) followTempo(found.tempo);
+      const patch: Record<string, unknown> = {};
+      if (!project?.tempo && found.tempo) patch.tempo = found.tempo;
+      if (!project?.musical_key && found.key) { patch.musical_key = found.key; patch.scale = found.scale; }
+      if (!project?.time_signature && found.meter) patch.time_signature = found.meter;
+      if (Object.keys(patch).length) { setProject((p: typeof project) => ({ ...p, ...patch })); await supabase.from("projects").update(patch).eq("id", projectId); }
+    })();
+  }, [phase, songInfo]); // eslint-disable-line react-hooks/exhaustive-deps
   const setChannel = (id: string, s: ChannelSettings) => update(st => ({ ...st, channels: { ...st.channels, [id]: s } }));
   const setMaster = (m: MasterSettings) => update(st => ({ ...st, master: m }));
   const setFx = (fx: FxSettings) => update(st => ({ ...st, fx }));
+  // one plugin window at a time (non-modal, like a DAW)
+  const [plug, setPlug] = useState<{ kind: PluginKind; target: string } | null>(null);
+  const openPlug = (kind: PluginKind, target: string) => setPlug(p => (p && p.kind === kind && p.target === target ? null : { kind, target }));
+  const sr = () => engineSr;
 
   // ── transport ────────────────────────────────────────────────────────────
   const togglePlay = useCallback(async () => {
@@ -333,7 +387,7 @@ export default function DAWPage() {
     engineRef.current?.pause(); setPlaying(false);
     setRemixing(g.label);
     try {
-      const ai = await planAi(isStems, live, buffers, g.label, project.tempo ?? null);
+      const ai = await planAi(isStems, live, buffers, g.label, songInfo?.tempo ?? project.tempo ?? null);
       update(s => ({ ...s, genre: ai.genre, ai, channels: structuredClone(ai.channels), master: structuredClone(ai.master), fx: { ...ai.fx } }));
       setProject((p: any) => ({ ...p, genre: g.label }));
       supabase.from("projects").update({ genre: g.label }).eq("id", projectId).then(({ error }: { error: any }) => { if (error) console.warn("[DAW] genre not saved:", error.message); });
@@ -486,6 +540,7 @@ export default function DAWPage() {
               s={state!.channels[t.id]} ai={state!.ai?.channels[t.id] ?? null}
               selected={selected === t.id} onSelect={() => selectTrack(t.id)}
               onChange={s => setChannel(t.id, s)} faderHeight={faderH} readGr={() => engineRef.current?.channelGr(t.id) ?? 0}
+              onOpen={k => openPlug(k, t.id)}
               read={() => { const l = engineRef.current?.channelLevel(t.id); return l ? { l: l.peakL, r: l.peakR, rl: l.rmsL, rr: l.rmsR } : { l: -120, r: -120 }; }} />
           ))}
         </div>
@@ -522,12 +577,15 @@ export default function DAWPage() {
   const Rack = state && (
     <MasterRack m={state.master} ai={state.ai?.master ?? null} onChange={setMaster}
       fx={state.fx} aiFx={state.ai?.fx ?? null} onFx={setFx} readGlueGr={() => engineRef.current?.glueGainReduction() ?? 0}
+      sampleRate={sr()} readSpectrum={() => engineRef.current?.spectrum("master") ?? null} onOpen={k => openPlug(k, "master")}
       onMatchTarget={() => matchTarget()} matching={matching} readGr={() => engineRef.current?.masterLevel().gainReduction ?? 0} />
   );
 
   const Inspector = state && selTrack && (
     <ChannelInspector name={selTrack.name} color={selTrack.color} s={state.channels[selTrack.id]} ai={state.ai?.channels[selTrack.id] ?? null}
-      onChange={s => setChannel(selTrack.id, s)} readGr={() => engineRef.current?.channelGr(selTrack.id) ?? 0} />
+      onChange={s => setChannel(selTrack.id, s)} readGr={() => engineRef.current?.channelGr(selTrack.id) ?? 0}
+      readIn={() => engineRef.current?.channelCompIn(selTrack.id) ?? -120} readSpectrum={() => engineRef.current?.spectrum(selTrack.id) ?? null}
+      sampleRate={sr()} onOpen={k => openPlug(k, selTrack.id)} />
   );
 
   const RightTabs = (
@@ -541,6 +599,53 @@ export default function DAWPage() {
       ))}
     </div>
   );
+
+  // ── plugin window ─────────────────────────────────────────────────────────
+  const plugTrack = plug && plug.target !== "master" ? live.find(t => t.id === plug.target) ?? null : null;
+  const PlugWin = (() => {
+    if (!state || !plug) return null;
+    const close = () => setPlug(null);
+    const isMaster = plug.target === "master";
+    const cs = plugTrack ? state.channels[plugTrack.id] : null, cai = plugTrack ? state.ai?.channels[plugTrack.id] ?? null : null;
+    if (!isMaster && !cs) return null;
+    const where = isMaster ? "Master" : plugTrack!.name, col = isMaster ? DAW.master : plugTrack!.color;
+    if (plug.kind === "eq") return (
+      <PluginWindow title={`${where} · EQ`} sub={isMaster ? "Low shelf · two bells · high shelf" : "High-pass · low shelf · two bells · high shelf · low-pass"} color={col} onClose={close} width={760}>
+        {isMaster
+          ? <EqPlugin range={12} bands={masterBands(state.master)} aiBands={state.ai ? masterBands(state.ai.master) : null} sampleRate={sr()} readSpectrum={() => engineRef.current?.spectrum("master") ?? null}
+              bypassed={state.master.bypass.eq} onBypass={() => setMaster({ ...state.master, bypass: { ...state.master.bypass, eq: !state.master.bypass.eq } })}
+              onBand={(k, p) => setMaster(patchMaster(state.master, k, p))} onReset={() => setMaster({ ...state.master, lowShelfGain: 0, highShelfGain: 0, bell1Gain: 0, bell2Gain: 0 })} />
+          : <EqPlugin bands={channelBands(cs!)} aiBands={cai ? channelBands(cai) : null} sampleRate={sr()} readSpectrum={() => engineRef.current?.spectrum(plugTrack!.id) ?? null}
+              onBand={(k, p) => setChannel(plugTrack!.id, patchChannel(cs!, k, p))} onReset={() => setChannel(plugTrack!.id, resetChannelEq(cs!))} />}
+      </PluginWindow>
+    );
+    if (plug.kind === "comp") return (
+      <PluginWindow title={`${where} · ${isMaster ? "Glue compressor" : "Compressor"}`} sub="Feed-forward, soft knee, parallel mix, sidechain high-pass" color={col} onClose={close} width={720}>
+        {isMaster
+          ? <CompPlugin c={state.master.glue} ai={state.ai?.master.glue ?? null} color={col} readGr={() => engineRef.current?.glueGainReduction() ?? 0} readIn={() => engineRef.current?.glueIn() ?? -120}
+              onChange={c => setMaster({ ...state.master, glue: c })} />
+          : <CompPlugin c={cs!.comp} ai={cai?.comp ?? null} color={col} readGr={() => engineRef.current?.channelGr(plugTrack!.id) ?? 0} readIn={() => engineRef.current?.channelCompIn(plugTrack!.id) ?? -120}
+              onChange={c => setChannel(plugTrack!.id, { ...cs!, comp: c })} />}
+      </PluginWindow>
+    );
+    const rev = plug.kind === "reverb";
+    return (
+      <PluginWindow title={rev ? "NOKASHI Space · Reverb" : "NOKASHI Echo · Delay"} sub={rev ? "Send return · room / chamber / plate / hall / airy / cosmic" : "Send return · tempo sync, dotted & triplet, ping-pong"}
+        color={rev ? REVERB_COLOR : DELAY_COLOR} onClose={close} width={780}>
+        <div className="flex flex-col gap-2.5">
+          {cs && plugTrack && (
+            <SendBlock name={plugTrack.name} color={rev ? REVERB_COLOR : DELAY_COLOR}
+              level={rev ? cs.reverbSend : cs.delaySend} pre={!!(rev ? cs.reverbPre : cs.delayPre)}
+              onLevel={v => setChannel(plugTrack.id, rev ? { ...cs, reverbSend: v } : { ...cs, delaySend: v })}
+              onPre={p => setChannel(plugTrack.id, rev ? { ...cs, reverbPre: p } : { ...cs, delayPre: p })} />
+          )}
+          {rev
+            ? <ReverbPlugin r={reverbOf(state.fx)} ai={state.ai?.fx ? reverbOf(state.ai.fx) : null} onChange={r => setFx(withFx(state.fx, { reverb: r }))} />
+            : <DelayPlugin d={delayOf(state.fx)} ai={state.ai?.fx ? delayOf(state.ai.fx) : null} songBpm={project?.tempo ?? null} onChange={d => setFx(withFx(state.fx, { delay: d }))} />}
+        </div>
+      </PluginWindow>
+    );
+  })();
 
   // ── page ─────────────────────────────────────────────────────────────────
   return (
@@ -571,6 +676,7 @@ export default function DAWPage() {
             </select>
           </label>
         )}
+        {songInfo && <SongInfoChip info={songInfo} onSave={saveSongInfo} />}
 
         {/* transport */}
         <div className="flex items-center gap-1 rounded-lg border px-1 py-0.5 order-last sm:order-none w-full sm:w-auto justify-center" style={{ borderColor: "var(--border)", background: "#0b0e13" }}>
@@ -660,6 +766,7 @@ export default function DAWPage() {
           </main>}
         </>
       )}
+      {PlugWin}
     </div>
   );
 }

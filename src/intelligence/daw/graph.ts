@@ -17,8 +17,9 @@
  *                 → TRUE-PEAK LIMITER → [meter] → out
  */
 
-import type { ChannelSettings, CompSettings, FxSettings, MasterSettings, WidthMode } from "./types";
-import { defaultFx } from "./types";
+import type { ChannelSettings, CompSettings, DelaySettings, FxSettings, MasterSettings, ReverbSettings, WidthMode } from "./types";
+import { defaultFx, delayOf, delaySeconds, reverbOf } from "./types";
+import { irKey, irSeconds, reverbImpulse } from "./reverb";
 
 export const WORKLET_URL = "/worklets/nokashi-dsp.js";
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -39,6 +40,7 @@ export function applyComp(node: AudioWorkletNode, c: CompSettings) {
   p("threshold").value = c.threshold; p("ratio").value = c.ratio;
   p("attack").value = c.attack; p("release").value = c.release;
   p("knee").value = c.knee; p("makeup").value = c.makeup;
+  p("mix").value = c.mix ?? 1; p("schpf").value = c.scHpf ?? 0;
 }
 
 function compNode(ctx: BaseAudioContext, channels: number, c: CompSettings, report: boolean): AudioWorkletNode {
@@ -80,8 +82,11 @@ export interface StripNodes {
   fader: GainNode;
   panner: StereoPannerNode;
   mute: GainNode;              // post-pan; mute/solo
-  reverbSend: GainNode;
+  reverbSend: GainNode;        // post-fader sends
   delaySend: GainNode;
+  reverbPreSend: GainNode;     // pre-fader sends (after the inserts)
+  delayPreSend: GainNode;
+  analyser: AnalyserNode | null; // live only — post-EQ spectrum for the EQ plugin
   meterL: AnalyserNode | null; // live only
   meterR: AnalyserNode | null;
   width: WidthMode;
@@ -152,11 +157,19 @@ export function buildStrip(
   panner.connect(mute);
   mute.connect(out.bus);
 
-  const reverbSend = ctx.createGain(); reverbSend.gain.value = s.reverbSend;
-  const delaySend = ctx.createGain(); delaySend.gain.value = s.delaySend;
+  const g = sendGains(s, opts.audible);
+  const reverbSend = ctx.createGain(); reverbSend.gain.value = g.revPost;
+  const delaySend = ctx.createGain(); delaySend.gain.value = g.dlyPost;
   mute.connect(reverbSend); mute.connect(delaySend);
-  if (out.reverb) reverbSend.connect(out.reverb);
-  if (out.delay) delaySend.connect(out.delay);
+  // pre-fader sends tap after the inserts; they ignore the fader but still obey mute/solo
+  const reverbPreSend = ctx.createGain(); reverbPreSend.gain.value = g.revPre;
+  const delayPreSend = ctx.createGain(); delayPreSend.gain.value = g.dlyPre;
+  comp.connect(reverbPreSend); comp.connect(delayPreSend);
+  if (out.reverb) { reverbSend.connect(out.reverb); reverbPreSend.connect(out.reverb); }
+  if (out.delay) { delaySend.connect(out.delay); delayPreSend.connect(out.delay); }
+
+  let analyser: AnalyserNode | null = null;
+  if (opts.live) { analyser = ctx.createAnalyser(); analyser.fftSize = 4096; analyser.smoothingTimeConstant = 0.82; eqHigh.connect(analyser); }
 
   let meterL: AnalyserNode | null = null, meterR: AnalyserNode | null = null;
   if (opts.live) {
@@ -167,7 +180,16 @@ export function buildStrip(
     split.connect(meterL, 0); split.connect(meterR, 1);
     extra.push(split);
   }
-  return { input: trim, trim, hpf, lpf, eqLow, eqLowMid, eqMid, eqHigh, comp, fader, panner, mute, reverbSend, delaySend, meterL, meterR, width: s.width, side: w.side, extra };
+  return { input: trim, trim, hpf, lpf, eqLow, eqLowMid, eqMid, eqHigh, comp, fader, panner, mute, reverbSend, delaySend, reverbPreSend, delayPreSend, analyser, meterL, meterR, width: s.width, side: w.side, extra };
+}
+
+/** Send gains: post-fader sends ride the mute node; pre-fader sends get mute/solo here. */
+function sendGains(s: ChannelSettings, audible: boolean) {
+  const a = audible ? 1 : 0;
+  return {
+    revPost: s.reverbPre ? 0 : s.reverbSend, revPre: s.reverbPre ? s.reverbSend * a : 0,
+    dlyPost: s.delayPre ? 0 : s.delaySend, dlyPre: s.delayPre ? s.delaySend * a : 0,
+  };
 }
 
 /** Apply settings to an existing strip (width-mode changes need a rebuild). */
@@ -184,8 +206,9 @@ export function updateStrip(ctx: BaseAudioContext, n: StripNodes, s: ChannelSett
   ramp(n.fader.gain, dbToLin(s.gainDb), ctx, true);
   ramp(n.panner.pan, s.width === "normal" ? s.pan : 0, ctx, true);
   ramp(n.mute.gain, audible ? 1 : 0, ctx, true);
-  ramp(n.reverbSend.gain, s.reverbSend, ctx, true);
-  ramp(n.delaySend.gain, s.delaySend, ctx, true);
+  const g = sendGains(s, audible);
+  ramp(n.reverbSend.gain, g.revPost, ctx, true); ramp(n.reverbPreSend.gain, g.revPre, ctx, true);
+  ramp(n.delaySend.gain, g.dlyPost, ctx, true); ramp(n.delayPreSend.gain, g.dlyPre, ctx, true);
   if (n.side) ramp(n.side.gain, s.sideBoost, ctx, true);
 }
 
@@ -198,46 +221,158 @@ export function isAudible(id: string, all: Record<string, ChannelSettings>): boo
 
 // ── FX returns (our own reverb + delay) ────────────────────────────────────
 
-/** Deterministic stereo plate-ish impulse (2.2 s, pre-delay 18 ms). */
+/** Legacy helper kept for callers that only need an impulse (default plate). */
 export function makeReverbImpulse(ctx: BaseAudioContext, seconds = 2.2): AudioBuffer {
-  const sr = ctx.sampleRate, len = Math.floor(sr * Math.min(4, seconds + 0.3)), pre = Math.floor(sr * 0.018);
-  const buf = ctx.createBuffer(2, len, sr);
-  let seed = 0x1234567;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x3fffffff - 1; };
-  for (let c = 0; c < 2; c++) {
-    const d = buf.getChannelData(c);
-    let lp = 0;
-    for (let i = pre; i < len; i++) {
-      const t = (i - pre) / sr;
-      const env = Math.exp(-t * (6.9 / seconds));    // −60 dB at `seconds` (RT60)
-      const damp = 0.35 + 0.6 * Math.exp(-t * 2.5); // highs decay faster
-      lp = lp + damp * (rnd() - lp);
-      d[i] = lp * env * 0.35;
-    }
-  }
+  return impulseBuffer(ctx, { ...reverbOf({ ...defaultFx(), reverbSeconds: seconds }) });
+}
+function impulseBuffer(ctx: BaseAudioContext, r: ReverbSettings): AudioBuffer {
+  const [L, R] = reverbImpulse(r, ctx.sampleRate);
+  const buf = ctx.createBuffer(2, L.length, ctx.sampleRate);
+  buf.copyToChannel(L, 0); buf.copyToChannel(R, 1);
   return buf;
 }
+const eqPower = (mix: number) => ({ wet: Math.sin((Math.max(0, Math.min(1, mix)) * Math.PI) / 2), dry: Math.cos((Math.max(0, Math.min(1, mix)) * Math.PI) / 2) });
+function driveCurve(drive: number): Float32Array<ArrayBuffer> | null {
+  if (drive <= 0.001) return null;
+  const k = 1 + drive * 5, n = 1024, c = new Float32Array(n), norm = Math.tanh(k);
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(k * x) / norm; }
+  return c;
+}
 
-export interface FxReturns { reverbIn: GainNode; delayIn: GainNode; conv: ConvolverNode; delay: DelayNode; feedback: GainNode; nodes: AudioNode[]; seconds: number }
+export interface ReverbReturn {
+  input: GainNode; pre: DelayNode; lowCut: BiquadFilterNode; highCut: BiquadFilterNode; conv: ConvolverNode;
+  wet: GainNode; dry: GainNode; ret: GainNode; key: string; timer: ReturnType<typeof setTimeout> | null;
+}
+export interface DelayReturn {
+  input: GainNode; split: ChannelSplitterNode; merge: ChannelMergerNode;
+  dl: [DelayNode, DelayNode]; hp: [BiquadFilterNode, BiquadFilterNode]; lp: [BiquadFilterNode, BiquadFilterNode]; sat: [WaveShaperNode, WaveShaperNode];
+  inLL: GainNode; inRL: GainNode; inRR: GainNode;                    // input routing (normal vs ping-pong)
+  fbLL: GainNode; fbLR: GainNode; fbRR: GainNode; fbRL: GainNode;    // feedback matrix
+  wLL: GainNode; wLR: GainNode; wRR: GainNode; wRL: GainNode;        // width matrix
+  lfo: OscillatorNode; lfoL: GainNode; lfoR: GainNode;
+  wet: GainNode; dry: GainNode; ret: GainNode; drive: number;
+}
+export interface FxReturns {
+  reverbIn: GainNode; delayIn: GainNode; reverb: ReverbReturn; delay: DelayReturn; nodes: AudioNode[];
+  /** kept for older callers */ conv: ConvolverNode; seconds: number;
+}
+
+function buildReverb(ctx: BaseAudioContext, bus: AudioNode, r: ReverbSettings, nodes: AudioNode[]): ReverbReturn {
+  const input = ctx.createGain(); input.channelCount = 2; input.channelCountMode = "explicit";
+  const pre = ctx.createDelay(0.5); pre.delayTime.value = r.preDelayMs / 1000;
+  const lowCut = ctx.createBiquadFilter(); lowCut.type = "highpass"; lowCut.Q.value = 0.707; lowCut.frequency.value = r.lowCut;
+  const highCut = ctx.createBiquadFilter(); highCut.type = "lowpass"; highCut.Q.value = 0.707; highCut.frequency.value = Math.min(ctx.sampleRate * 0.45, r.highCut);
+  const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = impulseBuffer(ctx, r);
+  const { wet: w, dry: d } = eqPower(r.mix);
+  const wet = ctx.createGain(); wet.gain.value = w;
+  const dry = ctx.createGain(); dry.gain.value = d;
+  const ret = ctx.createGain(); ret.gain.value = dbToLin(r.returnDb);
+  input.connect(pre); pre.connect(lowCut); lowCut.connect(highCut); highCut.connect(conv); conv.connect(wet); wet.connect(ret);
+  input.connect(dry); dry.connect(ret); ret.connect(bus);
+  nodes.push(input, pre, lowCut, highCut, conv, wet, dry, ret);
+  return { input, pre, lowCut, highCut, conv, wet, dry, ret, key: irKey(r), timer: null };
+}
+
+function buildDelay(ctx: BaseAudioContext, bus: AudioNode, d: DelaySettings, nodes: AudioNode[]): DelayReturn {
+  const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; nodes.push(n); return n; };
+  const input = g(); input.channelCount = 2; input.channelCountMode = "explicit";
+  const split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2);
+  input.connect(split);
+  const mk = () => {
+    const dl = ctx.createDelay(4); dl.delayTime.value = delaySeconds(d);
+    const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.Q.value = 0.6;
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.Q.value = 0.6;
+    const sat = ctx.createWaveShaper(); sat.oversample = "2x";
+    dl.connect(hp); hp.connect(lp); lp.connect(sat);
+    nodes.push(dl, hp, lp, sat);
+    return { dl, hp, lp, sat };
+  };
+  const L = mk(), R = mk();
+  const inLL = g(), inRL = g(), inRR = g();
+  split.connect(inLL, 0); split.connect(inRL, 1); split.connect(inRR, 1);
+  inLL.connect(L.dl); inRL.connect(L.dl); inRR.connect(R.dl);
+  const fbLL = g(), fbLR = g(), fbRR = g(), fbRL = g();
+  L.sat.connect(fbLL); fbLL.connect(L.dl); L.sat.connect(fbLR); fbLR.connect(R.dl);
+  R.sat.connect(fbRR); fbRR.connect(R.dl); R.sat.connect(fbRL); fbRL.connect(L.dl);
+  const wLL = g(), wLR = g(), wRR = g(), wRL = g();
+  L.sat.connect(wLL); wLL.connect(merge, 0, 0); L.sat.connect(wLR); wLR.connect(merge, 0, 1);
+  R.sat.connect(wRR); wRR.connect(merge, 0, 1); R.sat.connect(wRL); wRL.connect(merge, 0, 0);
+  const lfo = ctx.createOscillator(); lfo.type = "sine";
+  const lfoL = g(0), lfoR = g(0);
+  lfo.connect(lfoL); lfo.connect(lfoR); lfoL.connect(L.dl.delayTime); lfoR.connect(R.dl.delayTime);
+  lfo.start();
+  const wet = g(), dry = g(), ret = g();
+  merge.connect(wet); wet.connect(ret); input.connect(dry); dry.connect(ret); ret.connect(bus);
+  nodes.push(split, merge, lfo);
+  const dr: DelayReturn = {
+    input, split, merge, dl: [L.dl, R.dl], hp: [L.hp, R.hp], lp: [L.lp, R.lp], sat: [L.sat, R.sat],
+    inLL, inRL, inRR, fbLL, fbLR, fbRR, fbRL, wLL, wLR, wRR, wRL, lfo, lfoL, lfoR, wet, dry, ret, drive: -1,
+  };
+  applyDelay(ctx, dr, d, false);
+  return dr;
+}
+
+function applyDelay(ctx: BaseAudioContext, r: DelayReturn, d: DelaySettings, live: boolean) {
+  const t = delaySeconds(d), fb = Math.max(0, Math.min(0.95, d.feedback)), pp = d.pingPong ? 1 : 0;
+  const nyq = ctx.sampleRate * 0.45;
+  for (let c = 0; c < 2; c++) {
+    ramp(r.dl[c].delayTime, t, ctx, live);
+    ramp(r.hp[c].frequency, Math.max(20, Math.min(nyq, d.hpf)), ctx, live);
+    ramp(r.lp[c].frequency, Math.max(200, Math.min(nyq, d.lpf)), ctx, live);
+  }
+  if (Math.abs(r.drive - d.drive) > 1e-4) { const cv = driveCurve(d.drive); r.sat[0].curve = cv; r.sat[1].curve = cv; r.drive = d.drive; }
+  // input: normal = L→L, R→R · ping-pong = (L+R)/2 → left line only
+  ramp(r.inLL.gain, pp ? 0.5 : 1, ctx, live); ramp(r.inRL.gain, pp ? 0.5 : 0, ctx, live); ramp(r.inRR.gain, pp ? 0 : 1, ctx, live);
+  // feedback: normal = each line into itself · ping-pong = each line into the other
+  ramp(r.fbLL.gain, pp ? 0 : fb, ctx, live); ramp(r.fbRR.gain, pp ? 0 : fb, ctx, live);
+  ramp(r.fbLR.gain, pp ? fb : 0, ctx, live); ramp(r.fbRL.gain, pp ? fb : 0, ctx, live);
+  // width: 0 = mono, 1 = full
+  const w = Math.max(0, Math.min(1, d.width)), self = (1 + w) / 2, cross = (1 - w) / 2;
+  ramp(r.wLL.gain, self, ctx, live); ramp(r.wRR.gain, self, ctx, live); ramp(r.wLR.gain, cross, ctx, live); ramp(r.wRL.gain, cross, ctx, live);
+  // modulation (ms of wobble, L and R in opposite phase)
+  const depth = Math.max(0, Math.min(20, d.modDepth)) / 1000;
+  ramp(r.lfo.frequency, Math.max(0.05, Math.min(8, d.modRate)), ctx, live);
+  ramp(r.lfoL.gain, depth, ctx, live); ramp(r.lfoR.gain, -depth, ctx, live);
+  const m = eqPower(d.mix);
+  ramp(r.wet.gain, m.wet, ctx, live); ramp(r.dry.gain, m.dry, ctx, live); ramp(r.ret.gain, dbToLin(d.returnDb), ctx, live);
+}
+
+function applyReverb(ctx: BaseAudioContext, r: ReverbReturn, rv: ReverbSettings, live: boolean) {
+  ramp(r.pre.delayTime, Math.max(0, Math.min(0.5, rv.preDelayMs / 1000)), ctx, live);
+  ramp(r.lowCut.frequency, Math.max(20, rv.lowCut), ctx, live);
+  ramp(r.highCut.frequency, Math.min(ctx.sampleRate * 0.45, rv.highCut), ctx, live);
+  const m = eqPower(rv.mix);
+  ramp(r.wet.gain, m.wet, ctx, live); ramp(r.dry.gain, m.dry, ctx, live); ramp(r.ret.gain, dbToLin(rv.returnDb), ctx, live);
+  const key = irKey(rv);
+  if (key !== r.key) {
+    r.key = key;
+    if (!live) { r.conv.buffer = impulseBuffer(ctx, rv); return; }
+    // regenerating a long impulse on every knob step would stutter — settle first
+    if (r.timer) clearTimeout(r.timer);
+    r.timer = setTimeout(() => { r.timer = null; r.conv.buffer = impulseBuffer(ctx, rv); }, 140);
+  }
+}
 
 export function buildFxReturns(ctx: BaseAudioContext, bus: AudioNode, fx: FxSettings = defaultFx()): FxReturns {
-  const reverbIn = ctx.createGain();
-  const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = makeReverbImpulse(ctx, fx.reverbSeconds);
-  const revHp = ctx.createBiquadFilter(); revHp.type = "highpass"; revHp.frequency.value = 180;
-  reverbIn.connect(revHp); revHp.connect(conv); conv.connect(bus);
-
-  const delayIn = ctx.createGain();
-  const dl = ctx.createDelay(2); dl.delayTime.value = Math.min(1.9, fx.delayMs / 1000); // tempo-synced by the AI
-  const fb = ctx.createGain(); fb.gain.value = Math.min(0.9, Math.max(0, fx.delayFeedback));
-  const tone = ctx.createBiquadFilter(); tone.type = "lowpass"; tone.frequency.value = 5000;
-  delayIn.connect(dl); dl.connect(tone); tone.connect(fb); fb.connect(dl); tone.connect(bus);
-  return { reverbIn, delayIn, conv, delay: dl, feedback: fb, nodes: [conv, revHp, dl, fb, tone], seconds: fx.reverbSeconds };
+  const nodes: AudioNode[] = [];
+  const reverb = buildReverb(ctx, bus, reverbOf(fx), nodes);
+  const delay = buildDelay(ctx, bus, delayOf(fx), nodes);
+  return { reverbIn: reverb.input, delayIn: delay.input, reverb, delay, nodes, conv: reverb.conv, seconds: reverbOf(fx).decay };
 }
 
 export function updateFx(ctx: BaseAudioContext, r: FxReturns, fx: FxSettings) {
-  if (Math.abs(r.seconds - fx.reverbSeconds) > 0.01) { r.conv.buffer = makeReverbImpulse(ctx, fx.reverbSeconds); r.seconds = fx.reverbSeconds; }
-  ramp(r.delay.delayTime, Math.min(1.9, fx.delayMs / 1000), ctx, true);
-  ramp(r.feedback.gain, Math.min(0.9, Math.max(0, fx.delayFeedback)), ctx, true);
+  applyReverb(ctx, r.reverb, reverbOf(fx), true);
+  applyDelay(ctx, r.delay, delayOf(fx), true);
+  r.seconds = reverbOf(fx).decay;
+}
+
+/** How long the returns ring after the music stops (for offline renders). */
+export function fxTail(fx: FxSettings): number {
+  const rv = reverbOf(fx), d = delayOf(fx);
+  const rvT = rv.preDelayMs / 1000 + irSeconds(rv);
+  const fb = Math.min(0.95, d.feedback), dt = delaySeconds(d);
+  const dlT = fb > 0.01 ? dt * Math.min(40, Math.log(0.001) / Math.log(fb)) : dt;
+  return Math.min(16, Math.max(rvT, dlT) + 0.2);
 }
 
 // ── Master chain ───────────────────────────────────────────────────────────
@@ -247,7 +382,10 @@ export interface MasterNodes {
   glue: AudioWorkletNode;  // mix-bus compressor
   input: GainNode;
   lowShelf: BiquadFilterNode;
+  bell1: BiquadFilterNode;
+  bell2: BiquadFilterNode;
   highShelf: BiquadFilterNode;
+  analyser: AnalyserNode | null; // live: post-EQ spectrum
   clipper: AudioWorkletNode;
   limiter: AudioWorkletNode;
   meter: AudioWorkletNode | null;
@@ -261,10 +399,14 @@ export async function buildMaster(ctx: BaseAudioContext, m: MasterSettings, dest
   const input = ctx.createGain(); input.gain.value = dbToLin(m.inputGain);
   const lowShelf = ctx.createBiquadFilter(); lowShelf.type = "lowshelf";
   const highShelf = ctx.createBiquadFilter(); highShelf.type = "highshelf";
+  const bell1 = ctx.createBiquadFilter(); bell1.type = "peaking";
+  const bell2 = ctx.createBiquadFilter(); bell2.type = "peaking";
   const clipper = new AudioWorkletNode(ctx, "nk-clipper", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
   const limiter = new AudioWorkletNode(ctx, "nk-limiter", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit", processorOptions: { report: live } });
   const glue = compNode(ctx, 2, m.glue, live);
-  busTrim.connect(glue); glue.connect(input); input.connect(lowShelf); lowShelf.connect(highShelf); highShelf.connect(clipper); clipper.connect(limiter);
+  busTrim.connect(glue); glue.connect(input); input.connect(lowShelf); lowShelf.connect(bell1); bell1.connect(bell2); bell2.connect(highShelf); highShelf.connect(clipper); clipper.connect(limiter);
+  let analyser: AnalyserNode | null = null;
+  if (live) { analyser = ctx.createAnalyser(); analyser.fftSize = 4096; analyser.smoothingTimeConstant = 0.82; highShelf.connect(analyser); }
   let meter: AudioWorkletNode | null = null;
   if (live) {
     meter = new AudioWorkletNode(ctx, "nk-meter", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
@@ -272,7 +414,7 @@ export async function buildMaster(ctx: BaseAudioContext, m: MasterSettings, dest
   } else {
     limiter.connect(dest);
   }
-  const nodes: MasterNodes = { busTrim, glue, input, lowShelf, highShelf, clipper, limiter, meter, output: meter ?? limiter };
+  const nodes: MasterNodes = { busTrim, glue, input, lowShelf, bell1, bell2, highShelf, analyser, clipper, limiter, meter, output: meter ?? limiter };
   applyMaster(ctx, nodes, m, false);
   return nodes;
 }
@@ -284,6 +426,9 @@ export function applyMaster(ctx: BaseAudioContext, n: MasterNodes, m: MasterSett
   ramp(n.input.gain, dbToLin(m.inputGain), ctx, live);
   ramp(n.lowShelf.frequency, m.lowShelfFreq, ctx, live);
   ramp(n.lowShelf.gain, m.bypass.eq ? 0 : m.lowShelfGain, ctx, live);
+  const eqOff = m.bypass.eq;
+  ramp(n.bell1.frequency, Math.min(nyq * 0.9, m.bell1Freq ?? 350), ctx, live); ramp(n.bell1.Q, m.bell1Q ?? 0.9, ctx, live); ramp(n.bell1.gain, eqOff ? 0 : m.bell1Gain ?? 0, ctx, live);
+  ramp(n.bell2.frequency, Math.min(nyq * 0.9, m.bell2Freq ?? 3000), ctx, live); ramp(n.bell2.Q, m.bell2Q ?? 0.9, ctx, live); ramp(n.bell2.gain, eqOff ? 0 : m.bell2Gain ?? 0, ctx, live);
   ramp(n.highShelf.frequency, Math.min(nyq * 0.95, m.highShelfFreq), ctx, live);
   ramp(n.highShelf.gain, m.bypass.eq ? 0 : m.highShelfGain, ctx, live);
   const p = (node: AudioWorkletNode, name: string) => node.parameters.get(name)!;
@@ -303,7 +448,7 @@ export async function renderPremix(
 ): Promise<AudioBuffer> {
   const dur = Math.max(...tracks.map(t => t.buffer.duration));
   const anySend = tracks.some(t => (channels[t.id]?.reverbSend ?? 0) > 0 || (channels[t.id]?.delaySend ?? 0) > 0);
-  const tail = anySend ? Math.min(4, fx.reverbSeconds + 0.5) : 0;
+  const tail = anySend ? fxTail(fx) : 0;
   const ctx = new OfflineAudioContext(2, Math.ceil((dur + tail) * sampleRate), sampleRate);
   await ensureWorklets(ctx);
   const bus = ctx.createGain(); bus.gain.value = dbToLin(busTrimDb);

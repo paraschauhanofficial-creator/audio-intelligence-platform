@@ -3,8 +3,10 @@
 // Strip order follows Logic / Pro Tools: inserts → sends → pan → fader+meter → M/S → name.
 
 import type { ChannelSettings, WidthMode } from "@/intelligence/daw/types";
-import { FLAT_EQ } from "@/intelligence/daw/types";
 import { Fader, GrMeter, Knob, LevelMeter, Toggle, type MeterReading } from "./Controls";
+import { Maximize2 } from "lucide-react";
+import { EqPlugin, channelBands, patchChannel, resetChannelEq } from "./plugins/EqPlugin";
+import { CompPlugin } from "./plugins/CompPlugin";
 import { DAW, fmtDb, fmtHz, near } from "./ui";
 
 export interface StripProps {
@@ -15,11 +17,14 @@ export interface StripProps {
   read: () => MeterReading;
   readGr: () => number;
   faderHeight: number;
+  onOpen?: (kind: PluginKind) => void;
 }
+export type PluginKind = "eq" | "comp" | "reverb" | "delay";
+const sendDb = (v: number) => (v <= 0.001 ? "−∞" : `${fmtDb(20 * Math.log10(v), 0)}`);
 
 const eqActive = (s: ChannelSettings) => s.eq.lowGain !== 0 || s.eq.lowMidGain !== 0 || s.eq.midGain !== 0 || s.eq.highGain !== 0;
 
-export function ChannelStrip({ name, color, s, ai, selected, onSelect, onChange, read, readGr, faderHeight }: StripProps) {
+export function ChannelStrip({ name, color, s, ai, selected, onSelect, onChange, read, readGr, faderHeight, onOpen }: StripProps) {
   const set = (p: Partial<ChannelSettings>) => onChange({ ...s, ...p });
   const changed = ai && (!near(ai.gainDb, s.gainDb) || !near(ai.pan, s.pan, 0.005) || ai.hpfHz !== s.hpfHz || eqActive(s) !== eqActive(ai));
   return (
@@ -31,14 +36,14 @@ export function ChannelStrip({ name, color, s, ai, selected, onSelect, onChange,
       <div className="h-1" style={{ background: color }} />
       {/* inserts */}
       <div className="px-1.5 pt-1.5 flex flex-col gap-1">
-        <button onClick={onSelect} className="text-[9px] font-semibold rounded border px-1 py-0.5 flex justify-between"
-          style={{ borderColor: eqActive(s) ? color : "var(--border)", color: eqActive(s) ? color : "var(--text-muted)" }} title="Channel EQ">
+        <button onClick={() => { onSelect(); onOpen?.("eq"); }} className="text-[9px] font-semibold rounded border px-1 py-0.5 flex justify-between"
+          style={{ borderColor: eqActive(s) ? color : "var(--border)", color: eqActive(s) ? color : "var(--text-muted)" }} title="Open the EQ">
           <span>EQ</span><span className="font-mono">{eqActive(s) ? "on" : "flat"}</span>
         </button>
-        <button onClick={() => { onSelect(); set({ comp: { ...s.comp, on: !s.comp.on } }); }}
+        <button onClick={() => { onSelect(); onOpen?.("comp"); }}
           className="text-[9px] font-semibold rounded border px-1 py-0.5 flex flex-col gap-0.5"
           style={{ borderColor: s.comp.on ? color : "var(--border)", color: s.comp.on ? color : "var(--text-muted)" }}
-          title={s.comp.on ? `Compressor ${s.comp.ratio}:1 @ ${s.comp.threshold} dB — click to bypass` : "Compressor off — click to enable"}>
+          title={s.comp.on ? `Compressor ${s.comp.ratio}:1 @ ${s.comp.threshold} dB — open` : "Compressor off — open to set it up"}>
           <span className="flex justify-between w-full"><span>COMP</span><span className="font-mono">{s.comp.on ? `${s.comp.ratio}:1` : "off"}</span></span>
           {s.comp.on && <GrMeter read={readGr} max={10} color={color} label={false} className="w-full" />}
         </button>
@@ -48,8 +53,16 @@ export function ChannelStrip({ name, color, s, ai, selected, onSelect, onChange,
       </div>
       {/* sends */}
       <div className="flex justify-around px-1 pt-1">
-        <Knob label="Rev" value={s.reverbSend} min={0} max={1} size={22} color={DAW.send} onChange={v => set({ reverbSend: v })} aiValue={ai?.reverbSend} />
-        <Knob label="Dly" value={s.delaySend} min={0} max={1} size={22} color={DAW.send} onChange={v => set({ delaySend: v })} aiValue={ai?.delaySend} />
+        {([["reverb", "Rev", "reverbSend", "reverbPre", "#38BDF8"], ["delay", "Dly", "delaySend", "delayPre", "#FB923C"]] as const).map(([kind, label, key, preKey, c]) => (
+          <div key={kind} className="flex flex-col items-center gap-0.5">
+            <Knob value={s[key]} min={0} max={1} size={22} color={c} onChange={v => set({ [key]: v } as Partial<ChannelSettings>)} aiValue={ai?.[key]} />
+            <button onClick={e => { e.stopPropagation(); onSelect(); onOpen?.(kind); }} title={`${label === "Rev" ? "Reverb" : "Delay"} send ${sendDb(s[key])} dB${s[preKey] ? " (pre-fader)" : ""} — open the ${label === "Rev" ? "reverb" : "delay"}`}
+              className="text-[8px] font-bold uppercase tracking-wider rounded px-1 py-[1px] border leading-tight"
+              style={{ borderColor: s[key] > 0.001 ? c : "var(--border)", color: s[key] > 0.001 ? c : "var(--text-muted)", background: s[key] > 0.001 ? `${c}18` : undefined }}>
+              {label}{s[preKey] ? "·pre" : ""}
+            </button>
+          </div>
+        ))}
       </div>
       {/* pan */}
       <div className="flex justify-center pt-1">
@@ -80,12 +93,11 @@ export function ChannelStrip({ name, color, s, ai, selected, onSelect, onChange,
   );
 }
 
-export function ChannelInspector({ name, color, s, ai, onChange, readGr }: {
+export function ChannelInspector({ name, color, s, ai, onChange, readGr, readIn, readSpectrum, sampleRate, onOpen }: {
   name: string; color: string; s: ChannelSettings; ai: ChannelSettings | null; onChange: (s: ChannelSettings) => void; readGr: () => number;
+  readIn: () => number; readSpectrum: () => { db: Float32Array; sampleRate: number } | null; sampleRate: number; onOpen: (kind: PluginKind) => void;
 }) {
   const set = (p: Partial<ChannelSettings>) => onChange({ ...s, ...p });
-  const eq = (p: Partial<ChannelSettings["eq"]>) => onChange({ ...s, eq: { ...s.eq, ...p } });
-  const cp = (p: Partial<ChannelSettings["comp"]>) => onChange({ ...s, comp: { ...s.comp, ...p } });
   return (
     <section className="rounded-xl border p-3 flex flex-col gap-3" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label={`${name} channel`}>
       <header className="flex items-center gap-2">
@@ -115,30 +127,18 @@ export function ChannelInspector({ name, color, s, ai, onChange, readGr }: {
       <div>
         <div className="flex items-center gap-2 mb-1.5">
           <span className="text-[10px] font-bold uppercase tracking-[0.16em]" style={{ color }}>EQ</span>
-          <button onClick={() => set({ eq: { ...FLAT_EQ } })} className="ml-auto text-[9px] px-1.5 py-0.5 rounded border" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>Flat</button>
+          <button onClick={() => onOpen("eq")} className="ml-auto text-[9px] px-1.5 py-0.5 rounded border flex items-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Maximize2 size={10} />Open</button>
         </div>
-        <div className="grid grid-cols-5 gap-1.5 justify-items-center">
-          <Knob label="Low" value={s.eq.lowGain} min={-12} max={12} step={0.1} bipolar color={color} display={fmtDb(s.eq.lowGain)} onChange={v => eq({ lowGain: v })} aiValue={ai?.eq.lowGain} />
-          <Knob label="Low-mid" value={s.eq.lowMidGain} min={-12} max={12} step={0.1} bipolar color={color} display={`${fmtDb(s.eq.lowMidGain)} @${fmtHz(s.eq.lowMidFreq)}`} onChange={v => eq({ lowMidGain: v })} aiValue={ai?.eq.lowMidGain} />
-          <Knob label="Mid" value={s.eq.midGain} min={-12} max={12} step={0.1} bipolar color={color} display={fmtDb(s.eq.midGain)} onChange={v => eq({ midGain: v })} aiValue={ai?.eq.midGain} />
-          <Knob label="Mid Hz" value={s.eq.midFreq} min={150} max={8000} step={5} log color={color} display={fmtHz(s.eq.midFreq)} onChange={v => eq({ midFreq: v })} aiValue={ai?.eq.midFreq} />
-          <Knob label="High" value={s.eq.highGain} min={-12} max={12} step={0.1} bipolar color={color} display={fmtDb(s.eq.highGain)} onChange={v => eq({ highGain: v })} aiValue={ai?.eq.highGain} />
-        </div>
+        <EqPlugin compact bands={channelBands(s)} aiBands={ai ? channelBands(ai) : null} sampleRate={sampleRate} readSpectrum={readSpectrum}
+          onBand={(k, p) => onChange(patchChannel(s, k, p))} onReset={() => onChange(resetChannelEq(s))} />
       </div>
 
       <div>
         <div className="flex items-center gap-2 mb-1.5">
           <span className="text-[10px] font-bold uppercase tracking-[0.16em]" style={{ color }}>Compressor</span>
-          <Toggle on={s.comp.on} onClick={() => cp({ on: !s.comp.on })} color={color} title={s.comp.on ? "Bypass" : "Enable"}>{s.comp.on ? "ON" : "OFF"}</Toggle>
-          <GrMeter read={readGr} max={12} color={color} className="flex-1" />
+          <button onClick={() => onOpen("comp")} className="ml-auto text-[9px] px-1.5 py-0.5 rounded border flex items-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Maximize2 size={10} />Open</button>
         </div>
-        <div className="grid grid-cols-5 gap-1.5 justify-items-center" style={{ opacity: s.comp.on ? 1 : 0.5 }}>
-          <Knob label="Thresh" value={s.comp.threshold} min={-60} max={0} step={0.5} color={color} display={`${s.comp.threshold.toFixed(1)}`} onChange={v => cp({ threshold: v })} aiValue={ai?.comp.threshold} />
-          <Knob label="Ratio" value={s.comp.ratio} min={1} max={20} step={0.1} log color={color} display={`${s.comp.ratio.toFixed(1)}:1`} onChange={v => cp({ ratio: v })} aiValue={ai?.comp.ratio} />
-          <Knob label="Attack" value={s.comp.attack} min={0.1} max={200} step={0.1} log color={color} display={`${s.comp.attack < 10 ? s.comp.attack.toFixed(1) : Math.round(s.comp.attack)}ms`} onChange={v => cp({ attack: v })} aiValue={ai?.comp.attack} />
-          <Knob label="Release" value={s.comp.release} min={5} max={2000} step={1} log color={color} display={`${Math.round(s.comp.release)}ms`} onChange={v => cp({ release: v })} aiValue={ai?.comp.release} />
-          <Knob label="Makeup" value={s.comp.makeup} min={-12} max={12} step={0.1} bipolar color={color} display={fmtDb(s.comp.makeup)} onChange={v => cp({ makeup: v })} aiValue={ai?.comp.makeup} />
-        </div>
+        <CompPlugin compact c={s.comp} ai={ai?.comp ?? null} color={color} readGr={readGr} readIn={readIn} onChange={c => onChange({ ...s, comp: c })} />
       </div>
 
       <div className="grid grid-cols-3 gap-2 items-end">
@@ -151,12 +151,16 @@ export function ChannelInspector({ name, color, s, ai, onChange, readGr }: {
             <option value="haas">Haas spread</option>
           </select>
         </label>
-        <div className="flex justify-center">
-          <Knob label="Rev send" value={s.reverbSend} min={0} max={1} color={DAW.send} display={`${Math.round(s.reverbSend * 100)}%`} onChange={v => set({ reverbSend: v })} aiValue={ai?.reverbSend} />
-        </div>
-        <div className="flex justify-center">
-          <Knob label="Dly send" value={s.delaySend} min={0} max={1} color={DAW.send} display={`${Math.round(s.delaySend * 100)}%`} onChange={v => set({ delaySend: v })} aiValue={ai?.delaySend} />
-        </div>
+        {([["reverb", "Reverb", "reverbSend", "reverbPre", "#38BDF8"], ["delay", "Delay", "delaySend", "delayPre", "#FB923C"]] as const).map(([kind, label, key, preKey, c]) => (
+          <div key={kind} className="flex flex-col items-center gap-1">
+            <Knob label={`${label} send`} value={s[key]} min={0} max={1} color={c} display={`${sendDb(s[key])} dB`} onChange={v => set({ [key]: v } as Partial<ChannelSettings>)} aiValue={ai?.[key]} />
+            <div className="flex gap-1">
+              <button onClick={() => set({ [preKey]: !s[preKey] } as Partial<ChannelSettings>)} className="text-[9px] px-1.5 py-0.5 rounded border font-semibold"
+                style={{ borderColor: s[preKey] ? c : "var(--border)", color: s[preKey] ? c : "var(--text-muted)" }} title="Pre-fader sends ignore the channel fader">{s[preKey] ? "PRE" : "POST"}</button>
+              <button onClick={() => onOpen(kind)} className="text-[9px] px-1.5 py-0.5 rounded border font-semibold" style={{ borderColor: c, color: c }}>{label} ▸</button>
+            </div>
+          </div>
+        ))}
       </div>
       {s.width === "ms" && (
         <div className="flex items-center gap-3">

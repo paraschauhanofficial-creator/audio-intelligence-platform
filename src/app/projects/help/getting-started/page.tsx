@@ -1,12 +1,20 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Upload, Wand2, Download, SlidersHorizontal, Layers, AudioWaveform, ArrowRight, Crown } from "lucide-react";
+import { Upload, Wand2, Download, SlidersHorizontal, Layers, AudioWaveform, ArrowRight, Crown, Split, Stethoscope, MicVocal, Piano } from "lucide-react";
 
 const CYAN = "#00B7FF";      // You handle it (AI path)
 const TURQUOISE = "#2DD4BF"; // Take control (producer path)
 
 type Step = { title: string; desc: string; Icon: React.ElementType };
+type Tool = { title: string; desc: string; href: string; color: string; Icon: React.ElementType; pro?: boolean };
+
+const TOOLS: Tool[] = [
+  { title: "Vocal Surgeon", desc: "Fix the timing and pitch of a vocal or a whole stack against your reference song, then fine-tune any word, note or section by hand.", href: "/projects/vocal-surgeon", color: "#F43F5E", Icon: MicVocal, pro: true },
+  { title: "Mix Doctor", desc: "Compare your mix with a reference and with industry standards — frequency bands, loudness, and a timeline of busy, muddy or harsh moments.", href: "/projects/compare", color: "#22C55E", Icon: Stethoscope },
+  { title: "DeMix a Track", desc: "Split a finished song into vocals, drums, bass and more, right in your browser.", href: "/projects/decoder", color: "#F0A500", Icon: Split, pro: true },
+  { title: "Generate Instruments", desc: "Create acoustic instrument parts — piano, guitar, tabla and more — that fit your track's key and tempo.", href: "/projects/generate", color: "#A78BFA", Icon: Piano, pro: true },
+];
 
 // ── Edit copy here; the UI below renders whatever these arrays contain ──
 const AI_STEPS: Step[] = [
@@ -17,12 +25,12 @@ const AI_STEPS: Step[] = [
   },
   {
     title: "Aura does the work",
-    desc: "The Aura engine analyzes your audio right in your browser — loudness, key, tempo, frequency balance — then mixes and masters it automatically.",
+    desc: "The Aura engine analyzes your audio right in your browser — loudness, key, tempo, time signature, frequency balance — then mixes and masters it for the genre you pick, landing on streaming loudness (−14 LUFS) with safe true peaks.",
     Icon: Wand2,
   },
   {
-    title: "Preview and export",
-    desc: "Listen to the result on the project page with a full waveform view, then export your finished track when you're happy.",
+    title: "Compare and download",
+    desc: "The project page tracks each stage live. When it's done, flip between your original and the master with the level-matched A/B player, check the before/after numbers, and download the master.",
     Icon: Download,
   },
 ];
@@ -40,7 +48,7 @@ const PRODUCER_STEPS: Step[] = [
   },
   {
     title: "Shape your mix in the DAW",
-    desc: "Open the DAW to balance levels, pan, and refine the mix, with Aura's auto-mix as your starting point. Export straight from the DAW when it's done.",
+    desc: "Open the DAW with Aura's mix as your starting point. Every channel has a graphical EQ, a real compressor and reverb / delay sends; the master chain has glue, EQ, clipper and limiter. Export a mastered WAV when it's done.",
     Icon: SlidersHorizontal,
   },
 ];
@@ -158,6 +166,26 @@ export default function GettingStartedPage() {
           accent={TURQUOISE}
           onNavigate={router.push}
         />
+      </div>
+
+      <h2 className="text-lg font-semibold mt-10 mb-1" style={{ color: "var(--text)", fontFamily: "var(--font-heading)" }}>More tools</h2>
+      <p className="text-sm mb-4" style={{ color: "var(--text-muted)" }}>Use them on their own or alongside a project. Everything runs in your browser.</p>
+      <div className="grid sm:grid-cols-2 gap-3">
+        {TOOLS.map(t => (
+          <button key={t.title} onClick={() => router.push(t.href)} className="text-left rounded-xl p-4 flex gap-3 transition-colors"
+            style={{ border: "1px solid var(--border)", backgroundColor: "var(--card)" }}
+            onMouseEnter={e => (e.currentTarget.style.borderColor = `${t.color}88`)}
+            onMouseLeave={e => (e.currentTarget.style.borderColor = "var(--border)")}>
+            <span className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0" style={{ backgroundColor: `${t.color}18`, color: t.color }}><t.Icon size={18} /></span>
+            <span className="min-w-0">
+              <span className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--text)" }}>
+                {t.title}
+                {t.pro && <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full" style={{ color: "#F0A500", backgroundColor: "#F0A50018" }}><Crown size={9} />Pro</span>}
+              </span>
+              <span className="block text-sm mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>{t.desc}</span>
+            </span>
+          </button>
+        ))}
       </div>
 
       <div className="mt-6 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"

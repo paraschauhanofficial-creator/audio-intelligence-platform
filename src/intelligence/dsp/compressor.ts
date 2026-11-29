@@ -14,6 +14,8 @@ export interface CompSettings {
   release: number;   // ms
   knee: number;      // dB
   makeup: number;    // dB
+  mix?: number;      // 0 … 1 parallel blend (1 = fully compressed; default)
+  scHpf?: number;    // Hz, detector high-pass (0 = off) — stops the low end pumping the compressor
 }
 
 export const COMP_OFF: CompSettings = { on: false, threshold: -18, ratio: 2, attack: 10, release: 120, knee: 6, makeup: 0 };

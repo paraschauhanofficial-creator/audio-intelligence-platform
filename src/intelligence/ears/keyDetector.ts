@@ -32,6 +32,23 @@ function scoreKey(
   return chordFit * 0.6 + scaleCov * 0.4;
 }
 
+/** Key + scale from audio that is already decoded (e.g. the DAW's tracks). */
+export async function detectKeyFromBuffer(audioBuffer: AudioBuffer): Promise<{ key: string | null; scale: string | null; confidence: number }> {
+  try {
+    const { combined } = await extractChroma(audioBuffer);
+    const c: { key: string; scale: string; score: number }[] = [];
+    for (let i = 0; i < 12; i++) {
+      c.push({ key: NOTES[i], scale: "Major", score: scoreKey(combined, i, MAJOR_INTERVALS) });
+      c.push({ key: NOTES[i], scale: "Minor", score: scoreKey(combined, i, MINOR_INTERVALS) });
+    }
+    c.sort((a, b) => b.score - a.score);
+    const conf = c[0].score > 0 ? Math.max(0, Math.min(1, (c[0].score - c[1].score) / Math.abs(c[0].score) * 5)) : 0;
+    return { key: c[0].key, scale: c[0].scale, confidence: conf };
+  } catch {
+    return { key: null, scale: null, confidence: 0 };
+  }
+}
+
 export async function detectKey(file: File) {
   try {
     const arrayBuffer = await file.arrayBuffer();

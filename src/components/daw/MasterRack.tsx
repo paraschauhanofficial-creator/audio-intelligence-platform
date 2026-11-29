@@ -5,49 +5,14 @@
 import { useEffect, useRef } from "react";
 import type { FxSettings, MasterSettings } from "@/intelligence/daw/types";
 import { GrMeter, Knob, Toggle } from "./Controls";
-import { DAW, fitCanvas, fmtDb, fmtHz } from "./ui";
+import { Maximize2 } from "lucide-react";
+import { EqPlugin, masterBands, patchMaster } from "./plugins/EqPlugin";
+import { REVERB_COLOR, DELAY_COLOR } from "./plugins/SpacePlugins";
+import { REVERB_MODES, delayOf, reverbOf } from "@/intelligence/daw/types";
+import { DAW, fmtDb } from "./ui";
 
-/** RBJ shelf magnitude (dB) — what BiquadFilterNode does (S = 1). */
-function shelfDb(type: "low" | "high", f0: number, gain: number, f: number, fs = 48000) {
-  const A = Math.pow(10, gain / 40), w0 = (2 * Math.PI * f0) / fs, cw = Math.cos(w0), sw = Math.sin(w0);
-  const alpha = (sw / 2) * Math.sqrt(2), sA = 2 * Math.sqrt(A) * alpha;
-  let b0, b1, b2, a0, a1, a2;
-  if (type === "low") {
-    b0 = A * ((A + 1) - (A - 1) * cw + sA); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - sA);
-    a0 = (A + 1) + (A - 1) * cw + sA; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - sA;
-  } else {
-    b0 = A * ((A + 1) + (A - 1) * cw + sA); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - sA);
-    a0 = (A + 1) - (A - 1) * cw + sA; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - sA;
-  }
-  const w = (2 * Math.PI * f) / fs, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
-  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
-  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
-}
-
-function EqCurve({ m }: { m: MasterSettings }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current; if (!c) return;
-    const g = fitCanvas(c); if (!g) return;
-    const W = c.width, H = c.height, R = 6;
-    g.fillStyle = DAW.meterBg; g.fillRect(0, 0, W, H);
-    g.fillStyle = "#ffffff12";
-    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) g.fillRect((Math.log(f / 20) / Math.log(1000)) * W, 0, 1, H);
-    g.fillRect(0, H / 2, W, 1);
-    g.strokeStyle = m.bypass.eq ? "#ffffff40" : DAW.master; g.lineWidth = Math.max(1.5, W / 220); g.beginPath();
-    for (let x = 0; x <= W; x += 2) {
-      const f = 20 * Math.pow(1000, x / W);
-      const db = m.bypass.eq ? 0 : shelfDb("low", m.lowShelfFreq, m.lowShelfGain, f) + shelfDb("high", m.highShelfFreq, m.highShelfGain, f);
-      const y = H / 2 - (db / R) * (H / 2);
-      if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.stroke();
-  }, [m]);
-  return <canvas ref={ref} className="w-full rounded" style={{ height: 54 }} aria-label="Master EQ curve" />;
-}
-
-function Card({ title, sub, bypassed, onBypass, children, aiChanged, onResetAi }: {
-  title: string; sub?: string; bypassed?: boolean; onBypass?: () => void; children: React.ReactNode; aiChanged?: boolean; onResetAi?: () => void;
+function Card({ title, sub, bypassed, onBypass, children, aiChanged, onResetAi, onOpen }: {
+  title: string; sub?: string; bypassed?: boolean; onBypass?: () => void; children: React.ReactNode; aiChanged?: boolean; onResetAi?: () => void; onOpen?: () => void;
 }) {
   return (
     <div className="rounded-lg border p-2.5 flex flex-col gap-2" style={{ background: "var(--card)", borderColor: "var(--border)", opacity: bypassed ? 0.6 : 1 }}>
@@ -58,6 +23,7 @@ function Card({ title, sub, bypassed, onBypass, children, aiChanged, onResetAi }
           {aiChanged && onResetAi && (
             <button onClick={onResetAi} className="text-[9px] px-1.5 py-0.5 rounded border" style={{ borderColor: DAW.ai, color: DAW.ai }} title="Back to the AI's setting">AI</button>
           )}
+          {onOpen && <button onClick={onOpen} className="text-[9px] px-1.5 py-0.5 rounded border flex items-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }} title="Open the plugin window"><Maximize2 size={10} />Open</button>}
           {onBypass && <Toggle on={!bypassed} onClick={onBypass} color={DAW.master} title={bypassed ? "Turn on" : "Bypass"}>{bypassed ? "OFF" : "ON"}</Toggle>}
         </div>
       </div>
@@ -66,10 +32,11 @@ function Card({ title, sub, bypassed, onBypass, children, aiChanged, onResetAi }
   );
 }
 
-export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, readGr, fx, aiFx, onFx, readGlueGr }: {
+export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, readGr, fx, aiFx, onFx, readGlueGr, sampleRate, readSpectrum, onOpen }: {
   m: MasterSettings; ai: MasterSettings | null; onChange: (m: MasterSettings) => void;
   onMatchTarget: () => void; matching: boolean; readGr: () => number;
   fx: FxSettings; aiFx: FxSettings | null; onFx: (fx: FxSettings) => void; readGlueGr: () => number;
+  sampleRate: number; readSpectrum: () => { db: Float32Array; sampleRate: number } | null; onOpen: (kind: "eq" | "comp" | "reverb" | "delay") => void;
 }) {
   const gl = (p: Partial<MasterSettings["glue"]>) => onChange({ ...m, glue: { ...m.glue, ...p } });
   const glueChanged = !!ai && JSON.stringify(ai.glue) !== JSON.stringify(m.glue);
@@ -103,7 +70,7 @@ export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, r
   return (
     <section className="flex flex-col gap-2" aria-label="Master chain">
       <Card title="Glue" sub="mix-bus compressor" bypassed={!m.glue.on} onBypass={() => gl({ on: !m.glue.on })}
-        aiChanged={glueChanged} onResetAi={() => ai && onChange({ ...m, glue: { ...ai.glue } })}>
+        aiChanged={glueChanged} onResetAi={() => ai && onChange({ ...m, glue: { ...ai.glue } })} onOpen={() => onOpen("comp")}>
         <div className="grid grid-cols-5 gap-1 justify-items-center">
           <Knob label="Thresh" value={m.glue.threshold} min={-50} max={0} step={0.5} aiValue={ai?.glue.threshold} color={DAW.master} display={m.glue.threshold.toFixed(1)} onChange={v => gl({ threshold: v })} />
           <Knob label="Ratio" value={m.glue.ratio} min={1} max={10} step={0.1} log aiValue={ai?.glue.ratio} color={DAW.master} display={`${m.glue.ratio.toFixed(1)}:1`} onChange={v => gl({ ratio: v })} />
@@ -129,16 +96,12 @@ export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, r
         </div>
       </Card>
 
-      <Card title="EQ" sub="tonal balance" bypassed={m.bypass.eq} onBypass={() => bp("eq")}
-        aiChanged={diff(["lowShelfGain", "lowShelfFreq", "highShelfGain", "highShelfFreq"])}
-        onResetAi={() => back(["lowShelfGain", "lowShelfFreq", "highShelfGain", "highShelfFreq"])}>
-        <EqCurve m={m} />
-        <div className="grid grid-cols-4 gap-1 justify-items-center">
-          <Knob label="Low" value={m.lowShelfGain} min={-6} max={6} step={0.1} bipolar aiValue={ai?.lowShelfGain} color={DAW.master} display={`${fmtDb(m.lowShelfGain)}`} onChange={v => set({ lowShelfGain: v })} />
-          <Knob label="Low Hz" value={m.lowShelfFreq} min={30} max={400} step={1} log aiValue={ai?.lowShelfFreq} color={DAW.master} display={fmtHz(m.lowShelfFreq)} onChange={v => set({ lowShelfFreq: v })} />
-          <Knob label="High" value={m.highShelfGain} min={-6} max={6} step={0.1} bipolar aiValue={ai?.highShelfGain} color={DAW.master} display={`${fmtDb(m.highShelfGain)}`} onChange={v => set({ highShelfGain: v })} />
-          <Knob label="High Hz" value={m.highShelfFreq} min={2000} max={18000} step={50} log aiValue={ai?.highShelfFreq} color={DAW.master} display={fmtHz(m.highShelfFreq)} onChange={v => set({ highShelfFreq: v })} />
-        </div>
+      <Card title="EQ" sub="shelves + two bells" bypassed={m.bypass.eq} onBypass={() => bp("eq")} onOpen={() => onOpen("eq")}
+        aiChanged={diff(["lowShelfGain", "lowShelfFreq", "bell1Gain", "bell1Freq", "bell1Q", "bell2Gain", "bell2Freq", "bell2Q", "highShelfGain", "highShelfFreq"])}
+        onResetAi={() => back(["lowShelfGain", "lowShelfFreq", "bell1Gain", "bell1Freq", "bell1Q", "bell2Gain", "bell2Freq", "bell2Q", "highShelfGain", "highShelfFreq"])}>
+        <EqPlugin compact range={12} bands={masterBands(m)} aiBands={ai ? masterBands(ai) : null} sampleRate={sampleRate} readSpectrum={readSpectrum}
+          bypassed={m.bypass.eq} onBand={(k, p) => onChange(patchMaster(m, k, p))}
+          onReset={() => onChange({ ...m, lowShelfGain: 0, highShelfGain: 0, bell1Gain: 0, bell2Gain: 0 })} />
       </Card>
 
       <Card title="Clip" sub="4× oversampled soft clip" bypassed={m.bypass.clip} onBypass={() => bp("clip")}
@@ -170,12 +133,18 @@ export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, r
       </Card>
 
       <Card title="Space" sub="reverb & delay returns" aiChanged={fxChanged} onResetAi={() => aiFx && onFx({ ...aiFx })}>
-        <div className="flex items-end gap-3">
-          <Knob label="Reverb" value={fx.reverbSeconds} min={0.6} max={4} step={0.05} aiValue={aiFx?.reverbSeconds} color={DAW.send} display={`${fx.reverbSeconds.toFixed(1)} s`} onChange={v => onFx({ ...fx, reverbSeconds: v })} />
-          <Knob label="Delay" value={fx.delayMs} min={60} max={1500} step={1} log aiValue={aiFx?.delayMs} color={DAW.send} display={`${Math.round(fx.delayMs)} ms`} onChange={v => onFx({ ...fx, delayMs: Math.round(v) })} />
-          <Knob label="Feedback" value={fx.delayFeedback} min={0} max={0.85} step={0.01} aiValue={aiFx?.delayFeedback} color={DAW.send} display={`${Math.round(fx.delayFeedback * 100)}%`} onChange={v => onFx({ ...fx, delayFeedback: v })} />
-          <p className="text-[10px] leading-snug flex-1" style={{ color: "var(--text-muted)" }}>Delay is synced to the song&apos;s tempo by the AI. Send amounts are per channel.</p>
+        <div className="grid grid-cols-2 gap-2">
+          {(() => { const r = reverbOf(fx), d = delayOf(fx); return ([
+            ["reverb", REVERB_COLOR, "Reverb", `${REVERB_MODES[r.mode].label} · ${r.decay.toFixed(1)} s · pre ${Math.round(r.preDelayMs)} ms`],
+            ["delay", DELAY_COLOR, "Delay", `${d.sync ? `${d.note}${d.feel === "dotted" ? "D" : d.feel === "triplet" ? "T" : ""} @ ${Math.round(d.bpm)}` : `${Math.round(d.ms)} ms`} · fb ${Math.round(d.feedback * 100)}%${d.pingPong ? " · ping-pong" : ""}`],
+          ] as const).map(([k, c, label, sub]) => (
+            <button key={k} onClick={() => onOpen(k)} className="text-left rounded-lg border px-2.5 py-2 flex flex-col gap-0.5" style={{ borderColor: `${c}66`, background: `${c}12` }}>
+              <span className="text-xs font-bold flex items-center gap-1" style={{ color: c }}>{label}<Maximize2 size={10} className="ml-auto" /></span>
+              <span className="text-[10px] font-mono truncate" style={{ color: "var(--text-muted)" }}>{sub}</span>
+            </button>
+          )); })()}
         </div>
+        <p className="text-[10px] leading-snug" style={{ color: "var(--text-muted)" }}>Shared returns — each channel sends into them with its Rev / Dly knob.</p>
       </Card>
     </section>
   );

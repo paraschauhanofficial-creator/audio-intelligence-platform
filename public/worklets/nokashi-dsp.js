@@ -319,6 +319,8 @@ class NkComp extends AudioWorkletProcessor {
       { name: "knee", defaultValue: 6, minValue: 0, maxValue: 24, automationRate: "k-rate" },
       { name: "makeup", defaultValue: 0, minValue: -24, maxValue: 24, automationRate: "k-rate" },
       { name: "active", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+      { name: "mix", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },      // parallel blend
+      { name: "schpf", defaultValue: 0, minValue: 0, maxValue: 2000, automationRate: "k-rate" }, // detector high-pass (Hz, 0 = off)
     ];
   }
   constructor(options) {
@@ -326,6 +328,7 @@ class NkComp extends AudioWorkletProcessor {
     const o = (options && options.processorOptions) || {};
     this.report = o.report !== false;
     this.gs = 0; this.minGs = 0; this.repN = 0; this.repEvery = Math.round(sampleRate / 30);
+    this.hx = [0, 0]; this.hy = [0, 0]; this.inPk = 0;
   }
   process(inputs, outputs, params) {
     const inp = inputs[0], out = outputs[0];
@@ -334,19 +337,26 @@ class NkComp extends AudioWorkletProcessor {
     const aA = Math.exp(-1 / (Math.max(0.1, params.attack[0]) * 0.001 * sampleRate));
     const aR = Math.exp(-1 / (Math.max(5, params.release[0]) * 0.001 * sampleRate));
     const mk = params.makeup[0], active = params.active[0] >= 0.5, slope = 1 / R - 1;
+    const mix = Math.max(0, Math.min(1, params.mix[0])), fc = params.schpf[0];
+    const hpA = fc > 20 ? 1 / (1 + 2 * Math.PI * fc / sampleRate) : 0;
     const n = out[0].length, nc = out.length;
     if (!active) {   // bypass: straight copy (also resets the envelope)
       for (let c = 0; c < nc; c++) { const s = inp && inp.length ? (inp[c] || inp[0]) : null; if (s) out[c].set(s); else out[c].fill(0); }
       this.gs = 0;
       return true;
     }
-    let gs = this.gs, minGs = this.minGs;
+    let gs = this.gs, minGs = this.minGs, inPk = this.inPk;
+    const hx = this.hx, hy = this.hy;
     for (let i = 0; i < n; i++) {
-      let pk = 0;
+      let pk = 0, raw = 0;
       for (let c = 0; c < nc; c++) {
         const s = inp && inp.length ? (inp[c] || inp[0]) : null;
-        const v = s ? s[i] : 0; const a = v < 0 ? -v : v; if (a > pk) pk = a;
+        let v = s ? s[i] : 0;
+        const av = v < 0 ? -v : v; if (av > raw) raw = av;
+        if (hpA) { const y = hpA * (hy[c & 1] + v - hx[c & 1]); hx[c & 1] = v; hy[c & 1] = y; v = y; } // sidechain HPF
+        const a = v < 0 ? -v : v; if (a > pk) pk = a;
       }
+      if (raw > inPk) inPk = raw;
       let g = 0;
       {
         const x = 8.685889638065035 * Math.log(pk > 1e-9 ? pk : 1e-9), d = x - T; // 20·log10
@@ -359,17 +369,21 @@ class NkComp extends AudioWorkletProcessor {
         g = gs + mk;
       }
       const lin = Math.exp(0.11512925464970229 * g); // 10^(g/20)
+      const gain = mix * lin + (1 - mix);             // parallel ("New York") blend
       for (let c = 0; c < nc; c++) {
         const s = inp && inp.length ? (inp[c] || inp[0]) : null;
-        out[c][i] = s ? s[i] * lin : 0;
+        out[c][i] = s ? s[i] * gain : 0;
       }
     }
     this.gs = gs;
     if (this.report) {
       this.repN += n;
-      if (this.repN >= this.repEvery) { this.port.postMessage({ t: "gr", gr: -minGs }); this.repN = 0; minGs = 0; }
+      if (this.repN >= this.repEvery) {
+        this.port.postMessage({ t: "gr", gr: -minGs, in: inPk > 1e-6 ? 20 * Math.log10(inPk) : -120 });
+        this.repN = 0; minGs = 0; inPk = 0;
+      }
     }
-    this.minGs = minGs;
+    this.minGs = minGs; this.inPk = inPk;
     return true;
   }
 }

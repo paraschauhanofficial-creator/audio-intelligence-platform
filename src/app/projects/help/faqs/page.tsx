@@ -24,11 +24,11 @@ const FAQ_GROUPS: FaqGroup[] = [
       },
       {
         q: "Do I need any plugins or software installed?",
-        a: "No. Everything — analysis, mixing, mastering — runs directly in your browser using the Web Audio engine. There's nothing to download or install, and no external processing service involved.",
+        a: "No. Everything — analysis, mixing, mastering, the DAW's EQ, compressor, reverb and delay, Vocal Surgeon and DeMix — runs directly in your browser with our own engines. There's nothing to download or install, and no external processing service involved.",
       },
       {
         q: "What audio formats can I upload?",
-        a: "We support the common formats your browser can decode, including WAV, MP3, FLAC, and OGG. For the best results, upload uncompressed WAV files.",
+        a: "We support the common formats your browser can decode, including WAV, MP3, FLAC, M4A and OGG. For the best results, upload uncompressed WAV files.",
       },
     ],
   },
@@ -70,7 +70,57 @@ const FAQ_GROUPS: FaqGroup[] = [
       },
       {
         q: "Can I export my finished track?",
-        a: "Yes. Open your project and use Export to download your processed audio, including MP3 export straight from the DAW.",
+        a: "Yes. On an AI project, download the master from the project page. In the DAW, Export master renders exactly what you hear and gives you a mastered WAV. Vocal Surgeon exports each corrected take as a 24-bit WAV, or all of them as a ZIP.",
+      },
+    ],
+  },
+  {
+    category: "DAW and plugins",
+    items: [
+      {
+        q: "Are the EQ, compressor, reverb and delay real effects?",
+        a: "Yes. They're our own DSP, and the same code runs during playback, in the AI mix and in the export — so what you hear is what you get. The EQ curve is drawn from the very filters that process your audio.",
+      },
+      {
+        q: "How do I open a plugin?",
+        a: "On a channel strip, click EQ or COMP. Under the Rev and Dly knobs, click the label to open the Reverb or Delay window — it also shows that channel's send. In the master chain, use Open on Glue or EQ, or the Reverb / Delay buttons in Space. Windows float; drag them by the title bar, Esc closes.",
+      },
+      {
+        q: "What do pre-fader and post-fader sends mean?",
+        a: "A post-fader send follows the channel's volume fader — turn the channel down and its reverb goes down too. A pre-fader send ignores the fader, which is handy for reverb-only effects. Both still respect mute and solo.",
+      },
+      {
+        q: "What are D and T on the delay?",
+        a: "Dotted (D) makes the note 1.5 times longer and Triplet (T) makes it two-thirds as long. With Tempo sync on, a dotted 1/8 at 120 BPM is 375 ms and a triplet 1/8 is 167 ms.",
+      },
+      {
+        q: "The tempo, key or time signature in the DAW is wrong. Can I fix it?",
+        a: "Yes — click the tempo / key chip in the DAW's top bar. Use ÷2 or ×2 if the tempo is half or double, pick the key and time signature, and Save. It's stored with the project, and a tempo-synced delay follows the new tempo.",
+      },
+      {
+        q: "Does the DAW save my changes?",
+        a: "Yes, automatically a moment after each change (Ctrl/⌘+S saves straight away). Reset to AI brings back Aura's mix whenever you want to start over.",
+      },
+    ],
+  },
+  {
+    category: "Vocal Surgeon and tools",
+    items: [
+      {
+        q: "What do I need to use Vocal Surgeon?",
+        a: "Your vocal takes (one or a batch from the same song). Adding the reference song — a release, a Suno demo, or just the beat — gives the best result: the engine finds the tempo and key and follows the reference singer. Without it, tempo and key come from the vocals themselves.",
+      },
+      {
+        q: "What's the difference between moving a section detached and glued?",
+        a: "Detached moves only the part you marked; everything to the left and right stays exactly the same, and the gap it leaves is silent. Glued moves the part and gently stretches a short stretch on either side so it stays joined — use it when the section sits right next to other singing.",
+      },
+      {
+        q: "Are my Vocal Surgeon files uploaded?",
+        a: "Only when you save the project. The correction runs on your computer; saving stores the takes, the reference and your edits so you can come back. Corrected audio is re-made when you open the project, so it doesn't use extra storage.",
+      },
+      {
+        q: "What does Mix Doctor compare against?",
+        a: "Against your reference track and against the industry standard for your genre — frequency bands and loudness — and it gives you a score out of 10 for each, plus a timeline of busy, muddy, dull and harsh moments with tips.",
       },
     ],
   },

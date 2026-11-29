@@ -38,7 +38,7 @@ function circularFit(onsets: Onset[], period: number) {
 }
 
 /** Low-band (kick/bass, < ~150 Hz) onset novelty of a backing track, 5 ms hop. */
-function lowNovelty(buffer: AudioBuffer): { nov: Float32Array; hop: number } {
+function lowNovelty(buffer: AudioBuffer): { nov: Float32Array; hop: number; env: Float32Array } {
   const sr = buffer.sampleRate, x = monoOf(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)));
   const a = Math.exp((-2 * Math.PI * 150) / sr), hop = Math.round(sr * 0.005), n = Math.floor(x.length / hop);
   const env = new Float32Array(n);
@@ -50,7 +50,7 @@ function lowNovelty(buffer: AudioBuffer): { nov: Float32Array; hop: number } {
   }
   const nov = new Float32Array(n);
   for (let f = 2; f < n; f++) nov[f] = Math.max(0, env[f] - env[f - 2]);
-  return { nov, hop: hop / sr };
+  return { nov, hop: hop / sr, env };
 }
 
 /** Best phase (s) of a beat train of the given BPM on a novelty curve, and its score. */
@@ -82,6 +82,15 @@ export async function gridFromBacking(buffer: AudioBuffer, bpm?: number): Promis
     bpm0 = (r as { tempo?: number }).tempo ?? r.bpm; // unrounded when the worker provides it
   } catch { /* no beats found */ }
   if (!bpm0 || !Number.isFinite(bpm0)) return null;
+  // beat trackers sometimes lock on 2/3 or 3/2 of the real tempo (3/4 and swung grooves):
+  // compare the average hit strength per beat and only switch when clearly better
+  const perBeat = (b: number) => { const f = fitPhase(nov, hop, b); return f.score / Math.max(1, (nov.length * hop - f.phase) / (60 / b)); };
+  let base = perBeat(bpm0);
+  for (const alt of [bpm0 * 1.5, bpm0 / 1.5]) {
+    if (alt < 60 || alt > 200) continue;
+    const m = perBeat(alt);
+    if (m > base * 1.15) { bpm0 = alt; base = m; }
+  }
   let best = { bpm: bpm0, ...fitPhase(nov, hop, bpm0) };
   for (let b = bpm0 - 0.5; b <= bpm0 + 0.5; b += 0.02) {
     const f = fitPhase(nov, hop, b);
@@ -91,6 +100,36 @@ export async function gridFromBacking(buffer: AudioBuffer, bpm?: number): Promis
   const rounded = Math.round(best.bpm);
   if (Math.abs(best.bpm - rounded) < 0.08) { const f = fitPhase(nov, hop, rounded); if (f.score >= best.score * 0.98) best = { bpm: rounded, ...f }; }
   return { bpm: Math.round(best.bpm * 100) / 100, offset: best.phase };
+}
+
+/**
+ * Meter from accents: the kick/bass hits on each beat of the grid, folded by
+ * 3 and by 4 beats per bar. The fold with the stronger, more regular downbeat
+ * wins; 4/4 unless 3 is clearly better. Our own engine — no model.
+ */
+export function estimateMeter(buffer: AudioBuffer, grid: Grid): { meter: "4/4" | "3/4"; confidence: number } {
+  // accent = loudest low-band level just after each beat (linear power, so a louder downbeat counts)
+  const { env, hop } = lowNovelty(buffer), P = 60 / grid.bpm;
+  const acc: number[] = [];
+  for (let t = grid.offset; t / hop < env.length - 12; t += P) {
+    const i = Math.round(t / hop); let m = 0;
+    for (let j = Math.max(0, i - 2); j <= i + 10; j++) { const v = Math.pow(10, env[j] / 10); if (v > m) m = v; }
+    acc.push(Math.sqrt(m));
+  }
+  if (acc.length < 24) return { meter: "4/4", confidence: 0 };
+  const contrast = (m: number) => {
+    let best = 0;
+    for (let ph = 0; ph < m; ph++) {
+      const prof = new Array(m).fill(0), cnt = new Array(m).fill(0);
+      acc.forEach((v, k) => { prof[(k + ph) % m] += v; cnt[(k + ph) % m]++; });
+      const avg = prof.map((v, k) => v / Math.max(1, cnt[k]));
+      const mean = avg.reduce((a, b) => a + b, 0) / m;
+      best = Math.max(best, mean > 0 ? avg[0] / mean : 0);
+    }
+    return best;
+  };
+  const c3 = contrast(3), c4 = contrast(4);
+  return c3 > c4 * 1.12 ? { meter: "3/4", confidence: Math.min(1, (c3 / c4 - 1) * 3) } : { meter: "4/4", confidence: Math.min(1, Math.max(0, (c4 / Math.max(1e-6, c3) - 1) * 3)) };
 }
 
 /**

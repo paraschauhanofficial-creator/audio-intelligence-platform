@@ -65,7 +65,7 @@
 import { integratedLufs, truePeakDb as measureTruePeakDb } from "../loudness/bs1770";
 import { renderPremix } from "../daw/graph";
 import { simulateStrip } from "../dsp/stripSim";
-import { defaultChannel, type ChannelSettings, type FxSettings } from "../daw/types";
+import { defaultChannel, delayOf, reverbOf, withFx, type ChannelSettings, type DelayFeel, type DelayNote, type FxSettings } from "../daw/types";
 import { planThreshold } from "../dsp/compressor";
 import { resolveGenre, genreById, styleFor, delayMs, isBassSlot, isKickSlot, type GenreProfile } from "../genre/profiles";
 import { trackEngine } from "@/lib/engineTelemetry";
@@ -710,7 +710,11 @@ export interface MixOptions { genre?: string | null; tempo?: number | null }
 
 /** Genre FX returns (reverb size, tempo-synced delay). */
 export function genreFx(genre: GenreProfile, tempo?: number | null): FxSettings {
-  return { reverbSeconds: genre.fx.reverbSeconds, delayMs: delayMs(tempo, genre.fx.delayNote), delayFeedback: genre.fx.delayFeedback };
+  const legacy: FxSettings = { reverbSeconds: genre.fx.reverbSeconds, delayMs: delayMs(tempo, genre.fx.delayNote), delayFeedback: genre.fx.delayFeedback };
+  // full plugin settings: the delay stays locked to the song's tempo with the genre's note value
+  const n = genre.fx.delayNote, note = (n === "4" ? "1/4" : n === "16" ? "1/16" : "1/8") as DelayNote;
+  const delay = { ...delayOf(legacy), ...(tempo && tempo > 0 ? { sync: true, bpm: Math.round(tempo * 100) / 100, note, feel: (n === "8d" ? "dotted" : "straight") as DelayFeel } : {}) };
+  return withFx(legacy, { reverb: reverbOf(legacy), delay });
 }
 
 export interface MixDecisions {

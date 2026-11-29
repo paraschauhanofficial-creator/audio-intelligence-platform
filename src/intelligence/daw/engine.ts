@@ -42,7 +42,10 @@ export class DawEngine {
   private masterSettings!: MasterSettings;
   private fxSettings: FxSettings = defaultFx();
   private compGr: Record<string, number> = {};
+  private compIn: Record<string, number> = {};
   private glueGr = 0;
+  private glueInDb = -120;
+  private specBuf: Float32Array<ArrayBuffer> | null = null;
   private scratch = new Float32Array(1024);
 
   duration = 0;
@@ -75,7 +78,7 @@ export class DawEngine {
     this.master = await buildMaster(this.ctx, master, this.ctx.destination, true);
     this.bus = this.master.busTrim; // strips sum straight into the bus-trim node
     this.fx = buildFxReturns(this.ctx, this.bus, fx);
-    this.master.glue.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") this.glueGr = e.data.gr; };
+    this.master.glue.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") { this.glueGr = e.data.gr; this.glueInDb = e.data.in ?? -120; } };
     for (const t of tracks) this.buildStripFor(t);
     this.master.meter!.port.onmessage = (e: MessageEvent) => {
       const d = e.data;
@@ -97,13 +100,13 @@ export class DawEngine {
     if (!s) return;
     this.strips[t.id] = buildStrip(this.ctx, s, { bus: this.bus, reverb: this.fx.reverbIn, delay: this.fx.delayIn },
       { live: true, mono: t.buffer.numberOfChannels === 1, audible: isAudible(t.id, this.channels) });
-    this.strips[t.id].comp.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") this.compGr[t.id] = e.data.gr; };
+    this.strips[t.id].comp.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") { this.compGr[t.id] = e.data.gr; this.compIn[t.id] = e.data.in ?? -120; } };
   }
 
   private disposeStrip(id: string) {
     const n = this.strips[id];
     if (!n) return;
-    for (const node of [n.trim, n.hpf, n.lpf, n.eqLow, n.eqLowMid, n.eqMid, n.eqHigh, n.comp, n.fader, n.panner, n.mute, n.reverbSend, n.delaySend, n.meterL, n.meterR, ...n.extra]) {
+    for (const node of [n.trim, n.hpf, n.lpf, n.eqLow, n.eqLowMid, n.eqMid, n.eqHigh, n.comp, n.fader, n.panner, n.mute, n.reverbSend, n.delaySend, n.reverbPreSend, n.delayPreSend, n.analyser, n.meterL, n.meterR, ...n.extra]) {
       try { node?.disconnect(); } catch { /* already gone */ }
     }
     delete this.strips[id];
@@ -194,6 +197,19 @@ export class DawEngine {
   /** Current gain reduction (dB) of a channel compressor / the glue compressor. */
   channelGr(id: string): number { return this.playing ? (this.compGr[id] ?? 0) : 0; }
   glueGainReduction(): number { return this.playing ? this.glueGr : 0; }
+  /** Compressor input peak (dBFS) over the last ~33 ms — for the transfer-curve dot. */
+  channelCompIn(id: string): number { return this.playing ? (this.compIn[id] ?? -120) : -120; }
+  glueIn(): number { return this.playing ? this.glueInDb : -120; }
+
+  /** Post-EQ spectrum (dB per FFT bin) of a channel, or of the master ("master"). */
+  spectrum(id: string): { db: Float32Array; sampleRate: number } | null {
+    const a = id === "master" ? this.master?.analyser : this.strips[id]?.analyser;
+    if (!a || !this.playing) return null;
+    if (!this.specBuf || this.specBuf.length !== a.frequencyBinCount) this.specBuf = new Float32Array(a.frequencyBinCount);
+    a.getFloatFrequencyData(this.specBuf);
+    return { db: this.specBuf, sampleRate: this.ctx.sampleRate };
+  }
+  get sampleRate() { return this.ctx.sampleRate; }
 
   setMaster(m: MasterSettings) {
     this.masterSettings = m;

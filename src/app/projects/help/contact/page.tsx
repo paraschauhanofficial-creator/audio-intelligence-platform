@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { Wrench, CreditCard, UserCog, MessageSquareHeart, CircleEllipsis, Send, CheckCircle2, Clock } from "lucide-react";
@@ -111,6 +112,12 @@ export default function ContactSupportPage() {
         </div>
       ) : (
         <div className="space-y-6 mb-10">
+          <div className="rounded-xl px-4 py-3 text-sm flex flex-wrap items-center gap-x-4 gap-y-1" style={{ border: "1px solid var(--border)", color: "var(--text-muted)" }}>
+            <span>Quick answers first?</span>
+            <Link href="/projects/help/faqs" className="font-medium" style={{ color: ACCENT }}>FAQs</Link>
+            <Link href="/projects/help/guide" className="font-medium" style={{ color: ACCENT }}>User guide</Link>
+            <Link href="/projects/help/shortcuts" className="font-medium" style={{ color: ACCENT }}>Keyboard shortcuts</Link>
+          </div>
           {/* Category */}
           <div>
             <p className="text-sm font-medium mb-2" style={{ color: "var(--text)" }}>
@@ -166,7 +173,7 @@ export default function ContactSupportPage() {
               onChange={e => setMessage(e.target.value)}
               maxLength={4000}
               rows={6}
-              placeholder="What happened, what you expected, and the project name if it's about a specific project."
+              placeholder="What happened, what you expected, which tool (AI project, DAW, Vocal Surgeon, Mix Doctor, DeMix…), the project name, and your browser."
               className="w-full px-4 py-3 rounded-xl text-sm outline-none transition-colors resize-y"
               style={{ backgroundColor: "var(--card)", border: "1px solid var(--border)", color: "var(--text)" }}
               onFocus={e => (e.currentTarget.style.borderColor = ACCENT)}
