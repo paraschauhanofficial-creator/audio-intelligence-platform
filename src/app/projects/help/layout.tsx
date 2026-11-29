@@ -2,6 +2,7 @@
 
 import { useRouter, usePathname } from "next/navigation";
 import { Rocket, BookOpen, HelpCircle, Keyboard, LifeBuoy, Megaphone, ArrowLeft } from "lucide-react";
+import Navbar from "@/components/Navbar";
 
 const ACCENT = "#00B7FF";
 
@@ -19,7 +20,9 @@ export default function HelpLayout({ children }: { children: React.ReactNode }) 
   const pathname = usePathname();
 
   return (
-    <div className="max-w-6xl mx-auto px-4 md:px-8 py-8 md:py-12">
+    <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
+    <div className="relative z-20"><Navbar accentColor={ACCENT} /></div>
+    <div className="relative z-10 max-w-6xl mx-auto px-4 md:px-8 py-8 md:py-12">
       <button
         onClick={() => {
           if (window.history.length > 1) router.back();
@@ -70,6 +73,7 @@ export default function HelpLayout({ children }: { children: React.ReactNode }) 
         {/* Page content */}
         <div className="flex-1 min-w-0">{children}</div>
       </div>
+    </div>
     </div>
   );
 }
