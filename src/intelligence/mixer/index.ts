@@ -40,13 +40,28 @@
  *   auraMaster()
  *
  * Drop-in replacement — same exported signature.
+ *
+ * V4 (DAW integration + industry loudness):
+ *   [FIX] Stem and mix loudness now measured with our BS.1770 engine
+ *         (K-weighting + gating) straight from the audio, not the old
+ *         un-weighted RMS approximation or stale database numbers.
+ *   [FIX] Output safety is TRUE-PEAK (≤ −2 dBTP into mastering), not
+ *         sample peak — inter-sample overs no longer slip through.
+ *   [NEW] Every decision (fader, pan, HPF/LPF, width) is returned as DAW
+ *         channel settings and rendered through the shared DAW graph, so
+ *         the DAW opens exactly where the AI left off and plays it back
+ *         identically. See mixStemsWithDecisions().
  */
+import { integratedLufs, truePeakDb as measureTruePeakDb } from "../loudness/bs1770";
+import { renderPremix } from "../daw/graph";
+import { defaultChannel, type ChannelSettings } from "../daw/types";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface MixerStemRecord {
+  id?:             string;       // project_stems.id — keys the DAW channel
   section:         string;       // "drums"|"instruments"|"vocals"|"other"
   slot:            string;       // e.g. "kick","lead_vocal","tabla","harmonium"
   slot_index:      number;       // 1 = first instance, 2 = second, etc.
@@ -89,7 +104,8 @@ const SECTION_TARGET_LUFS: Record<string, number> = {
 // peaks well under 0dBFS. We trim toward the middle of that window.
 const PREMASTER_TARGET_LUFS = -20;
 const PREMASTER_TRIM_LIMIT  = 6;     // never trim more than ±6dB
-const OUTPUT_PEAK_CEILING   = 0.85;  // linear — headroom for auraMaster
+const OUTPUT_TP_CEILING_DB  = -2;    // dBTP headroom handed to auraMaster
+const MIX_BUS_PAD_DB        = 20 * Math.log10(0.9); // V3 master pad, kept for level continuity
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PAN MAP — WESTERN INSTRUMENTS (unchanged values from V2)
@@ -431,8 +447,6 @@ const WIDE_SLOTS = new Set([
   "pad", "choir", "kirtan_chorus", "strings", "ambience", "overhead",
 ]);
 const WIDTH_SIDE_BOOST = 1.35;  // M/S side gain for wide stereo beds
-const HAAS_DELAY_SEC   = 0.012; // 12ms — inside the Haas window
-const HAAS_SIDE_LEVEL  = 0.85;  // delayed side slightly lower → gentler comb on mono fold
 
 // Slots forced to pan center regardless of anything else
 const FORCE_CENTER = new Set(["tanpura", "tamboura", "shruti_box", "drone", "ambience"]);
@@ -440,10 +454,6 @@ const FORCE_CENTER = new Set(["tanpura", "tamboura", "shruti_box", "drone", "amb
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
 // ─────────────────────────────────────────────────────────────────────────────
-
-function dbToLinear(db: number): number {
-  return Math.pow(10, db / 20);
-}
 
 function slotBase(slot: string): string {
   return slot.replace(/_\d+$/, "");
@@ -588,272 +598,105 @@ function lpfForStem(stem: MixerStemRecord): number | null {
   return SLOT_LPF[stem.slot] ?? SLOT_LPF[base] ?? null;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// STEREO WIDTH PROCESSING
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * M/S widener for STEREO sources.
- *   mid  = 0.5·(L+R)
- *   side = 0.5·(L−R) × sideBoost
- *   L'   = mid + side,  R' = mid − side
- * Mono fold-down = mid only → fully mono-compatible.
- * Returns the output node to continue the chain from.
- */
-function buildMsWidener(
-  ctx: OfflineAudioContext,
-  input: AudioNode,
-  sideBoost: number,
-): AudioNode {
-  const splitter = ctx.createChannelSplitter(2);
-  input.connect(splitter);
-
-  // mid = 0.5L + 0.5R
-  const mid = ctx.createGain();
-  mid.gain.value = 1; // sums two 0.5-scaled inputs
-  const lHalf = ctx.createGain(); lHalf.gain.value = 0.5;
-  const rHalf = ctx.createGain(); rHalf.gain.value = 0.5;
-  splitter.connect(lHalf, 0);
-  splitter.connect(rHalf, 1);
-  lHalf.connect(mid);
-  rHalf.connect(mid);
-
-  // side = (0.5L − 0.5R) × boost
-  const side = ctx.createGain();
-  side.gain.value = sideBoost;
-  const lPos = ctx.createGain(); lPos.gain.value = 0.5;
-  const rNeg = ctx.createGain(); rNeg.gain.value = -0.5;
-  splitter.connect(lPos, 0);
-  splitter.connect(rNeg, 1);
-  lPos.connect(side);
-  rNeg.connect(side);
-
-  // Recombine: L' = mid + side, R' = mid − side
-  const sideInv = ctx.createGain();
-  sideInv.gain.value = -1;
-  side.connect(sideInv);
-
-  const merger = ctx.createChannelMerger(2);
-  const outL = ctx.createGain();
-  const outR = ctx.createGain();
-  mid.connect(outL);  side.connect(outL);
-  mid.connect(outR);  sideInv.connect(outR);
-  outL.connect(merger, 0, 0);
-  outR.connect(merger, 0, 1);
-
-  return merger;
-}
-
-/**
- * Haas spread for MONO bed sources: dry → L, 12ms delayed (slightly lower) → R.
- * Gives a mono tanpura/pad a sense of width. Small comb artifact on mono
- * fold-down is the accepted trade-off; delay is short and side level reduced.
- */
-function buildHaasSpread(ctx: OfflineAudioContext, input: AudioNode): AudioNode {
-  const delay = ctx.createDelay(0.05);
-  delay.delayTime.value = HAAS_DELAY_SEC;
-
-  const wet = ctx.createGain();
-  wet.gain.value = HAAS_SIDE_LEVEL;
-  input.connect(delay);
-  delay.connect(wet);
-
-  const merger = ctx.createChannelMerger(2);
-  input.connect(merger, 0, 0);
-  wet.connect(merger, 0, 1);
-  return merger;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// LOUDNESS MEASUREMENT (gated-RMS approximation of integrated LUFS)
-// Full BS.1770 needs K-weighting + two-stage gating; for a pre-master trim a
-// 400ms-block gated RMS tracks integrated LUFS within ~1–2dB on typical
-// program material, which is plenty for a static trim toward -20.
-// ─────────────────────────────────────────────────────────────────────────────
-function measureLoudnessApproxDb(buffer: AudioBuffer): number | null {
-  const blockLen = Math.floor(0.4 * buffer.sampleRate); // 400ms blocks
-  if (blockLen === 0 || buffer.length < blockLen) return null;
-
-  const channels: Float32Array[] = [];
-  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-    channels.push(buffer.getChannelData(ch));
-  }
-
-  const blockPowers: number[] = [];
-  for (let start = 0; start + blockLen <= buffer.length; start += blockLen) {
-    let sumSq = 0;
-    for (const data of channels) {
-      for (let s = start; s < start + blockLen; s++) {
-        sumSq += data[s] * data[s];
-      }
-    }
-    blockPowers.push(sumSq / (blockLen * channels.length));
-  }
-  if (blockPowers.length === 0) return null;
-
-  // Absolute gate: ignore silence/near-silence blocks (below -60dBFS power)
-  const gateThreshold = Math.pow(10, -60 / 10);
-  const gated = blockPowers.filter(p => p > gateThreshold);
-  if (gated.length === 0) return null;
-
-  const meanPower = gated.reduce((a, b) => a + b, 0) / gated.length;
-  return 10 * Math.log10(meanPower);
-}
+// Stereo width networks (M/S widener, Haas) now live in ../daw/graph.ts so
+// the AI render and the live DAW share one implementation.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MAIN EXPORT
 // ─────────────────────────────────────────────────────────────────────────────
 
+function bufferChannels(b: AudioBuffer): Float32Array[] {
+  const out: Float32Array[] = [];
+  for (let c = 0; c < b.numberOfChannels; c++) out.push(b.getChannelData(c));
+  return out;
+}
+
+/** The AI's decision for one stem, expressed as DAW channel settings. */
+function planChannel(stem: MixerStemRecord, buffer: AudioBuffer, mixCtx: MixContext): ChannelSettings {
+  // Measure the actual audio (BS.1770) — fall back to stored analysis.
+  const chans = bufferChannels(buffer);
+  const measured = integratedLufs(chans, buffer.sampleRate);
+  const rec: MixerStemRecord = {
+    ...stem,
+    integrated_lufs: Number.isFinite(measured) ? measured : stem.integrated_lufs,
+    true_peak: stem.true_peak ?? measureTruePeakDb(chans),
+  };
+  const base = slotBase(stem.slot);
+  const gainDb = gainDbForStem(rec, mixCtx);
+  const pan = panForStem(rec, mixCtx);
+  const hpfHz = hpfForStem(rec, mixCtx);
+  const lpfHz = lpfForStem(rec);
+  const isWideBed = WIDE_SLOTS.has(base);
+  const isWideStereo = buffer.numberOfChannels >= 2 && stem.stereo_width != null && stem.stereo_width > 60;
+  return {
+    ...defaultChannel(),
+    gainDb: Math.round(gainDb * 10) / 10,
+    pan: isWideBed || isWideStereo ? 0 : Math.round(pan * 100) / 100,
+    hpfHz: Math.round(hpfHz),
+    lpfHz,
+    width: isWideBed ? "ms" : "normal",
+    sideBoost: isWideBed ? WIDTH_SIDE_BOOST : 1,
+  };
+}
+
+export interface MixDecisions {
+  premix: AudioBuffer;                       // stereo, ~−20 LUFS, ≤ −2 dBTP
+  channels: Record<string, ChannelSettings>; // keyed by stem id (or "stem-<i>")
+  busTrimDb: number;
+  premixLufs: number;
+}
+
 /**
- * mixStems — Aura Mixer V3 entry point.
- *
- * @param buffers     Decoded AudioBuffers, one per stem, same order as stems[].
- * @param stems       Analysis records, same order as buffers[].
- * @param sampleRate  Output sample rate (default: 44100).
- * @returns A mixed stereo AudioBuffer at ~-20 LUFS / ≤0.85 peak, ready for auraMaster().
+ * mixStemsWithDecisions — Aura Mixer V4. Plans every channel, renders through
+ * the shared DAW graph, trims the bus to the pre-master target and returns
+ * both the audio and the settings the DAW needs to reproduce it.
  */
-export async function mixStems(
-  buffers:    AudioBuffer[],
-  stems:      MixerStemRecord[],
-  sampleRate: number = 44100,
-): Promise<AudioBuffer> {
+export async function mixStemsWithDecisions(
+  buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100,
+): Promise<MixDecisions> {
   if (buffers.length === 0) throw new Error("[AuraMixer] No buffers provided.");
   if (buffers.length !== stems.length) throw new Error("[AuraMixer] Buffer/stem count mismatch.");
 
-  // [FIX] Length in SECONDS, not frames — handles mixed sample rates correctly
-  const maxDuration  = Math.max(...buffers.map(b => b.duration));
-  const renderLength = Math.ceil(maxDuration * sampleRate);
-
-  const offlineCtx = new OfflineAudioContext(2, renderLength, sampleRate);
-
-  // Master output gain — summing compensation now does the heavy lifting,
-  // this is just a final safety pad before render.
-  const masterGain = offlineCtx.createGain();
-  masterGain.gain.value = 0.9;
-  masterGain.connect(offlineCtx.destination);
-
   const mixCtx = buildMixContext(stems);
-  const log: string[] = [];
+  const channels: Record<string, ChannelSettings> = {};
+  const tracks = buffers.map((buffer, i) => {
+    const id = stems[i].id ?? `stem-${i}`;
+    channels[id] = planChannel(stems[i], buffer, mixCtx);
+    const c = channels[id];
+    console.log(`  [${stems[i].section}/${stems[i].slot}] gain=${c.gainDb}dB pan=${c.width !== "normal" ? "wide" : c.pan} HPF=${c.hpfHz}Hz${c.lpfHz ? ` LPF=${c.lpfHz}Hz` : ""}`);
+    return { id, buffer };
+  });
 
-  for (let i = 0; i < buffers.length; i++) {
-    const buffer = buffers[i];
-    const stem   = stems[i];
-    const base   = slotBase(stem.slot);
-
-    const gainDb     = gainDbForStem(stem, mixCtx);
-    const gainLinear = dbToLinear(gainDb);
-    const pan        = panForStem(stem, mixCtx);
-    const hpfHz      = hpfForStem(stem, mixCtx);
-    const lpfHz      = lpfForStem(stem);
-
-    const isWideBed     = WIDE_SLOTS.has(base);
-    const isWideStereo  = buffer.numberOfChannels >= 2
-                       && stem.stereo_width != null
-                       && stem.stereo_width > 60;
-    // Wide stereo material bypasses StereoPanner (it attenuates one channel
-    // and collapses the image). Wide beds get explicit width processing.
-    const skipPanner = isWideBed || isWideStereo;
-
-    log.push(
-      `[${stem.section}/${stem.slot}]` +
-      ` gain=${gainDb.toFixed(1)}dB pan=${skipPanner ? "wide" : pan.toFixed(2)}` +
-      ` HPF=${hpfHz.toFixed(0)}Hz${lpfHz ? ` LPF=${lpfHz}Hz` : ""}` +
-      `${stem.mix_role ? ` role=${stem.mix_role}` : ""}`
-    );
-
-    // ── SOURCE ────────────────────────────────────────────────────────────
-    const source = offlineCtx.createBufferSource();
-    source.buffer = buffer;
-
-    // ── HPF (single 12dB/oct Butterworth — see header note) ──────────────
-    const hpf = offlineCtx.createBiquadFilter();
-    hpf.type = "highpass";
-    hpf.frequency.value = hpfHz;
-    hpf.Q.value = 0.707;
-    source.connect(hpf);
-    let lastNode: AudioNode = hpf;
-
-    // ── LPF (optional — drone/sub elements only) ──────────────────────────
-    if (lpfHz != null) {
-      const lpf = offlineCtx.createBiquadFilter();
-      lpf.type = "lowpass";
-      lpf.frequency.value = lpfHz;
-      lpf.Q.value = 0.707;
-      lastNode.connect(lpf);
-      lastNode = lpf;
-    }
-
-    // ── GAIN STAGING ─────────────────────────────────────────────────────
-    const gainNode = offlineCtx.createGain();
-    gainNode.gain.value = gainLinear;
-    lastNode.connect(gainNode);
-    lastNode = gainNode;
-
-    // ── WIDTH / PANNING ───────────────────────────────────────────────────
-    if (isWideBed) {
-      // Bed elements: real width processing instead of a panner
-      if (buffer.numberOfChannels >= 2) {
-        lastNode = buildMsWidener(offlineCtx, lastNode, WIDTH_SIDE_BOOST);
-      } else {
-        lastNode = buildHaasSpread(offlineCtx, lastNode);
-      }
-    } else if (!skipPanner) {
-      const panNode = offlineCtx.createStereoPanner();
-      panNode.pan.value = pan;
-      lastNode.connect(panNode);
-      lastNode = panNode;
-    }
-    // (wide stereo non-bed stems: connect straight through, image preserved)
-
-    lastNode.connect(masterGain);
-    source.start(0);
+  // Pass 1: render with only the V3 bus pad, then measure (BS.1770).
+  const raw = await renderPremix(tracks, channels, MIX_BUS_PAD_DB, sampleRate);
+  const rawCh = bufferChannels(raw);
+  const lufs = integratedLufs(rawCh, sampleRate);
+  let trimDb = 0;
+  if (Number.isFinite(lufs)) {
+    trimDb = Math.max(-PREMASTER_TRIM_LIMIT, Math.min(PREMASTER_TRIM_LIMIT, PREMASTER_TARGET_LUFS - lufs));
   }
+  // True-peak safety after the trim
+  const tp = measureTruePeakDb(rawCh) + trimDb;
+  if (tp > OUTPUT_TP_CEILING_DB) trimDb -= tp - OUTPUT_TP_CEILING_DB;
 
-  console.log("[AuraMixer V3] Processing stems:");
-  log.forEach(l => console.log(" ", l));
+  const scale = Math.pow(10, trimDb / 20);
+  for (const d of rawCh) for (let i = 0; i < d.length; i++) d[i] *= scale;
+  const busTrimDb = Math.round((MIX_BUS_PAD_DB + trimDb) * 100) / 100;
+  console.log(`[AuraMixer V4] premix ${lufs.toFixed(1)} LUFS → bus trim ${trimDb.toFixed(2)} dB (bus ${busTrimDb} dB)`);
+  // NB: the scaled buffer equals a render at busTrimDb — the gain is linear —
+  // so the DAW reproduces it exactly with master.busTrimDb = busTrimDb.
+  return { premix: raw, channels, busTrimDb, premixLufs: Number.isFinite(lufs) ? lufs + trimDb : -Infinity };
+}
 
-  // ── RENDER ────────────────────────────────────────────────────────────────
-  const mixedBuffer = await offlineCtx.startRendering();
+/** Backwards-compatible entry point (audio only). */
+export async function mixStems(buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100): Promise<AudioBuffer> {
+  return (await mixStemsWithDecisions(buffers, stems, sampleRate)).premix;
+}
 
-  // ── PRE-MASTER LOUDNESS TRIM ──────────────────────────────────────────────
-  // [NEW] Peak normalization alone controls peaks, not loudness — a dense mix
-  // could hand auraMaster -10 LUFS with no dynamics headroom. Measure and trim
-  // toward the target so mastering always receives a consistent level.
-  const measuredDb = measureLoudnessApproxDb(mixedBuffer);
-  let trimLinear = 1;
-  if (measuredDb != null) {
-    let trimDb = PREMASTER_TARGET_LUFS - measuredDb;
-    trimDb = Math.max(-PREMASTER_TRIM_LIMIT, Math.min(PREMASTER_TRIM_LIMIT, trimDb));
-    trimLinear = dbToLinear(trimDb);
-    console.log(
-      `[AuraMixer V3] Loudness ≈ ${measuredDb.toFixed(1)}dB → trim ${trimDb >= 0 ? "+" : ""}${trimDb.toFixed(1)}dB toward ${PREMASTER_TARGET_LUFS} LUFS`
-    );
-  }
-
-  // ── APPLY TRIM + OUTPUT PEAK SAFETY (single pass) ─────────────────────────
-  let peak = 0;
-  for (let ch = 0; ch < mixedBuffer.numberOfChannels; ch++) {
-    const data = mixedBuffer.getChannelData(ch);
-    for (let s = 0; s < data.length; s++) {
-      data[s] *= trimLinear;
-      const abs = Math.abs(data[s]);
-      if (abs > peak) peak = abs;
-    }
-  }
-
-  if (peak > OUTPUT_PEAK_CEILING) {
-    const scale = OUTPUT_PEAK_CEILING / peak;
-    for (let ch = 0; ch < mixedBuffer.numberOfChannels; ch++) {
-      const data = mixedBuffer.getChannelData(ch);
-      for (let s = 0; s < data.length; s++) data[s] *= scale;
-    }
-    console.log(`[AuraMixer V3] Peak ${peak.toFixed(3)} → scaled by ${scale.toFixed(3)}`);
-  } else {
-    console.log(`[AuraMixer V3] Peak ${peak.toFixed(3)} — within ceiling`);
-  }
-
-  const durSec = (renderLength / sampleRate).toFixed(1);
-  console.log(`[AuraMixer V3] ✓ ${stems.length} stems → ${durSec}s stereo — ready for auraMaster`);
-
-  return mixedBuffer;
+/** Plan channels without rendering (used by the DAW for older projects). */
+export function planMixChannels(buffers: AudioBuffer[], stems: MixerStemRecord[]): Record<string, ChannelSettings> {
+  const mixCtx = buildMixContext(stems);
+  const out: Record<string, ChannelSettings> = {};
+  buffers.forEach((b, i) => { out[stems[i].id ?? `stem-${i}`] = planChannel(stems[i], b, mixCtx); });
+  return out;
 }

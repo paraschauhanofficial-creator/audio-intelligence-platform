@@ -1,0 +1,300 @@
+/*
+ * NOKASHI DSP worklets — public/worklets/nokashi-dsp.js
+ *
+ * Runs in the audio thread (AudioWorkletGlobalScope). Loaded by both the live
+ * DAW AudioContext and the OfflineAudioContext used for AI mastering and
+ * export, so what you hear in the DAW is bit-for-bit what gets exported.
+ *
+ *   nk-clipper  — 4× oversampled soft clipper (the "SAT / CLIP" stage)
+ *   nk-limiter  — true-peak, look-ahead brickwall limiter
+ *   nk-meter    — BS.1770 K-weighted loudness + true peak + peak/RMS metering
+ *
+ * The maths mirrors src/intelligence/loudness/bs1770.ts (kept in sync by hand;
+ * both are covered by the same reference tests).
+ */
+
+/* ── shared helpers ─────────────────────────────────────────────────────── */
+
+function kWeightingCoeffs(fs) {
+  let f0 = 1681.974450955533, Q = 0.7071752369554196;
+  const G = 3.999843853973347;
+  let K = Math.tan((Math.PI * f0) / fs);
+  const Vh = Math.pow(10, G / 20), Vb = Math.pow(Vh, 0.4996667741545416);
+  let a0 = 1 + K / Q + K * K;
+  const s1 = [(Vh + (Vb * K) / Q + K * K) / a0, (2 * (K * K - Vh)) / a0, (Vh - (Vb * K) / Q + K * K) / a0,
+              (2 * (K * K - 1)) / a0, (1 - K / Q + K * K) / a0];
+  f0 = 38.13547087602444; Q = 0.5003270373238773;
+  K = Math.tan((Math.PI * f0) / fs);
+  a0 = 1 + K / Q + K * K;
+  const s2 = [1, -2, 1, (2 * (K * K - 1)) / a0, (1 - K / Q + K * K) / a0];
+  return [s1, s2];
+}
+
+/** Polyphase interpolation FIR (factor 4). phases[p][j]; phase 0 ≈ identity. */
+function polyphase(tapsPerPhase, blackman) {
+  const F = 4, L = tapsPerPhase * F, c = L / 2, out = [];
+  for (let p = 0; p < F; p++) {
+    const t = new Float64Array(tapsPerPhase); let s = 0;
+    for (let j = 0; j < tapsPerPhase; j++) {
+      const k = j * F + p, x = (k - c) / F;
+      const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+      const w = blackman
+        ? 0.42 + 0.5 * Math.cos((Math.PI * (k - c)) / (c + 1)) + 0.08 * Math.cos((2 * Math.PI * (k - c)) / (c + 1))
+        : kaiser((k - c) / (c + 1), 8);
+      t[j] = sinc * w; s += t[j];
+    }
+    for (let j = 0; j < tapsPerPhase; j++) t[j] /= s;
+    out.push(t);
+  }
+  return out;
+}
+function besselI0(x) { let s = 1, t = 1; for (let k = 1; k < 30; k++) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; }
+function kaiser(r, beta) { const a = 1 - r * r; return a <= 0 ? 0 : besselI0(beta * Math.sqrt(a)) / besselI0(beta); }
+
+/** Streaming 4× true-peak detector (12 taps / phase, BS.1770 Annex 2 style). */
+class TruePeak {
+  constructor() { this.ph = polyphase(12, true); this.h = new Float64Array(12); this.pos = 0; }
+  /** push one sample, return max |interpolated| of the 4 phases */
+  push(x) {
+    const h = this.h, ph = this.ph; h[this.pos] = x;
+    let pk = x < 0 ? -x : x;
+    for (let p = 0; p < 4; p++) {
+      const c = ph[p]; let acc = 0, idx = this.pos;
+      for (let j = 0; j < 12; j++) { acc += h[idx] * c[j]; idx = idx === 0 ? 11 : idx - 1; }
+      if (acc < 0) acc = -acc; if (acc > pk) pk = acc;
+    }
+    this.pos = this.pos === 11 ? 0 : this.pos + 1;
+    return pk;
+  }
+}
+
+/* ── nk-meter ───────────────────────────────────────────────────────────── */
+
+class NkMeter extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = (options && options.processorOptions) || {};
+    this.report = o.report !== false;
+    this.ch = 2;
+    this.k = kWeightingCoeffs(sampleRate);
+    this.st = [new Float64Array(8), new Float64Array(8)];
+    this.tp = [new TruePeak(), new TruePeak()];
+    this.hop = Math.round(sampleRate * 0.1);
+    this.n = 0;
+    this.kAcc = new Float64Array(2); this.tpBlk = 0; this.spBlk = 0;
+    this.fast = 0; this.fastN = Math.round(sampleRate / 30);
+    this.fPk = new Float64Array(2); this.fTp = new Float64Array(2); this.fSq = new Float64Array(2); this.fCnt = 0;
+    this.port.onmessage = (e) => { if (e.data && e.data.t === "reset") { this.n = 0; this.kAcc.fill(0); this.tpBlk = this.spBlk = 0; } };
+  }
+  process(inputs, outputs) {
+    const inp = inputs[0], out = outputs[0];
+    if (!inp || inp.length === 0) { if (out) for (const o of out) o.fill(0); return true; }
+    const L = inp[0], R = inp[1] || inp[0], frames = L.length;
+    if (out) { if (out[0]) out[0].set(L); if (out[1]) out[1].set(R); }
+    if (!this.report) return true;
+    const a = this.k[0], b = this.k[1], sL = this.st[0], sR = this.st[1];
+    const tpL = this.tp[0], tpR = this.tp[1], hop = this.hop;
+    for (let i = 0; i < frames; i++) {
+      // left
+      let x0 = L[i];
+      let y0 = a[0] * x0 + a[1] * sL[0] + a[2] * sL[1] - a[3] * sL[2] - a[4] * sL[3];
+      sL[1] = sL[0]; sL[0] = x0; sL[3] = sL[2]; sL[2] = y0;
+      let z0 = y0 - 2 * sL[4] + sL[5] - b[3] * sL[6] - b[4] * sL[7];
+      sL[5] = sL[4]; sL[4] = y0; sL[7] = sL[6]; sL[6] = z0;
+      this.kAcc[0] += z0 * z0;
+      let ax = x0 < 0 ? -x0 : x0, t = tpL.push(x0);
+      if (ax > this.fPk[0]) this.fPk[0] = ax; if (t > this.fTp[0]) this.fTp[0] = t; this.fSq[0] += x0 * x0;
+      if (ax > this.spBlk) this.spBlk = ax; if (t > this.tpBlk) this.tpBlk = t;
+      // right
+      x0 = R[i];
+      y0 = a[0] * x0 + a[1] * sR[0] + a[2] * sR[1] - a[3] * sR[2] - a[4] * sR[3];
+      sR[1] = sR[0]; sR[0] = x0; sR[3] = sR[2]; sR[2] = y0;
+      z0 = y0 - 2 * sR[4] + sR[5] - b[3] * sR[6] - b[4] * sR[7];
+      sR[5] = sR[4]; sR[4] = y0; sR[7] = sR[6]; sR[6] = z0;
+      this.kAcc[1] += z0 * z0;
+      ax = x0 < 0 ? -x0 : x0; t = tpR.push(x0);
+      if (ax > this.fPk[1]) this.fPk[1] = ax; if (t > this.fTp[1]) this.fTp[1] = t; this.fSq[1] += x0 * x0;
+      if (ax > this.spBlk) this.spBlk = ax; if (t > this.tpBlk) this.tpBlk = t;
+      if (++this.n >= hop) {
+        // mono sources arrive duplicated on L/R by the graph; BS.1770 treats a
+        // dual-mono stereo file as two channels too, so no special case.
+        this.port.postMessage({ t: "lb", ms: [this.kAcc[0] / hop, this.kAcc[1] / hop], tp: this.tpBlk, sp: this.spBlk });
+        this.n = 0; this.kAcc[0] = this.kAcc[1] = 0; this.tpBlk = this.spBlk = 0;
+      }
+    }
+    this.fCnt += frames;
+    if (this.fCnt >= this.fastN) {
+      const cnt = this.fCnt;
+      this.port.postMessage({ t: "pk", pk: [this.fPk[0], this.fPk[1]], tp: [this.fTp[0], this.fTp[1]], ms: [this.fSq[0] / cnt, this.fSq[1] / cnt] });
+      this.fPk.fill(0); this.fTp.fill(0); this.fSq.fill(0); this.fCnt = 0;
+    }
+    return true;
+  }
+}
+registerProcessor("nk-meter", NkMeter);
+
+/* ── nk-clipper ─────────────────────────────────────────────────────────── */
+/*
+ * 4× oversampled soft clipper, residual form:
+ *   u  = 4× interpolation of x            (32 taps / phase, Kaiser β=8)
+ *   e  = shape(u) − u                     (zero unless a peak crosses threshold)
+ *   y  = x[n − 31] + decimate(e)          (127-tap anti-alias filter)
+ * When nothing clips, y is EXACTLY the input delayed by 31 samples — the
+ * clipper is perfectly transparent until it has work to do (and cheap).
+ */
+const CLIP_T = 32, CLIP_DEC = 127, CLIP_LAT = 31;
+class NkClipper extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [{ name: "threshold", defaultValue: 0.95, minValue: 0.5, maxValue: 1, automationRate: "k-rate" }];
+  }
+  constructor() {
+    super();
+    this.up = polyphase(CLIP_T, false);
+    let absMax = 0;
+    for (const ph of this.up) { let s = 0; for (const v of ph) s += Math.abs(v); if (s > absMax) absMax = s; }
+    this.hotTh = 0.5 / absMax;           // below this, no interpolated point can reach 0.5
+    const c = (CLIP_DEC - 1) / 2; this.dec = new Float64Array(CLIP_DEC); let s = 0;
+    for (let k = 0; k < CLIP_DEC; k++) {
+      const x = (k - c) / 4, sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+      this.dec[k] = sinc * kaiser((k - c) / (c + 1), 8); s += this.dec[k];
+    }
+    for (let k = 0; k < CLIP_DEC; k++) this.dec[k] /= s;
+    this.ch = [];
+  }
+  state(c) {
+    if (!this.ch[c]) this.ch[c] = {
+      h: new Float64Array(CLIP_T), hot: new Uint8Array(CLIP_T), hp: 0, nHot: 0,
+      e: new Float64Array(CLIP_DEC), ep: 0, nNz: 0,
+      d: new Float32Array(CLIP_LAT + 1), dp: 0,
+    };
+    return this.ch[c];
+  }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const th = Math.min(0.9999, params.threshold[0]), kk = 1 - th;
+    const up = this.up, dec = this.dec, hotTh = this.hotTh;
+    for (let c = 0; c < out.length; c++) {
+      const src = inp && inp.length ? (inp[c] || inp[0]) : null, o = out[c], S = this.state(c);
+      const h = S.h, hot = S.hot, E = S.e, dl = S.d;
+      for (let i = 0; i < o.length; i++) {
+        const x = src ? src[i] : 0;
+        // history + hot-sample bookkeeping
+        if (hot[S.hp]) S.nHot--;
+        h[S.hp] = x;
+        const isHot = (x < 0 ? -x : x) > hotTh ? 1 : 0; hot[S.hp] = isHot; S.nHot += isHot;
+        for (let p = 0; p < 4; p++) {
+          let ev = 0;
+          if (S.nHot > 0) {
+            const cf = up[p]; let u = 0, idx = S.hp;
+            for (let j = 0; j < CLIP_T; j++) { u += h[idx] * cf[j]; idx = idx === 0 ? CLIP_T - 1 : idx - 1; }
+            const a = u < 0 ? -u : u;
+            if (a > th) { const y = th + kk * Math.tanh((a - th) / kk); ev = (u < 0 ? -y : y) - u; }
+          }
+          if (E[S.ep] !== 0) S.nNz--;
+          E[S.ep] = ev; if (ev !== 0) S.nNz++;
+          S.ep = S.ep + 1 === CLIP_DEC ? 0 : S.ep + 1;
+        }
+        // dry path delay
+        dl[S.dp] = x;
+        let rd = S.dp - CLIP_LAT; if (rd < 0) rd += CLIP_LAT + 1;
+        let y = dl[rd];
+        S.dp = S.dp + 1 === CLIP_LAT + 1 ? 0 : S.dp + 1;
+        if (S.nNz > 0) {
+          let acc = 0, idx = S.ep === 0 ? CLIP_DEC - 1 : S.ep - 1;
+          for (let k = 0; k < CLIP_DEC; k++) { acc += dec[k] * E[idx]; idx = idx === 0 ? CLIP_DEC - 1 : idx - 1; }
+          y += acc;
+        }
+        o[i] = y;
+        S.hp = S.hp + 1 === CLIP_T ? 0 : S.hp + 1;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("nk-clipper", NkClipper);
+
+/* ── nk-limiter ─────────────────────────────────────────────────────────── */
+/*
+ * Gain computer per sample n (detector time):
+ *   g_req = min(1, ceiling / truePeak(n))                (both channels linked)
+ *   r     = release-smoothed g_req (instant down, exponential up)
+ *   held  = min(r over the last H samples)               (H = W + 2)
+ *   G     = mean(held over the last W samples)            (smooth attack)
+ * Audio is delayed so G reaches each peak's requirement exactly at the peak.
+ */
+class NkLimiter extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: "ceiling", defaultValue: -1, minValue: -12, maxValue: 0, automationRate: "k-rate" },
+      { name: "release", defaultValue: 120, minValue: 10, maxValue: 1000, automationRate: "k-rate" },
+      { name: "active", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+    ];
+  }
+  constructor(options) {
+    super();
+    const o = (options && options.processorOptions) || {};
+    this.report = o.report !== false;
+    this.W = Math.max(8, Math.round(sampleRate * 0.0015)); // 1.5 ms look-ahead / attack
+    this.H = this.W + 2;
+    this.D = 6;                                          // true-peak detector group delay
+    this.delayLen = this.W - 1 + this.D + 2;
+    this.tp = [new TruePeak(), new TruePeak()];
+    this.buf = [new Float32Array(this.delayLen + 1), new Float32Array(this.delayLen + 1)];
+    this.bpos = 0;
+    this.r = 1;
+    // monotonic deque for running min over H
+    this.dqV = new Float64Array(this.H + 1); this.dqI = new Int32Array(this.H + 1);
+    this.dqHead = 0; this.dqTail = 0; this.t = 0;
+    this.box = new Float64Array(this.W); this.boxPos = 0; this.boxSum = this.W; this.box.fill(1);
+    this.minG = 1; this.repN = 0; this.repEvery = Math.round(sampleRate / 30);
+  }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const L = inp && inp.length ? inp[0] : null;
+    const R = inp && inp.length ? (inp[1] || inp[0]) : null;
+    const active = params.active[0] >= 0.5;
+    const ceilLin = active ? Math.pow(10, (params.ceiling[0] - 0.05) / 20) : Infinity; // 0.05 dB safety margin
+    const relA = 1 - Math.exp(-1 / (Math.max(10, params.release[0]) * 0.001 * sampleRate));
+    const W = this.W, H = this.H, cap = this.H + 1, dl = this.delayLen + 1;
+    const oL = out[0], oR = out[1] || null;
+    const frames = oL.length;
+    for (let i = 0; i < frames; i++) {
+      const xl = L ? L[i] : 0, xr = R ? R[i] : 0;
+      const pk = Math.max(this.tp[0].push(xl), this.tp[1].push(xr));
+      const gReq = pk > ceilLin ? ceilLin / pk : 1;
+      this.r = gReq < this.r ? gReq : this.r + (gReq - this.r) * relA;
+      // running min over last H
+      const t = this.t++;
+      while (this.dqTail !== this.dqHead) {
+        const last = this.dqTail === 0 ? cap - 1 : this.dqTail - 1;
+        if (this.dqV[last] >= this.r) this.dqTail = last; else break;
+      }
+      this.dqV[this.dqTail] = this.r; this.dqI[this.dqTail] = t; this.dqTail = this.dqTail + 1 === cap ? 0 : this.dqTail + 1;
+      while (this.dqI[this.dqHead] <= t - H) this.dqHead = this.dqHead + 1 === cap ? 0 : this.dqHead + 1;
+      const held = this.dqV[this.dqHead];
+      // box average over W
+      this.boxSum += held - this.box[this.boxPos];
+      this.box[this.boxPos] = held; this.boxPos = this.boxPos + 1 === W ? 0 : this.boxPos + 1;
+      let G = this.boxSum / W; if (G > 1) G = 1;
+      if (G < this.minG) this.minG = G;
+      // delay line
+      const bl = this.buf[0], br = this.buf[1];
+      bl[this.bpos] = xl; br[this.bpos] = xr;
+      let rd = this.bpos - this.delayLen; if (rd < 0) rd += dl;
+      oL[i] = bl[rd] * G;
+      if (oR) oR[i] = br[rd] * G;
+      this.bpos = this.bpos + 1 === dl ? 0 : this.bpos + 1;
+    }
+    if (this.report) {
+      this.repN += frames;
+      if (this.repN >= this.repEvery) {
+        this.port.postMessage({ t: "gr", gr: -20 * Math.log10(this.minG) });
+        this.repN = 0; this.minG = 1;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("nk-limiter", NkLimiter);

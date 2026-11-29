@@ -1,1678 +1,607 @@
 "use client";
+/**
+ * NOKASHI DAW — src/app/projects/[id]/daw/page.tsx
+ *
+ * Opens exactly where the AI (Aura Mixer V4 + Aura Master V2) left off:
+ * faders, pans, filters, width and the full master chain come from
+ * projects.daw_state. Every change is live, autosaves, and export renders the
+ * same graph offline — so what you hear is what you get.
+ *
+ * Egress: audio comes from the browser cache; Supabase is hit only on a miss
+ * (budget-checked + logged). Exported masters are cached on upload.
+ */
 
-import { useState, useEffect, useRef, useCallback, Fragment } from "react";
-import { useRouter, useParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Download, Pause, Play, RotateCcw, SkipBack, Square, Upload, Sparkles, Check, CloudOff, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { uiZoom } from "@/lib/uiZoom";
 import DawProjectSwitcher from "@/components/DawProjectSwitcher";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
-import WaveSurfer from "wavesurfer.js";
-import { auraMaster } from "@/intelligence/master/auraMaster";
-import { SLOT_LABELS, type StemSection } from "@/intelligence/stems/stemsIdentifier";
+import { SLOT_LABELS } from "@/intelligence/stems/stemsIdentifier";
+import { DawEngine } from "@/intelligence/daw/engine";
+import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, type MasterSettings } from "@/intelligence/daw/types";
+import { loadState, saveState, makeAiSnapshot, freshState, masterFromColumns, type SaveResult } from "@/intelligence/daw/session";
+import { mixStemsWithDecisions, type MixerStemRecord } from "@/intelligence/mixer";
+import { planMaster, toStereo } from "@/intelligence/master/auraMaster";
+import { measureBufferLoudness, type LoudnessReport } from "@/intelligence/loudness/bs1770";
+import { ChannelStrip, ChannelInspector } from "@/components/daw/ChannelStrip";
+import { Fader, LevelMeter } from "@/components/daw/Controls";
+import LoudnessPanel from "@/components/daw/LoudnessPanel";
+import MasterRack from "@/components/daw/MasterRack";
+import Waveform from "@/components/daw/Waveform";
+import { DAW, SECTION_COLORS, fmtDb, fmtLufs, fmtTime } from "@/components/daw/ui";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// STEM SECTION DEFINITIONS
-// ─────────────────────────────────────────────────────────────────────────────
-const STEM_SECTIONS = [
-  { id: "drums",       label: "Drums",       slots: ["Kick", "Snare", "Hi-Hats", "Percussion", "Overhead", "Room"] },
-  { id: "instruments", label: "Instruments", slots: ["Guitar 1", "Guitar 2", "Guitar 3", "Piano 1", "Piano 2", "Bass", "Synth 1", "Synth 2"] },
-  { id: "vocals",      label: "Vocals",      slots: ["Lead Vocal", "Backing 1", "Backing 2", "Harmony 1", "Harmony 2", "Ad-libs"] },
-  { id: "other",       label: "Other",       slots: ["FX 1", "FX 2", "Foley", "Ambience", "Misc 1", "Misc 2"] },
-];
+interface Track { id: string; name: string; section: string; color: string; filePath: string; record?: any }
+type SaveUi = "idle" | "dirty" | "saving" | "saved" | "local" | "error";
+type MobileTab = "arrange" | "mixer" | "master" | "loudness";
 
-const MIX_PLUGINS    = ["EQ", "Comp", "Pan", "Stereo", "Dbl", "Post EQ"] as const;
-const MASTER_PLUGINS = ["Gain", "EQ", "Sat", "Limit"]                     as const;
+const STEMS_WORKFLOWS = ["stems", "ai_assisted_stems", "producer_mode_stems"];
 
-const VU_HEIGHT   = 100;
-const FADER_HEIGHT = 120;
-const FX_HEIGHT   = 160;
-const CH_WIDTH    = 76;
-const CH_WIDTH_SM = 56;
+// Render ONE layout (desktop or phone/tablet) — not both hidden by CSS — so
+// meters, canvases and rAF loops only exist once.
+const DESKTOP_MQ = "(min-width: 1024px)";
+function useIsDesktop() {
+  return useSyncExternalStore(
+    cb => { const m = window.matchMedia(DESKTOP_MQ); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
+    () => window.matchMedia(DESKTOP_MQ).matches,
+    () => true,
+  );
+}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TRACK RECORD — unified for both mix and stems workflow
-// ─────────────────────────────────────────────────────────────────────────────
-interface TrackRecord {
-  id:          string;
-  name:        string;
-  filePath:    string;
-  section:     string;
-  slot:        string;
-  isStem:      boolean;
-  runKeyDetection: boolean;
+function stemName(slot: string, index: number) {
+  const base = SLOT_LABELS[slot?.replace(/_\d+$/, "")] ?? slot ?? "Stem";
+  return index > 1 ? `${base} ${index}` : base;
 }
 
 export default function DAWPage() {
-  const router = useRouter();
   const params = useParams();
-  const ENABLE_DAW_AUDIO = true; // flipped July 19 — egress billing reset
+  const router = useRouter();
+  const projectId = String(params.id);
 
-  const [project,        setProject]        = useState<any>(null);
-  const [tracks,         setTracks]         = useState<TrackRecord[]>([]);
-  const [audioUrls,      setAudioUrls]      = useState<Record<string, string>>({});
-  const [isExporting,    setIsExporting]    = useState(false);
-  const [exportStatus,   setExportStatus]   = useState("");
-  const [isStemsProject, setIsStemsProject] = useState(false);
-  const [egressBlocked,  setEgressBlocked]  = useState(false);
+  const [project, setProject] = useState<any>(null);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [buffers, setBuffers] = useState<Record<string, AudioBuffer>>({});
+  const [state, setState] = useState<DawState | null>(null);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const [status, setStatus] = useState("Loading project…");
+  const [egressBlocked, setEgressBlocked] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [selected, setSelected] = useState<string>("master");
+  const [rightTab, setRightTab] = useState<"master" | "channel">("master");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("mixer");
+  const [saveUi, setSaveUi] = useState<SaveUi>("idle");
+  const [saveMsg, setSaveMsg] = useState("");
+  const [exporting, setExporting] = useState("");
+  const [exportResult, setExportResult] = useState<{ url: string; name: string; lufs: number | null; tp: number | null } | null>(null);
+  const [matching, setMatching] = useState(false);
+  const [measuring, setMeasuring] = useState(false);
+  const [fullReport, setFullReport] = useState<(LoudnessReport & { at: number }) | null>(null);
 
-  // Theme — identical pattern to every other migrated page (see projects/page.tsx)
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const engineRef = useRef<DawEngine | null>(null);
+  const timeRef = useRef<HTMLSpanElement>(null);
+  const headRefs = useRef<HTMLDivElement[]>([]);
+  const laneRef = useRef<HTMLDivElement>(null);
+  const lastSaved = useRef<string>("");
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stateRef = useRef<DawState | null>(null);
+  useEffect(() => { stateRef.current = state; }, [state]);
+
+  const [duration, setDuration] = useState(0);
+  const isDesktop = useIsDesktop();
+  const isStems = STEMS_WORKFLOWS.includes(project?.workflow);
+
+  // ── engine ← state ───────────────────────────────────────────────────────
+  useEffect(() => { if (state && phase === "ready") engineRef.current?.setChannels(state.channels); }, [state?.channels, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (state && phase === "ready") engineRef.current?.setMaster(state.master); }, [state?.master, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── autosave ─────────────────────────────────────────────────────────────
+  const doSave = useCallback(async () => {
+    const st = stateRef.current;
+    if (!st) { setSaveUi("idle"); return; }
+    const key = JSON.stringify({ c: st.channels, m: st.master });
+    if (key === lastSaved.current && !saveTimer.current) { setSaveUi("saved"); return; }
+    setSaveUi("saving");
+    const r: SaveResult = await saveState(projectId, st);
+    if (r.ok) { lastSaved.current = key; setSaveUi("saved"); setSaveMsg("Saved to your project"); }
+    else if (r.reason === "missing-column") { setSaveUi("local"); setSaveMsg("Saved in this browser. Cloud save needs the DAW database update (daw_state column)."); }
+    else { setSaveUi("error"); setSaveMsg(`Saved in this browser — cloud save failed: ${r.message}`); }
+  }, [projectId]);
+
+  const scheduleSave = useCallback((delay = 1200) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    setSaveUi("dirty");
+    saveTimer.current = setTimeout(() => { saveTimer.current = null; doSave(); }, delay);
+  }, [doSave]);
 
   useEffect(() => {
-    const saved = localStorage.getItem("nokashi-theme");
-    setIsDarkMode(saved !== "light");
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(!document.documentElement.classList.contains("theme-light"));
-    });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
-
-  // Master chain params
-  const [inputGain,       setInputGain]       = useState(0);
-  const [lowShelfGain,    setLowShelfGain]    = useState(-1.5);
-  const [lowShelfFreq,    setLowShelfFreq]    = useState(100);
-  const [highShelfGain,   setHighShelfGain]   = useState(1.5);
-  const [highShelfFreq,   setHighShelfFreq]   = useState(10000);
-  const [saturationDrive, setSaturationDrive] = useState(0.95);
-  const [limiterCeiling,  setLimiterCeiling]  = useState(-1);
-  const [targetLUFS,      setTargetLUFS]      = useState(-14);
-
-  // Per-track state
-  const [trackVolumes, setTrackVolumes] = useState<Record<string, number>>({});
-  const [trackPans,    setTrackPans]    = useState<Record<string, number>>({});
-  const [reverbSends,  setReverbSends]  = useState<Record<string, number>>({});
-  const [delaySends,   setDelaySends]   = useState<Record<string, number>>({});
-  const [trackPlugins, setTrackPlugins] = useState<Record<string, string[]>>({});
-  const [mutedTracks,  setMutedTracks]  = useState<string[]>([]);
-  const [soloTrack,    setSoloTrack]    = useState<string | null>(null);
-
-  // Inspector / layout
-  // Mobile tab navigation — purely UI, no audio logic
-  const [mobileTab, setMobileTab] = useState<"tracks"|"timeline"|"mixer"|"inspector">("timeline");
-
-  const [inspectorContext, setInspectorContext] = useState<"master"|"track">("master");
-  const [inspectorView,    setInspectorView]    = useState<"main"|"sends">("main");
-  const [selectedPlugin,   setSelectedPlugin]   = useState<"gain"|"eq"|"saturation"|"limiter">("gain");
-  const [selectedTrack,    setSelectedTrack]    = useState("");
-  const [expandedView,     setExpandedView]     = useState<"none"|"timeline"|"mixer">("none");
-  const [trackHeaderWidth, setTrackHeaderWidth] = useState(180);
-  const trackHeight = 64; // fixed — resize removed; redrawing waveforms per-drag was wasteful churn
-
-  // Playback
-  const [isPlaying,   setIsPlaying]   = useState(false);
-  const [currentTime, setCurrentTime] = useState("0:00");
-  const [duration,    setDuration]    = useState("0:00");
-  const [playheadPct, setPlayheadPct] = useState(0);
-  const [vuLevel,     setVuLevel]     = useState(0);
-  const durationSeconds = useRef(0);
-
-  // ── Web Audio refs ────────────────────────────────────────────────────────
-  const audioCtxRef        = useRef<AudioContext | null>(null);
-  const stemSourcesRef     = useRef<Record<string, AudioBufferSourceNode>>({});
-  const stemBuffersRef     = useRef<Record<string, AudioBuffer>>({});
-  const stemGainNodesRef   = useRef<Record<string, GainNode>>({});
-  const stemAnalysersRef   = useRef<Record<string, AnalyserNode>>({});
-  const stemLevelsRef      = useRef<Record<string, number>>({});
-  const [stemLevels, setStemLevels] = useState<Record<string, number>>({});
-  const masterInputGainRef = useRef<GainNode | null>(null);
-  const lowShelfNodeRef    = useRef<BiquadFilterNode | null>(null);
-  const highShelfNodeRef   = useRef<BiquadFilterNode | null>(null);
-  const waveShaperNodeRef  = useRef<WaveShaperNode | null>(null);
-  const limiterNodeRef     = useRef<DynamicsCompressorNode | null>(null);
-  const analyserNodeRef    = useRef<AnalyserNode | null>(null);
-  const sourceNodeRef      = useRef<AudioBufferSourceNode | null>(null);
-  const audioBufferRef     = useRef<AudioBuffer | null>(null);
-  const gainNodeRef        = useRef<GainNode | null>(null);
-
-  const startTimeRef      = useRef(0);
-  const pauseOffsetRef    = useRef(0);
-  const animFrameRef      = useRef<number>(0);
-  const isDragging        = useRef(false);
-  
-  const waveformRefs      = useRef<Record<string, HTMLDivElement | null>>({});
-  const wavesurferRefs    = useRef<Record<string, any>>({});
-  const blobUrlCacheRef   = useRef<Record<string, string>>({});
-
-  const TRACKS = tracks.map(t => t.name);
-  const trackColor  = "#14D8C4";
-  const sendColor   = "#FF6B4A";
-  const masterColor = "#F0A500";
-  const isExpandedMixer = expandedView === "mixer";
-  const inspectorAccent = inspectorContext === "master" ? masterColor
-                        : inspectorView    === "sends"  ? sendColor
-                        : trackColor;
-
-  // Semantic category colors — fixed regardless of theme
-  const sectionColors: Record<string, string> = {
-    mix:         trackColor,
-    drums:       "#F0A500",
-    instruments: "#14D8C4",
-    vocals:      "#A78BFA",
-    other:       "#FF6B4A",
-  };
-
-  const formatTime = (s: number) =>
-    `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-
-  // ── Load project ──────────────────────────────────────────────────────────
-  useEffect(() => { loadProject(); }, []);
-
-  const loadProject = async () => {
-    const { data: proj, error } = await supabase
-      .from("projects").select("*").eq("id", params.id).single();
-    if (error || !proj) return;
-    setProject(proj);
-
-    // Match all stems workflow variants — older projects use ai_assisted_stems /
-    // producer_mode_stems, not "stems", so they were loading from project_files (empty)
-    const isStems =
-      proj.workflow === "stems" ||
-      proj.workflow === "ai_assisted_stems" ||
-      proj.workflow === "producer_mode_stems";
-    setIsStemsProject(isStems);
-
-    if (proj.master_input_gain      != null) setInputGain(proj.master_input_gain);
-    if (proj.master_low_shelf_gain  != null) setLowShelfGain(proj.master_low_shelf_gain);
-    if (proj.master_low_shelf_freq  != null) setLowShelfFreq(proj.master_low_shelf_freq);
-    if (proj.master_high_shelf_gain != null) setHighShelfGain(proj.master_high_shelf_gain);
-    if (proj.master_high_shelf_freq != null) setHighShelfFreq(proj.master_high_shelf_freq);
-    if (proj.master_saturation_drive!= null) setSaturationDrive(proj.master_saturation_drive);
-    if (proj.master_limiter_ceiling != null) setLimiterCeiling(proj.master_limiter_ceiling);
-    if (proj.master_target_lufs     != null) setTargetLUFS(proj.master_target_lufs);
-
-    let trackList: TrackRecord[] = [];
-
-    if (isStems) {
-      const { data: stemRows } = await supabase
-        .from("project_stems")
-        .select("*")
-        .eq("project_id", params.id)
-        .order("order_index", { ascending: true });
-
-      if (stemRows) {
-        trackList = stemRows.map(s => ({
-          id:              s.id,
-          name:            formatStemName(s.slot, s.slot_index),
-          filePath:        s.file_path,
-          section:         s.section,
-          slot:            s.slot,
-          isStem:          true,
-          runKeyDetection: false,
-        }));
-      }
-    } else {
-      const { data: projectFiles } = await supabase
-        .from("project_files").select("*").eq("project_id", params.id);
-
-      if (projectFiles) {
-        trackList = projectFiles.map(f => ({
-          id:              f.id,
-          name:            f.file_name.replace(/\.[^/.]+$/, ""),
-          filePath:        f.file_path,
-          section:         "mix",
-          slot:            "mix",
-          isStem:          false,
-          runKeyDetection: false,
-        }));
-      }
-    }
-
-    setTracks(trackList);
-
-    const vols: Record<string, number> = {};
-    const pans: Record<string, number> = {};
-    const revs: Record<string, number> = {};
-    const dels: Record<string, number> = {};
-    const plgs: Record<string, string[]> = {};
-    trackList.forEach(t => {
-      vols[t.name] = 0; pans[t.name] = 0;
-      revs[t.name] = 0; dels[t.name] = 0; plgs[t.name] = [];
-    });
-    setTrackVolumes(vols); setTrackPans(pans);
-    setReverbSends(revs);  setDelaySends(dels);
-    setTrackPlugins(plgs);
-    if (trackList.length > 0) setSelectedTrack(trackList[0].name);
-
-    if (isStems && trackList.length > 0) {
-      const { data: stemMixer } = await supabase
-        .from("project_stems").select("id,file_name,mixer_volume,mixer_pan,mixer_muted,reverb_send,delay_send,active_plugins")
-        .eq("project_id", params.id);
-      if (stemMixer) {
-        const savedVols = { ...vols };
-        const savedPans = { ...pans };
-        const savedRevs = { ...revs };
-        const savedDels = { ...dels };
-        const savedPlgs = { ...plgs };
-        stemMixer.forEach(s => {
-          const name = formatStemName(s.file_name, 0);
-          if (s.mixer_volume != null) savedVols[name] = s.mixer_volume;
-          if (s.mixer_pan    != null) savedPans[name] = s.mixer_pan;
-          if (s.reverb_send  != null) savedRevs[name] = s.reverb_send;
-          if (s.delay_send   != null) savedDels[name] = s.delay_send;
-          if (s.active_plugins)       savedPlgs[name] = s.active_plugins;
-        });
-        setTrackVolumes(savedVols); setTrackPans(savedPans);
-        setReverbSends(savedRevs);  setDelaySends(savedDels);
-        setTrackPlugins(savedPlgs);
-      }
-    }
-
-    const bucket = "project-files";
-    const urls: Record<string, string> = {};
-    for (const track of trackList) {
-      const { data: urlData } = await supabase.storage
-        .from(bucket).createSignedUrl(track.filePath, 3600);
-      if (urlData) urls[track.name] = urlData.signedUrl;
-    }
-    setAudioUrls(urls);
-  };
-
-  const formatStemName = (slot: string, index: number): string => {
-    const base = SLOT_LABELS[slot.replace(/_\d+$/, "")] ?? slot;
-    return index > 1 ? `${base} ${index}` : base;
-  };
-
-  // ── Load audio + waveforms when URLs ready ────────────────────────────────
-  useEffect(() => {
-    if (!ENABLE_DAW_AUDIO) return;
-    if (!Object.keys(audioUrls).length || !tracks.length) return;
-    if (isStemsProject) {
-      buildStemsAudioGraph().then(() => setTimeout(() => loadWaveforms(), 100));
-    } else {
-      loadMixAudio();
-      setTimeout(() => loadWaveforms(), 100);
-    }
-  }, [audioUrls, tracks]);
-
-  // trackHeight is now fixed — no resize, no redraw effect needed
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // MASTER CHAIN BUILDER
-  // ─────────────────────────────────────────────────────────────────────────
-  const buildMasterChain = (ctx: AudioContext): GainNode => {
-    const masterIn = ctx.createGain();
-    masterIn.gain.value = Math.pow(10, inputGain / 20);
-    masterInputGainRef.current = masterIn;
-
-    const lowShelf = ctx.createBiquadFilter();
-    lowShelf.type = "lowshelf";
-    lowShelf.frequency.value = lowShelfFreq;
-    lowShelf.gain.value = lowShelfGain;
-    lowShelfNodeRef.current = lowShelf;
-
-    const highShelf = ctx.createBiquadFilter();
-    highShelf.type = "highshelf";
-    highShelf.frequency.value = highShelfFreq;
-    highShelf.gain.value = highShelfGain;
-    highShelfNodeRef.current = highShelf;
-
-    const waveShaper = ctx.createWaveShaper();
-    waveShaper.curve = makeSoftClipCurve(saturationDrive);
-    waveShaper.oversample = "4x";
-    waveShaperNodeRef.current = waveShaper;
-
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = limiterCeiling;
-    limiter.knee.value = 0; limiter.ratio.value = 20;
-    limiter.attack.value = 0.001; limiter.release.value = 0.1;
-    limiterNodeRef.current = limiter;
-
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    analyserNodeRef.current = analyser;
-
-    masterIn.connect(lowShelf);
-    lowShelf.connect(highShelf);
-    highShelf.connect(waveShaper);
-    waveShaper.connect(limiter);
-    limiter.connect(analyser);
-    analyser.connect(ctx.destination);
-
-    return masterIn;
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // STEMS AUDIO GRAPH
-  // ─────────────────────────────────────────────────────────────────────────
-  const buildStemsAudioGraph = async () => {
-    if (audioCtxRef.current) audioCtxRef.current.close();
-    const ctx = new AudioContext();
-    audioCtxRef.current = ctx;
-
-    const masterIn = buildMasterChain(ctx);
-
-    let maxDuration = 0;
-    let budgetAllowed: boolean | null = null; // lazy — only queried if a real fetch is needed
-    let fetchedAny = false;
-
-    for (const track of tracks) {
-      const url = audioUrls[track.name];
-      if (!url) continue;
-
-      try {
-        let blob = await getCachedAudio(track.filePath);
-        if (blob) {
-          console.log("[AudioCache] DAW stem hit:", track.filePath);
-        } else {
-          // Cache miss — this is the ONLY point egress can happen, so this is
-          // where the budget gate lives. Fully-cached sessions never get here.
-          if (budgetAllowed === null) {
-            budgetAllowed = (await checkEgressBudget()).allowed;
-            if (!budgetAllowed) { setEgressBlocked(true); notifyEgressBlocked(); }
-          }
-          if (!budgetAllowed) continue; // skip uncached stems; cached ones still play
-          blob = await fetchAndLogAudio(url, "daw_stem_load", project?.id);
-          fetchedAny = true;
-          await setCachedAudio(track.filePath, blob); // awaited — no race with waveforms
-        }
-
-        // Feed the waveform loader the exact blob we already have —
-        // loadWaveforms will hit blobUrlCacheRef and never re-fetch.
-        if (!blobUrlCacheRef.current[track.name]) {
-          blobUrlCacheRef.current[track.name] = URL.createObjectURL(blob);
-        }
-
-        const arrayBuffer = await blob.arrayBuffer();
-        const buffer      = await ctx.decodeAudioData(arrayBuffer);
-
-        stemBuffersRef.current[track.name] = buffer;
-        if (buffer.duration > maxDuration) maxDuration = buffer.duration;
-
-        const stemGain = ctx.createGain();
-        stemGain.gain.value = Math.pow(10, (trackVolumes[track.name] ?? 0) / 20);
-        stemGainNodesRef.current[track.name] = stemGain;
-
-        // Per-stem analyser — post-fader tap so the meter reflects mute/solo/volume.
-        // Sits in-line (gain → analyser → master); AnalyserNode passes audio through untouched.
-        const stemAnalyser = ctx.createAnalyser();
-        stemAnalyser.fftSize = 256;
-        stemAnalysersRef.current[track.name] = stemAnalyser;
-
-        stemGain.connect(stemAnalyser);
-        stemAnalyser.connect(masterIn);
-
-      } catch (err) {
-        console.error(`Failed to load stem: ${track.name}`, err);
-      }
-    }
-
-    durationSeconds.current = maxDuration;
-    setDuration(formatTime(maxDuration));
-    if (fetchedAny) checkUsageSlabsAndNotify();
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // MIX AUDIO GRAPH
-  // ─────────────────────────────────────────────────────────────────────────
-  const buildMixAudioGraph = useCallback((buffer: AudioBuffer) => {
-    if (audioCtxRef.current) audioCtxRef.current.close();
-    const ctx = new AudioContext();
-    audioCtxRef.current = ctx;
-    audioBufferRef.current = buffer;
-    durationSeconds.current = buffer.duration;
-    setDuration(formatTime(buffer.duration));
-
-    const masterIn = buildMasterChain(ctx);
-    const gainNode = ctx.createGain();
-    gainNode.gain.value = Math.pow(10, inputGain / 20);
-    gainNodeRef.current = gainNode;
-    gainNode.connect(masterIn);
-  }, [inputGain, lowShelfFreq, lowShelfGain, highShelfFreq, highShelfGain, saturationDrive, limiterCeiling]);
-
-  const loadMixAudio = async () => {
-    const firstTrack = tracks[0];
-    if (!firstTrack) return;
-    const url = audioUrls[firstTrack.name];
-    if (!url) return;
-
-    let blob = await getCachedAudio(firstTrack.filePath);
-    if (blob) {
-      console.log("[AudioCache] DAW mix audio hit:", firstTrack.filePath);
-    } else {
-      // Budget gate only on a real cache miss
-      const budgetCheck = await checkEgressBudget();
-      if (!budgetCheck.allowed) {
-        setEgressBlocked(true);
-        notifyEgressBlocked();
-        return;
-      }
-      blob = await fetchAndLogAudio(url, "preview_play", project?.id); // was mislabeled daw_stem_load
-      checkUsageSlabsAndNotify();
-      await setCachedAudio(firstTrack.filePath, blob);
-    }
-
-    // One fetch feeds both playback and waveform
-    if (!blobUrlCacheRef.current[firstTrack.name]) {
-      blobUrlCacheRef.current[firstTrack.name] = URL.createObjectURL(blob);
-    }
-
-    const arrayBuffer  = await blob.arrayBuffer();
-    const ctx          = new AudioContext();
-    const buffer       = await ctx.decodeAudioData(arrayBuffer);
-    ctx.close();
-    buildMixAudioGraph(buffer);
-  };
-
-  const makeSoftClipCurve = (threshold: number): Float32Array<ArrayBuffer> => {
-    const n = 256;
-    const curve = new Float32Array(n) as Float32Array<ArrayBuffer>;
-    for (let i = 0; i < n; i++) {
-      const x = (i * 2) / n - 1; const abs = Math.abs(x);
-      if (abs <= threshold) { curve[i] = x; }
-      else {
-        const sign = x > 0 ? 1 : -1;
-        curve[i] = sign * (threshold + (1 - threshold) * Math.tanh((abs - threshold) / (1 - threshold)));
-      }
-    }
-    return curve;
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // WAVEFORMS
-  // ─────────────────────────────────────────────────────────────────────────
-  const loadWaveforms = async () => {
-    Object.values(wavesurferRefs.current).forEach(ws => ws?.destroy());
-    wavesurferRefs.current = {};
-
-    let budgetAllowed: boolean | null = null; // lazy — cached sessions never query it
-    let fetchedAny = false;
-
-    for (const track of tracks) {
-      const url = audioUrls[track.name];
-      if (!url) continue;
-      const container = waveformRefs.current[track.name];
-      if (!container) continue;
-      const color = sectionColors[track.section] ?? trackColor;
-      const ws = WaveSurfer.create({
-        container,
-        waveColor:     isDarkMode ? color + "30" : color + "50",
-        progressColor: color,
-        cursorWidth: 0, height: trackHeight, barWidth: 2, barGap: 1,
-        interact: false, normalize: true,
-      });
-
-      try {
-        let blobUrl = blobUrlCacheRef.current[track.name];
-        if (!blobUrl) {
-          let blob = await getCachedAudio(track.filePath);
-          if (blob) {
-            console.log("[AudioCache] DAW waveform hit:", track.filePath);
-          } else {
-            if (budgetAllowed === null) {
-              budgetAllowed = (await checkEgressBudget()).allowed;
-              if (!budgetAllowed) { setEgressBlocked(true); notifyEgressBlocked(); }
-            }
-            if (!budgetAllowed) { wavesurferRefs.current[track.name] = ws; continue; } // blank waveform, no egress
-            blob = await fetchAndLogAudio(url, "daw_stem_load", project?.id);
-            fetchedAny = true;
-            await setCachedAudio(track.filePath, blob);
-          }
-          blobUrl = URL.createObjectURL(blob);
-          blobUrlCacheRef.current[track.name] = blobUrl;
-        }
-        await ws.load(blobUrl);
-      } catch (e: any) {
-        if (e?.name !== "AbortError") console.error(e);
-      }
-
-      wavesurferRefs.current[track.name] = ws;
-    }
-    if (fetchedAny) checkUsageSlabsAndNotify();
-  };
-
-  // Resize-only redraw — no fetch, no logging, no budget check
-  const redrawWaveformHeights = () => {
-    for (const track of tracks) {
-      const container = waveformRefs.current[track.name];
-      const blobUrl    = blobUrlCacheRef.current[track.name];
-      if (!container || !blobUrl) continue;
-
-      wavesurferRefs.current[track.name]?.destroy();
-
-      const color = sectionColors[track.section] ?? trackColor;
-      const ws = WaveSurfer.create({
-        container,
-        waveColor:     isDarkMode ? color + "30" : color + "50",
-        progressColor: color,
-        cursorWidth: 0, height: trackHeight, barWidth: 2, barGap: 1,
-        interact: false, normalize: true,
-      });
-      ws.load(blobUrl).catch((e: any) => { if (e?.name !== "AbortError") console.error(e); });
-      wavesurferRefs.current[track.name] = ws;
-    }
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // PLAYBACK
-  // ─────────────────────────────────────────────────────────────────────────
-  const startVUMeter = () => {
-    const analyser = analyserNodeRef.current;
-    if (!analyser) return;
-    const data = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-      // Every read individually guarded — one bad analyser (stale build,
-      // closed context) must never kill the whole rAF loop.
-      try {
-        analyser.getByteFrequencyData(data);
-        setVuLevel(Math.min(100, (data.reduce((s, v) => s + v, 0) / data.length / 128) * 100));
-      } catch (e) { /* master analyser stale — playhead below still runs */ }
-
-      // Per-stem levels — buffer sized per analyser, bad ones dropped from the ref
-      const levels: Record<string, number> = {};
-      for (const [name, an] of Object.entries(stemAnalysersRef.current)) {
-        try {
-          const buf = new Uint8Array(an.frequencyBinCount);
-          an.getByteFrequencyData(buf);
-          let sum = 0;
-          for (let i = 0; i < buf.length; i++) sum += buf[i];
-          levels[name] = Math.min(100, (sum / buf.length / 128) * 100);
-        } catch (e) {
-          delete stemAnalysersRef.current[name]; // stale node — evict, keep looping
-          levels[name] = 0;
-        }
-      }
-      stemLevelsRef.current = levels;
-      setStemLevels(levels);
-      if (audioCtxRef.current) {
-        const elapsed = audioCtxRef.current.currentTime - startTimeRef.current + pauseOffsetRef.current;
-        const pct = Math.min(1, elapsed / durationSeconds.current);
-        setPlayheadPct(pct * 100);
-        setCurrentTime(formatTime(elapsed));
-        Object.values(wavesurferRefs.current).forEach(ws => { try { ws?.seekTo(pct); } catch(e){} });
-        if (elapsed >= durationSeconds.current) { stopPlayback(); return; }
-      }
-      animFrameRef.current = requestAnimationFrame(tick);
+    const flush = () => {
+      const st = stateRef.current;
+      if (!st) return;
+      try { window.localStorage.setItem(`nokashi-daw-v1:${projectId}`, JSON.stringify({ ...st, updatedAt: new Date().toISOString() })); } catch { /* */ }
+      if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; doSave(); }
     };
-    animFrameRef.current = requestAnimationFrame(tick);
-  };
+    const onHide = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("nokashi:daw-flush", flush);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onHide);
+    return () => { window.removeEventListener("nokashi:daw-flush", flush); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", onHide); };
+  }, [doSave, projectId]);
 
-  const startPlayback = () => {
-    const ctx = audioCtxRef.current;
-    if (!ctx) return;
+  const update = useCallback((fn: (s: DawState) => DawState) => {
+    setState(prev => (prev ? fn(prev) : prev));
+    scheduleSave();
+  }, [scheduleSave]);
 
-    // Self-heal: context was closed (Fast Refresh cleanup, stale build) —
-    // rebuild the graph from cached blobs (zero egress) and retry once ready.
-    if (ctx.state === "closed") {
-      if (isStemsProject) {
-        buildStemsAudioGraph().then(() => {
-          if (audioCtxRef.current && audioCtxRef.current.state !== "closed") startPlayback();
-        });
-      } else if (audioBufferRef.current) {
-        buildMixAudioGraph(audioBufferRef.current);
-        startPlayback();
-      }
-      return;
-    }
+  // ── load ─────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    const engine = new DawEngine();
+    engineRef.current = engine;
+    engine.onEnded = () => setPlaying(false);
 
-    // Chrome suspends AudioContexts created outside a user gesture —
-    // this click IS the gesture, so resume before starting sources.
-    if (ctx.state === "suspended") ctx.resume();
+    (async () => {
+      try {
+        const { data: proj, error } = await supabase.from("projects").select("*").eq("id", projectId).single();
+        if (error || !proj) throw new Error("Project not found");
+        if (cancelled) return;
+        setProject(proj);
+        const stems = STEMS_WORKFLOWS.includes(proj.workflow);
 
-    if (isStemsProject) {
-      for (const track of tracks) {
-        const buffer   = stemBuffersRef.current[track.name];
-        const gainNode = stemGainNodesRef.current[track.name];
-        if (!buffer || !gainNode) continue;
-
-        if (stemSourcesRef.current[track.name]) {
-          try { stemSourcesRef.current[track.name].stop(); } catch(e) {}
+        let list: Track[] = [];
+        if (stems) {
+          const { data: rows } = await supabase.from("project_stems").select("*").eq("project_id", projectId).order("order_index", { ascending: true });
+          list = (rows ?? []).filter((s: any) => s.file_path).map((s: any) => ({
+            id: s.id, name: stemName(s.slot, s.slot_index), section: s.section ?? "other",
+            color: SECTION_COLORS[s.section] ?? DAW.accent, filePath: s.file_path, record: s,
+          }));
+        } else {
+          const { data: files } = await supabase.from("project_files").select("*").eq("project_id", projectId);
+          list = (files ?? []).slice(0, 1).map((f: any) => ({
+            id: f.id, name: (f.file_name ?? "Mix").replace(/\.[^/.]+$/, ""), section: "mix",
+            color: SECTION_COLORS.mix, filePath: f.file_path,
+          }));
         }
+        if (list.length === 0) throw new Error("This project has no audio yet.");
+        if (cancelled) return;
+        setTracks(list);
 
-        const isMuted = mutedTracks.includes(track.name);
-        const hasSolo = soloTrack !== null;
-        const isSolo  = soloTrack === track.name;
+        // Audio — browser cache first; Supabase only on a miss (egress-gated).
+        const bufs: Record<string, AudioBuffer> = {};
+        let budget: boolean | null = null, fetched = false;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          setStatus(`Loading audio ${i + 1}/${list.length} · ${t.name}`);
+          let blob = await getCachedAudio(t.filePath);
+          if (!blob) {
+            if (budget === null) {
+              budget = (await checkEgressBudget()).allowed;
+              if (!budget) { setEgressBlocked(true); notifyEgressBlocked(); }
+            }
+            if (!budget) continue;
+            const { data: signed } = await supabase.storage.from("project-files").createSignedUrl(t.filePath, 600);
+            if (!signed) continue;
+            blob = await fetchAndLogAudio(signed.signedUrl, stems ? "daw_stem_load" : "preview_play", projectId);
+            fetched = true;
+            await setCachedAudio(t.filePath, blob);
+          } else console.log("[AudioCache] DAW hit:", t.filePath);
+          try { bufs[t.id] = await engine.ctx.decodeAudioData(await blob.arrayBuffer()); }
+          catch (e) { console.error("Decode failed:", t.name, e); }
+          if (cancelled) return;
+        }
+        if (fetched) checkUsageSlabsAndNotify();
+        const loaded = list.filter(t => bufs[t.id]);
+        if (loaded.length === 0) throw new Error(budget === false ? "Monthly playback limit reached — audio isn't cached on this device yet." : "Couldn't decode the audio.");
+        setBuffers(bufs);
 
-        const faderGain = Math.pow(10, (trackVolumes[track.name] ?? 0) / 20);
-        gainNode.gain.value = (isMuted || (hasSolo && !isSolo)) ? 0 : faderGain;
-
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(gainNode);
-        source.start(0, pauseOffsetRef.current);
-        stemSourcesRef.current[track.name] = source;
+        // Session — DB or newer browser copy; rebuild the AI decisions if missing.
+        let st = loadState(projectId, proj.daw_state);
+        if (!st || !st.ai || (stems && Object.keys(st.ai.channels).length === 0)) {
+          setStatus("Rebuilding the AI mix and master for this project…");
+          const target = typeof proj.master_target_lufs === "number" ? proj.master_target_lufs : -14;
+          let channels: Record<string, ChannelSettings> = {}, busTrimDb = 0, premix: AudioBuffer;
+          if (stems) {
+            const recs = loaded.map(t => ({ ...(t.record as MixerStemRecord), id: t.id }));
+            const mix = await mixStemsWithDecisions(loaded.map(t => bufs[t.id]), recs, bufs[loaded[0].id].sampleRate);
+            channels = mix.channels; busTrimDb = mix.busTrimDb; premix = mix.premix;
+          } else {
+            channels = { [loaded[0].id]: defaultChannel() };
+            premix = toStereo(bufs[loaded[0].id]);
+          }
+          const legacy = masterFromColumns(proj);
+          const plan = await planMaster(premix, { targetLUFS: target, limiterCeiling: legacy.limiterCeiling });
+          const ai = makeAiSnapshot(channels, { ...plan.settings, busTrimDb });
+          st = st ? { ...st, ai } : freshState(ai);
+          if (!st.channels || Object.keys(st.channels).length === 0) st.channels = structuredClone(ai.channels);
+        }
+        // every track gets a channel (AI default if it has one)
+        for (const t of loaded) {
+          if (!st.channels[t.id]) st.channels[t.id] = normaliseChannel(st.ai?.channels[t.id] ?? defaultChannel());
+          if (st.ai && !st.ai.channels[t.id]) st.ai.channels[t.id] = normaliseChannel(st.channels[t.id]);
+        }
+        if (cancelled) return;
+        setStatus("Starting audio engine…");
+        await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id] })), st.channels, st.master);
+        if (cancelled) return;
+        setDuration(engine.duration);
+        lastSaved.current = proj.daw_state ? JSON.stringify({ c: proj.daw_state.channels, m: proj.daw_state.master }) : "";
+        setState(st);
+        setSelected(loaded.length === 1 ? loaded[0].id : "master");
+        setPhase("ready");
+        if (!proj.daw_state) scheduleSave(800); else setSaveUi("saved");
+      } catch (e: any) {
+        console.error("[DAW] load failed", e);
+        if (!cancelled) { setStatus(e?.message ?? "Couldn't open the DAW."); setPhase("error"); }
       }
-    } else {
-      const buffer   = audioBufferRef.current;
-      const gainNode = gainNodeRef.current;
-      if (!buffer || !gainNode) return;
-      if (sourceNodeRef.current) { try { sourceNodeRef.current.stop(); } catch(e) {} }
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(gainNode);
-      source.start(0, pauseOffsetRef.current);
-      sourceNodeRef.current = source;
-    }
+    })();
 
-    startTimeRef.current = ctx.currentTime;
-    setIsPlaying(true);
-    startVUMeter();
-  };
+    return () => { cancelled = true; engine.dispose(); engineRef.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
-  const pausePlayback = () => {
-    const ctx = audioCtxRef.current;
-    if (!ctx) return;
-    pauseOffsetRef.current += ctx.currentTime - startTimeRef.current;
+  const setChannel = (id: string, s: ChannelSettings) => update(st => ({ ...st, channels: { ...st.channels, [id]: s } }));
+  const setMaster = (m: MasterSettings) => update(st => ({ ...st, master: m }));
 
-    if (isStemsProject) {
-      Object.values(stemSourcesRef.current).forEach(src => { try { src.stop(); } catch(e) {} });
-      stemSourcesRef.current = {};
-    } else {
-      if (sourceNodeRef.current) { try { sourceNodeRef.current.stop(); } catch(e) {} sourceNodeRef.current = null; }
-    }
+  // ── transport ────────────────────────────────────────────────────────────
+  const togglePlay = useCallback(async () => {
+    const e = engineRef.current; if (!e || phase !== "ready") return;
+    if (e.playing) { e.pause(); setPlaying(false); } else { await e.play(); setPlaying(true); }
+  }, [phase]);
+  const stop = () => { engineRef.current?.stop(); setPlaying(false); };
+  const toStart = () => { engineRef.current?.seek(0); };
 
-    setIsPlaying(false);
-    cancelAnimationFrame(animFrameRef.current);
-    setVuLevel(0);
-  };
-
-  const stopPlayback = () => {
-    if (isStemsProject) {
-      Object.values(stemSourcesRef.current).forEach(src => { try { src.stop(); } catch(e) {} });
-      stemSourcesRef.current = {};
-    } else {
-      if (sourceNodeRef.current) { try { sourceNodeRef.current.stop(); } catch(e) {} sourceNodeRef.current = null; }
-    }
-    pauseOffsetRef.current = 0;
-    setIsPlaying(false); setPlayheadPct(0); setCurrentTime("0:00");
-    cancelAnimationFrame(animFrameRef.current); setVuLevel(0);
-    Object.values(wavesurferRefs.current).forEach(ws => { try { ws?.seekTo(0); } catch(e){} });
-  };
-
-  const seekTo = (pct: number) => {
-    const was = isPlaying;
-    if (was) pausePlayback();
-    pauseOffsetRef.current = pct * durationSeconds.current;
-    setPlayheadPct(pct * 100);
-    setCurrentTime(formatTime(pct * durationSeconds.current));
-    Object.values(wavesurferRefs.current).forEach(ws => { try { ws?.seekTo(pct); } catch(e){} });
-    if (was) startPlayback();
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // LIVE FADER / MUTE / SOLO
-  // ─────────────────────────────────────────────────────────────────────────
-  const updateStemGain = (trackName: string, volumeDb: number) => {
-    const gainNode = stemGainNodesRef.current[trackName];
-    if (!gainNode) return;
-    const isMuted = mutedTracks.includes(trackName);
-    const hasSolo = soloTrack !== null;
-    const isSolo  = soloTrack === trackName;
-    const linear  = Math.pow(10, volumeDb / 20);
-    gainNode.gain.setTargetAtTime(
-      (isMuted || (hasSolo && !isSolo)) ? 0 : linear,
-      audioCtxRef.current?.currentTime ?? 0,
-      0.01
-    );
-  };
-
-  const toggleMute = (trackName: string) => {
-    setMutedTracks(prev => {
-      const next = prev.includes(trackName) ? prev.filter(t => t !== trackName) : [...prev, trackName];
-      tracks.forEach(t => {
-        const gn = stemGainNodesRef.current[t.name];
-        if (!gn) return;
-        const muted = next.includes(t.name);
-        const hasSolo = soloTrack !== null;
-        const isSolo  = soloTrack === t.name;
-        const linear  = Math.pow(10, (trackVolumes[t.name] ?? 0) / 20);
-        gn.gain.setTargetAtTime(
-          (muted || (hasSolo && !isSolo)) ? 0 : linear,
-          audioCtxRef.current?.currentTime ?? 0, 0.01
-        );
-      });
-      return next;
-    });
-  };
-
-  const toggleSolo = (trackName: string) => {
-    setSoloTrack(prev => {
-      const next = prev === trackName ? null : trackName;
-      tracks.forEach(t => {
-        const gn = stemGainNodesRef.current[t.name];
-        if (!gn) return;
-        const muted  = mutedTracks.includes(t.name);
-        const isSolo = t.name === next;
-        const linear = Math.pow(10, (trackVolumes[t.name] ?? 0) / 20);
-        gn.gain.setTargetAtTime(
-          (muted || (next !== null && !isSolo)) ? 0 : linear,
-          audioCtxRef.current?.currentTime ?? 0, 0.01
-        );
-      });
-      return next;
-    });
-  };
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // LIVE MASTER CHAIN UPDATES
-  // ─────────────────────────────────────────────────────────────────────────
   useEffect(() => {
-    const node = masterInputGainRef.current ?? gainNodeRef.current;
-    if (node) node.gain.setTargetAtTime(Math.pow(10, inputGain / 20), audioCtxRef.current?.currentTime ?? 0, 0.01);
-  }, [inputGain]);
-  useEffect(() => {
-    if (lowShelfNodeRef.current) {
-      lowShelfNodeRef.current.frequency.setTargetAtTime(lowShelfFreq, audioCtxRef.current?.currentTime ?? 0, 0.01);
-      lowShelfNodeRef.current.gain.setTargetAtTime(lowShelfGain, audioCtxRef.current?.currentTime ?? 0, 0.01);
-    }
-  }, [lowShelfFreq, lowShelfGain]);
-  useEffect(() => {
-    if (highShelfNodeRef.current) {
-      highShelfNodeRef.current.frequency.setTargetAtTime(highShelfFreq, audioCtxRef.current?.currentTime ?? 0, 0.01);
-      highShelfNodeRef.current.gain.setTargetAtTime(highShelfGain, audioCtxRef.current?.currentTime ?? 0, 0.01);
-    }
-  }, [highShelfFreq, highShelfGain]);
-  useEffect(() => {
-    if (waveShaperNodeRef.current) waveShaperNodeRef.current.curve = makeSoftClipCurve(saturationDrive);
-  }, [saturationDrive]);
-  useEffect(() => {
-    if (limiterNodeRef.current)
-      limiterNodeRef.current.threshold.setTargetAtTime(limiterCeiling, audioCtxRef.current?.currentTime ?? 0, 0.01);
-  }, [limiterCeiling]);
-
-  useEffect(() => () => {
-    cancelAnimationFrame(animFrameRef.current);
-    Object.values(stemSourcesRef.current).forEach(s => { try { s.stop(); } catch(e){} });
-    if (sourceNodeRef.current) try { sourceNodeRef.current.stop(); } catch(e){}
-    audioCtxRef.current?.close();
-    Object.values(blobUrlCacheRef.current).forEach(url => URL.revokeObjectURL(url));
-    blobUrlCacheRef.current = {};
+    let raf = 0;
+    const tick = () => {
+      const e = engineRef.current;
+      if (e) {
+        const pos = e.position, d = e.duration || 1;
+        if (timeRef.current) timeRef.current.textContent = `${fmtTime(pos)} / ${fmtTime(e.duration)}`;
+        for (const h of headRefs.current) if (h) h.style.left = `${(pos / d) * 100}%`;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   }, []);
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // TIMELINE CLICK
-  // ─────────────────────────────────────────────────────────────────────────
-  const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const z = uiZoom(); // screen px → layout px on scaled (2K–5K) screens
-    const w = rect.width / z - trackHeaderWidth;
-    const x = (e.clientX - rect.left) / z - trackHeaderWidth;
-    if (x < 0) return;
-    seekTo(Math.max(0, Math.min(1, x / w)));
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (ev.code === "Space") { ev.preventDefault(); togglePlay(); }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (saveTimer.current) clearTimeout(saveTimer.current); saveTimer.current = null; lastSaved.current = ""; doSave(); }
+      if (ev.key === "Home" || ev.key === "Enter") { ev.preventDefault(); engineRef.current?.seek(0); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [togglePlay, doSave]);
+
+  const seekFromLane = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = e.currentTarget, r = el.getBoundingClientRect();
+    const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); // ratio — zoom-safe
+    engineRef.current?.seek(p * (engineRef.current?.duration ?? 0));
   };
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // RESIZE HANDLERS
-  // ─────────────────────────────────────────────────────────────────────────
-  const startResize = (e: React.MouseEvent) => {
-    e.stopPropagation(); isDragging.current = true;
-    const sx = e.clientX; const sw = trackHeaderWidth; const z = uiZoom();
-    const onMove = (e: MouseEvent) => { if (!isDragging.current) return; setTrackHeaderWidth(Math.max(120, Math.min(300, sw + (e.clientX - sx) / z))); };
-    const onUp   = () => { isDragging.current = false; window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
-    window.addEventListener("mousemove", onMove); window.addEventListener("mouseup", onUp);
-  };
-  
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // EXPORT
-  // ─────────────────────────────────────────────────────────────────────────
-  const handleExport = async () => {
-    if (!tracks[0]) return;
-    setIsExporting(true); setExportStatus("Fetching source...");
-
+  // ── AI tools ─────────────────────────────────────────────────────────────
+  const matchTarget = async (override?: Partial<MasterSettings>) => {
+    const e = engineRef.current, st = stateRef.current; if (!e || !st) return;
+    setMatching(true);
     try {
-      const url = audioUrls[tracks[0].name];
-      let blob = await getCachedAudio(tracks[0].filePath);
-      if (blob) {
-        console.log("[AudioCache] Export source hit:", tracks[0].filePath);
-      } else {
-        const budgetCheck = await checkEgressBudget();
-        if (!budgetCheck.allowed) {
-          setEgressBlocked(true);
-          notifyEgressBlocked();
-          setIsExporting(false);
-          return;
-        }
-        blob = await fetchAndLogAudio(url, "download", project?.id);
-        checkUsageSlabsAndNotify();
-        await setCachedAudio(tracks[0].filePath, blob);
-      }
-      const file     = new File([blob], tracks[0].name, { type: blob.type });
-      setExportStatus("Processing master chain...");
-      const result   = await auraMaster(file, { inputGain, lowShelfGain, lowShelfFreq, highShelfGain, highShelfFreq, saturationDrive, limiterCeiling, targetLUFS });
-      setExportStatus("Uploading...");
+      const m = { ...st.master, ...override };
+      const premix = await e.renderPremix();
+      const { inputGain: _ig, busTrimDb: _bt, ...rest } = m; void _ig; void _bt;
+      const plan = await planMaster(premix, rest);
+      update(s => ({ ...s, master: { ...s.master, ...override, inputGain: plan.settings.inputGain } }));
+      setFullReport({ ...measureBufferLoudness(plan.mastered), at: Date.now() });
+    } catch (err) { console.error(err); }
+    finally { setMatching(false); }
+  };
+
+  const onTarget = (lufs: number, tp?: number) => {
+    const override: Partial<MasterSettings> = { targetLUFS: lufs, ...(tp != null ? { limiterCeiling: tp } : {}) };
+    update(s => ({ ...s, master: { ...s.master, ...override } }));
+    matchTarget(override);
+  };
+
+  const measureFull = async () => {
+    const e = engineRef.current; if (!e) return;
+    setMeasuring(true);
+    try { const r = await e.exportMaster(); setFullReport({ ...measureBufferLoudness(r.masterBuffer), at: Date.now() }); }
+    finally { setMeasuring(false); }
+  };
+
+  const resetAllToAi = () => {
+    if (!state?.ai) return;
+    if (!window.confirm("Reset every fader, pan, filter and the master chain to the AI's mix?")) return;
+    const ai = state.ai;
+    update(s => ({ ...s, channels: structuredClone(ai.channels), master: structuredClone(ai.master) }));
+  };
+
+  // ── export ───────────────────────────────────────────────────────────────
+  const exportMaster = async () => {
+    const e = engineRef.current, st = stateRef.current; if (!e || !st || exporting) return;
+    try {
+      setExporting("Rendering mix…");
+      const res = await e.exportMaster();
+      setExporting("Uploading master…");
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      if (project.master_file_path) {
+      if (!user) throw new Error("Please sign in again.");
+      const path = `${user.id}/masters/${projectId}-${Date.now()}-master.wav`;
+      const { data: up, error: ue } = await supabase.storage.from("project-files").upload(path, res.masterBlob, { contentType: "audio/wav" });
+      if (ue || !up) throw ue ?? new Error("Upload failed");
+      await setCachedAudio(up.path, res.masterBlob); // the next play/download is free
+      if (project?.master_file_path && project.master_file_path !== up.path) {
         await supabase.storage.from("project-files").remove([project.master_file_path]);
-        deleteCachedAudio(project.master_file_path); // evict stale master from browser cache
+        deleteCachedAudio(project.master_file_path);
       }
-      const masterPath = `${user.id}/masters/${params.id}-${Date.now()}-master.wav`;
-      const { data: up, error: ue } = await supabase.storage.from("project-files").upload(masterPath, result.masterBlob, { contentType: "audio/wav" });
-      if (ue) { setExportStatus("Upload failed."); return; }
+      const lastExport = { at: new Date().toISOString(), lufs: res.lufs ?? 0, truePeak: res.truePeak ?? 0, lra: res.lra, path: up.path };
       await supabase.from("projects").update({
-        master_file_path: up.path, master_lufs: result.lufs, master_true_peak: result.truePeak,
-        master_dynamic_range: result.dynamicRange, master_rms: result.rms,
-        master_input_gain: result.inputGain, master_low_shelf_gain: result.lowShelfGain,
-        master_low_shelf_freq: result.lowShelfFreq, master_high_shelf_gain: result.highShelfGain,
-        master_high_shelf_freq: result.highShelfFreq, master_saturation_drive: result.saturationDrive,
-        master_limiter_ceiling: result.limiterCeiling, master_target_lufs: result.targetLUFS,
-        master_freq_sub: result.freqSub, master_freq_bass: result.freqBass,
-        master_freq_low_mid: result.freqLowMid, master_freq_mid: result.freqMid,
-        master_freq_high_mid: result.freqHighMid, master_freq_air: result.freqAir,
-        master_stereo_correlation: result.stereoCorrelation, master_stereo_width: result.stereoWidth,
-      }).eq("id", params.id);
-      setExportStatus("Master updated ✓");
-      setTimeout(() => { setExportStatus(""); setProject((p: any) => ({ ...p, master_file_path: up.path, master_lufs: result.lufs })); }, 2000);
-    } catch (err) { console.error(err); setExportStatus("Export failed."); }
-    finally { setIsExporting(false); }
+        master_file_path: up.path, master_lufs: res.lufs, master_true_peak: res.truePeak,
+        master_dynamic_range: res.dynamicRange, master_rms: res.rms,
+        master_input_gain: res.inputGain, master_low_shelf_gain: res.lowShelfGain, master_low_shelf_freq: res.lowShelfFreq,
+        master_high_shelf_gain: res.highShelfGain, master_high_shelf_freq: res.highShelfFreq,
+        master_saturation_drive: res.saturationDrive, master_limiter_ceiling: res.limiterCeiling, master_target_lufs: res.targetLUFS,
+        master_freq_sub: res.freqSub, master_freq_bass: res.freqBass, master_freq_low_mid: res.freqLowMid, master_freq_mid: res.freqMid,
+        master_freq_high_mid: res.freqHighMid, master_freq_air: res.freqAir,
+        master_stereo_correlation: res.stereoCorrelation, master_stereo_width: res.stereoWidth,
+        status: "completed", current_task: "Export Ready",
+      }).eq("id", projectId);
+      setProject((p: any) => ({ ...p, master_file_path: up.path, master_lufs: res.lufs }));
+      update(s => ({ ...s, lastExport }));
+      setFullReport({ ...measureBufferLoudness(res.masterBuffer), at: Date.now() });
+      if (exportResult?.url) URL.revokeObjectURL(exportResult.url);
+      setExportResult({ url: URL.createObjectURL(res.masterBlob), name: `${(project?.name ?? "master").replace(/[^\w\- ]+/g, "")}-master.wav`, lufs: res.lufs, tp: res.truePeak });
+      setExporting("");
+    } catch (err: any) {
+      console.error(err);
+      setExporting(`Export failed: ${err?.message ?? "unknown error"}`);
+      setTimeout(() => setExporting(""), 5000);
+    }
   };
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // INSPECTOR NAVIGATION
-  // ─────────────────────────────────────────────────────────────────────────
-  const selectTrack  = (name: string) => { setSelectedTrack(name); setInspectorContext("track"); setInspectorView("main"); };
-  const selectMaster = ()             => { setSelectedTrack("MASTER"); setInspectorContext("master"); };
+  // ── derived ──────────────────────────────────────────────────────────────
+  const live = useMemo(() => tracks.filter(t => buffers[t.id] && state?.channels[t.id]), [tracks, buffers, state?.channels]);
+  const aiChanged = useMemo(() => {
+    if (!state?.ai) return false;
+    return JSON.stringify(state.ai.master) !== JSON.stringify(state.master) ||
+      live.some(t => JSON.stringify({ ...state.ai!.channels[t.id], mute: false, solo: false }) !== JSON.stringify({ ...state.channels[t.id], mute: false, solo: false }));
+  }, [state, live]);
+  const selTrack = live.find(t => t.id === selected) ?? null;
+  const readMaster = () => engineRef.current?.masterLevel() ?? null;
+  const readMasterMeter = () => { const m = engineRef.current?.masterLevel(); return m ? { l: m.tpL, r: m.tpR, rl: m.rmsL, rr: m.rmsR } : { l: -120, r: -120 }; };
+  const selectTrack = (id: string) => { setSelected(id); setRightTab("channel"); };
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // SHARED UI COMPONENTS
-  // ─────────────────────────────────────────────────────────────────────────
-  const Knob = ({ label, value, min, max, step = 0.01, unit = "", accent, onChange }: {
-    label: string; value: number; min: number; max: number;
-    step?: number; unit?: string; accent?: string; onChange: (v: number) => void;
-  }) => {
-    const color = accent || inspectorAccent;
-    const pct = ((value - min) / (max - min)) * 100;
+  // ── render helpers ───────────────────────────────────────────────────────
+  const saveBadge = (() => {
+    const map: Record<SaveUi, { icon: React.ReactNode; text: string; col: string }> = {
+      idle: { icon: <Check size={12} />, text: "Ready", col: "var(--text-muted)" },
+      dirty: { icon: <Loader2 size={12} className="animate-spin" />, text: "Unsaved…", col: DAW.warn },
+      saving: { icon: <Loader2 size={12} className="animate-spin" />, text: "Saving…", col: DAW.warn },
+      saved: { icon: <Check size={12} />, text: "Saved", col: DAW.ok },
+      local: { icon: <CloudOff size={12} />, text: "Saved locally", col: DAW.warn },
+      error: { icon: <CloudOff size={12} />, text: "Saved locally", col: DAW.bad },
+    };
+    const v = map[saveUi];
     return (
-      <div className="flex flex-col gap-1">
-        <div className="flex justify-between items-center">
-          <span className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>{label}</span>
-          <span className="text-[11px] font-mono" style={{ color }}>
-            {value > 0 && !unit.includes("Hz") && unit !== "%" ? "+" : ""}{value.toFixed(unit.includes("Hz") ? 0 : 2)}{unit}
-          </span>
-        </div>
-        <input type="range" min={min} max={max} step={step} value={value}
-          onChange={e => onChange(parseFloat(e.target.value))}
-          className="w-full h-1 rounded-full appearance-none cursor-pointer"
-          style={{ background: `linear-gradient(to right,${color} 0%,${color} ${pct}%,var(--border) ${pct}%,var(--border) 100%)` }}/>
-      </div>
+      <span className="flex items-center gap-1 text-[11px] font-medium whitespace-nowrap" style={{ color: v.col }} title={saveMsg || v.text} role="status">
+        {v.icon}<span className="hidden sm:inline">{v.text}</span>
+      </span>
     );
-  };
+  })();
 
-  const VUBar = ({ level, color }: { level: number; color: string }) => {
-    const markers = ["0", "-6", "-12", "-18", "-24", "-30"];
-    return (
-      <div className="flex gap-1 items-stretch flex-shrink-0" style={{ height: VU_HEIGHT }}>
-        <div className="flex flex-col justify-between text-[7px] text-right" style={{ color: "var(--text-muted)" }}>
-          {markers.map(m => <span key={m}>{m}</span>)}
-        </div>
-        <div className="w-3 rounded-full relative overflow-hidden border" style={{ backgroundColor: "var(--background)", borderColor: "var(--border)" }}>
-          <div className="absolute bottom-0 left-0 right-0 rounded-full"
-            style={{ height: `${level}%`, backgroundColor: color, transition: "height 0.05s,background-color 0.1s" }}/>
-        </div>
+  const faderH = 168;
+
+  const Arrange = state && (
+    <section className="rounded-xl border flex flex-col min-h-0 overflow-hidden h-full" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Arrange">
+      <div className="flex items-center gap-2 px-3 h-8 border-b shrink-0" style={{ borderColor: "var(--border)" }}>
+        <span className="text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: "var(--text-muted)" }}>Arrange</span>
+        <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{live.length} track{live.length === 1 ? "" : "s"} · click a lane to move the playhead</span>
       </div>
-    );
-  };
-
-  const VerticalFader = ({ value, color, onChange, onClick }: {
-    value: number; color: string;
-    onChange: (v: number) => void; onClick?: (e: React.MouseEvent) => void;
-  }) => {
-    const pct = ((value + 40) / 46) * 100;
-    return (
-      <div className="flex flex-col items-center gap-1 w-full" style={{ height: FADER_HEIGHT }} onClick={onClick}>
-        <div className="flex-1 flex items-center justify-center w-full">
-          <input type="range" min={-40} max={6} step={0.1} value={value}
-            onChange={e => onChange(parseFloat(e.target.value))}
-            className="appearance-none cursor-pointer"
-            style={{
-              writingMode: "vertical-lr" as any, direction: "rtl" as any,
-              width: 4, height: FADER_HEIGHT - 28,
-              background: `linear-gradient(to top,${color} 0%,${color} ${pct}%,var(--border) ${pct}%,var(--border) 100%)`,
-              borderRadius: 4,
-            }}/>
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {/* ruler */}
+        <div className="flex sticky top-0 z-10 h-6 border-b" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+          <div className="w-[120px] sm:w-[160px] shrink-0 border-r" style={{ borderColor: "var(--border)" }} />
+          <div className="relative flex-1 cursor-pointer" onClick={seekFromLane}>
+            {duration > 0 && Array.from({ length: Math.floor(duration / Math.max(5, Math.ceil(duration / 12 / 5) * 5)) + 1 }, (_, i) => {
+              const step = Math.max(5, Math.ceil(duration / 12 / 5) * 5), t = i * step;
+              return <span key={i} className="absolute top-1 text-[9px] font-mono pl-1 border-l h-4" style={{ left: `${(t / duration) * 100}%`, borderColor: "var(--border)", color: "var(--text-muted)" }}>{fmtTime(t).replace(/\.\d$/, "")}</span>;
+            })}
+            <div ref={el => { if (el) headRefs.current[0] = el; }} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ background: DAW.accent }} />
+          </div>
         </div>
-        <span className="text-[9px] font-mono flex-shrink-0" style={{ color }}>
-          {value > 0 ? "+" : ""}{value.toFixed(1)} dB
-        </span>
-      </div>
-    );
-  };
-
-  const MixFXChain = ({ track }: { track: string }) => {
-    const active = trackPlugins[track] ?? [];
-    const toggle = (plugin: string) => setTrackPlugins(prev => {
-      const cur = prev[track] ?? [];
-      return { ...prev, [track]: cur.includes(plugin) ? cur.filter(p => p !== plugin) : [...cur, plugin] };
-    });
-    return (
-      <div className="flex flex-col gap-1 w-full" style={{ height: FX_HEIGHT, paddingTop: 4 }}>
-        <span className="text-[8px] uppercase tracking-wider text-center mb-1" style={{ color: "var(--text-muted)" }}>FX</span>
-        {MIX_PLUGINS.map(plugin => {
-          const on = active.includes(plugin);
-          const trackObj = tracks.find(t => t.name === track);
-          const col = sectionColors[trackObj?.section ?? "mix"] ?? trackColor;
+        {live.map((t, i) => {
+          const s = state!.channels[t.id];
+          const audible = !s.mute && (!Object.values(state!.channels).some(c => c.solo) || s.solo);
           return (
-            <button key={plugin} onClick={e => { e.stopPropagation(); toggle(plugin); }}
-              className={`w-full rounded text-[8px] font-semibold py-[3px] border transition`}
-              style={on
-                ? { color: col, borderColor: col, backgroundColor: col + "20" }
-                : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
-              {plugin}
-            </button>
+            <div key={t.id} className="flex border-b" style={{ borderColor: "var(--border)", background: selected === t.id ? `${t.color}10` : undefined }}>
+              <div className="w-[120px] sm:w-[160px] shrink-0 border-r px-2 py-1.5 flex flex-col justify-center gap-1 cursor-pointer" style={{ borderColor: "var(--border)", borderLeft: `3px solid ${t.color}` }} onClick={() => selectTrack(t.id)}>
+                <div className="text-[11px] font-semibold truncate" title={t.name}>{t.name}</div>
+                <div className="flex items-center gap-1">
+                  <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, mute: !s.mute }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.mute ? { background: "#f59e0b", borderColor: "#f59e0b", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
+                  <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, solo: !s.solo }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.solo ? { background: "#22c55e", borderColor: "#22c55e", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
+                  <span className="text-[9px] font-mono ml-auto" style={{ color: "var(--text-muted)" }}>{fmtDb(s.gainDb)}</span>
+                </div>
+              </div>
+              <div ref={i === 0 ? laneRef : undefined} className="relative flex-1 h-12 sm:h-14 xl:h-16 cursor-pointer" onClick={seekFromLane}>
+                <Waveform buffer={buffers[t.id]} color={`${t.color}cc`} gainDb={s.gainDb} duration={duration} muted={!audible} />
+                <div ref={el => { if (el) headRefs.current[i + 1] = el; }} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ background: DAW.accent, boxShadow: `0 0 6px ${DAW.accent}` }} />
+              </div>
+            </div>
           );
         })}
       </div>
-    );
-  };
+    </section>
+  );
 
-  const MasterFXChain = () => {
-    const pluginMap: Record<string, typeof selectedPlugin> = { "Gain":"gain","EQ":"eq","Sat":"saturation","Limit":"limiter" };
-    return (
-      <div className="flex flex-col gap-1 w-full" style={{ height: FX_HEIGHT, paddingTop: 4 }}>
-        <span className="text-[8px] uppercase tracking-wider text-center mb-1" style={{ color: "var(--text-muted)" }}>Chain</span>
-        {MASTER_PLUGINS.map(plugin => {
-          const key = pluginMap[plugin];
-          const sel = selectedPlugin === key && inspectorContext === "master";
-          return (
-            <button key={plugin} onClick={e => { e.stopPropagation(); selectMaster(); setSelectedPlugin(key); }}
-              className={`w-full rounded text-[8px] font-semibold py-[3px] border transition`}
-              style={sel
-                ? { borderColor: "#F0A500", backgroundColor: "#F0A50025", color: "#F0A500" }
-                : { borderColor: "#F0A50060", color: "#F0A50090" }}>
-              {plugin}
-            </button>
-          );
-        })}
+  const Mixer = state && (
+    <section className="rounded-xl border flex flex-col min-h-0 overflow-hidden" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Mixer">
+      <div className="flex items-center gap-2 px-3 h-8 border-b shrink-0" style={{ borderColor: "var(--border)" }}>
+        <span className="text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: "var(--text-muted)" }}>Mixer</span>
+        <span className="text-[10px] hidden sm:inline" style={{ color: "var(--text-muted)" }}><span style={{ color: DAW.ai }}>●</span> violet marks = AI setting · double-click a control to return to it</span>
       </div>
-    );
-  };
+      <div className="flex min-h-0">
+        <div className="flex gap-1.5 p-2 overflow-x-auto flex-1 min-w-0">
+          {live.map(t => (
+            <ChannelStrip key={t.id} id={t.id} name={t.name} color={t.color}
+              s={state!.channels[t.id]} ai={state!.ai?.channels[t.id] ?? null}
+              selected={selected === t.id} onSelect={() => selectTrack(t.id)}
+              onChange={s => setChannel(t.id, s)} faderHeight={faderH}
+              read={() => { const l = engineRef.current?.channelLevel(t.id); return l ? { l: l.peakL, r: l.peakR, rl: l.rmsL, rr: l.rmsR } : { l: -120, r: -120 }; }} />
+          ))}
+        </div>
+        {/* master strip — pinned */}
+        <div className="shrink-0 w-[108px] sm:w-[124px] m-2 ml-0 rounded-lg border flex flex-col overflow-hidden cursor-pointer"
+          style={{ background: selected === "master" ? `${DAW.master}14` : "var(--card)", borderColor: selected === "master" ? DAW.master : `${DAW.master}66` }}
+          onPointerDown={() => { setSelected("master"); setRightTab("master"); }}>
+          <div className="h-1" style={{ background: DAW.master }} />
+          <div className="px-2 pt-1.5 text-[9px] font-mono flex flex-col gap-0.5" style={{ color: "var(--text-muted)" }}>
+            <div className="flex justify-between"><span>IN</span><span style={{ color: DAW.master }}>{fmtDb(state!.master.inputGain)}</span></div>
+            <div className="flex justify-between"><span>CEIL</span><span style={{ color: DAW.master }}>{fmtDb(state!.master.limiterCeiling)}</span></div>
+            <div className="flex justify-between"><span>TARGET</span><span style={{ color: DAW.master }}>{fmtLufs(state!.master.targetLUFS, 0)}</span></div>
+          </div>
+          <div className="flex justify-center gap-1 px-1 pt-2">
+            <Fader value={state!.master.busTrimDb} aiValue={state!.ai?.master.busTrimDb} color={DAW.master} height={faderH + 30}
+              onChange={v => setMaster({ ...state!.master, busTrimDb: v })} label="Master bus" />
+            <LevelMeter read={readMasterMeter} height={faderH + 30} width={18} clipAt={state!.master.limiterCeiling + 0.05} showScale />
+          </div>
+          <div className="text-center text-[10px] font-mono py-0.5" style={{ color: DAW.master }}>{fmtDb(state!.master.busTrimDb)} dB</div>
+          <div className="text-[10px] font-bold text-center tracking-[0.2em] py-1 border-t mt-auto" style={{ borderColor: "var(--border)", color: DAW.master }}>MASTER</div>
+        </div>
+      </div>
+    </section>
+  );
 
-  const StemFXChain = () => (
-    <div className="flex flex-col gap-1 w-full" style={{ height: FX_HEIGHT, paddingTop: 4 }}>
-      <span className="text-[8px] uppercase tracking-wider text-center mb-1" style={{ color: "var(--text-muted)" }}>FX</span>
-      {MIX_PLUGINS.map(p => (
-        <div key={p} className="w-full rounded text-[8px] font-semibold py-[3px] border text-center"
-          style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>{p}</div>
+  const Loudness = state && (
+    <LoudnessPanel read={readMaster} history={() => engineRef.current?.loudnessHistory() ?? { st: [], m: [] }}
+      target={state.master.targetLUFS} ceiling={state.master.limiterCeiling}
+      onTarget={onTarget} onReset={() => engineRef.current?.resetLoudness()}
+      onMeasure={measureFull} measuring={measuring} fullReport={fullReport} />
+  );
+
+  const Rack = state && (
+    <MasterRack m={state.master} ai={state.ai?.master ?? null} onChange={setMaster}
+      onMatchTarget={() => matchTarget()} matching={matching} readGr={() => engineRef.current?.masterLevel().gainReduction ?? 0} />
+  );
+
+  const Inspector = state && selTrack && (
+    <ChannelInspector name={selTrack.name} color={selTrack.color} s={state.channels[selTrack.id]} ai={state.ai?.channels[selTrack.id] ?? null}
+      onChange={s => setChannel(selTrack.id, s)} />
+  );
+
+  const RightTabs = (
+    <div className="flex rounded-lg border p-0.5 shrink-0" style={{ borderColor: "var(--border)", background: "var(--surface)" }}>
+      {(["master", "channel"] as const).map(k => (
+        <button key={k} onClick={() => setRightTab(k)} disabled={k === "channel" && !selTrack}
+          className="flex-1 text-[11px] font-semibold py-1.5 rounded-md capitalize disabled:opacity-40"
+          style={rightTab === k ? { background: k === "master" ? DAW.master : selTrack?.color ?? DAW.accent, color: "#111" } : { color: "var(--text-muted)" }}>
+          {k === "master" ? "Master chain" : selTrack ? `Channel · ${selTrack.name}` : "Channel"}
+        </button>
       ))}
     </div>
   );
 
-  // ── Mixer channel components ──────────────────────────────────────────────
-  const MixerChannelCompact = ({ track }: { track: TrackRecord }) => {
-    const isActive = selectedTrack === track.name && inspectorContext === "track";
-    const col = sectionColors[track.section] ?? trackColor;
-    return (
-      <button onClick={() => selectTrack(track.name)}
-        className="flex-shrink-0 rounded-lg border flex flex-col items-center justify-end pb-2 pt-2 transition self-stretch"
-        style={{ width: CH_WIDTH_SM, borderColor: isActive ? col : "var(--border)", backgroundColor: isActive ? col + "08" : "transparent" }}>
-        <div className="flex-1 w-2 rounded-full relative mb-2 min-h-0" style={{ minHeight: 60, backgroundColor: "var(--border)" }}>
-          <div className="absolute bottom-0 left-0 right-0 rounded-full"
-            style={{ height: `${isPlaying ? (stemLevels[track.name] ?? 0) : 0}%`, backgroundColor: col, transition: "height 0.05s" }}/>
-        </div>
-        <span className="text-[10px] truncate w-full text-center flex-shrink-0" style={{ color: "var(--text-muted)" }}>{track.name.slice(0, 6)}</span>
-      </button>
-    );
-  };
-
-  const MixerChannelExpanded = ({ track }: { track: TrackRecord }) => {
-    const isActive = selectedTrack === track.name && inspectorContext === "track";
-    const isMuted  = mutedTracks.includes(track.name);
-    const isSolo   = soloTrack === track.name;
-    const vol      = trackVolumes[track.name] ?? 0;
-    const col      = sectionColors[track.section] ?? trackColor;
-    const myLevel  = stemLevels[track.name] ?? 0;
-    const vuColor  = myLevel > 85 ? "#EF4444" : myLevel > 60 ? masterColor : col;
-    return (
-      <div onClick={() => selectTrack(track.name)}
-        className="flex-shrink-0 rounded-xl border flex flex-col items-center pt-2 pb-2 px-2 gap-0 cursor-pointer transition"
-        style={{ width: CH_WIDTH, borderColor: isActive ? col : "var(--border)", backgroundColor: isActive ? col + "08" : "transparent" }}>
-        <span className="text-[10px] font-semibold truncate w-full text-center mb-1" style={{ color: isActive ? col : "var(--text-muted)" }}>
-          {track.name.slice(0, 8)}
-        </span>
-        <div className="flex gap-1 mb-2">
-          <button onClick={e => { e.stopPropagation(); toggleMute(track.name); }}
-            className="w-6 h-5 rounded text-[9px] font-bold border transition"
-            style={isMuted ? { borderColor: "#FF6B4A", backgroundColor: "#FF6B4A20", color: "#FF6B4A" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
-          <button onClick={e => { e.stopPropagation(); toggleSolo(track.name); }}
-            className="w-6 h-5 rounded text-[9px] font-bold border transition"
-            style={isSolo ? { borderColor: "#14D8C4", backgroundColor: "#14D8C420", color: "#14D8C4" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
-        </div>
-        <VUBar level={isPlaying ? myLevel : 0} color={vuColor}/>
-        <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-        <VerticalFader value={vol} color={col}
-          onClick={e => e.stopPropagation()}
-          onChange={v => {
-            setTrackVolumes(prev => ({ ...prev, [track.name]: v }));
-            updateStemGain(track.name, v);
-          }}/>
-        <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-        <MixFXChain track={track.name}/>
-      </div>
-    );
-  };
-
-  const MasterChannelCompact = () => (
-    <button onClick={selectMaster}
-      className="flex-shrink-0 rounded-lg border flex flex-col items-center justify-end pb-2 pt-2 transition self-stretch"
-      style={{ width: CH_WIDTH_SM, borderColor: inspectorContext === "master" ? masterColor : "#F0A50040", backgroundColor: inspectorContext === "master" ? "#F0A50015" : "transparent" }}>
-      <div className="flex-1 w-2 rounded-full relative mb-2 min-h-0" style={{ minHeight: 60, backgroundColor: "var(--border)" }}>
-        <div className="absolute bottom-0 left-0 right-0 rounded-full"
-          style={{ height: `${isPlaying ? Math.min(100, vuLevel * 0.9) : 0}%`, backgroundColor: masterColor, transition: "height 0.05s" }}/>
-      </div>
-      <span className="text-[10px] flex-shrink-0" style={{ color: masterColor }}>MST</span>
-    </button>
-  );
-
-  const MasterChannelExpanded = () => (
-    <div onClick={selectMaster}
-      className="flex-shrink-0 rounded-xl border flex flex-col items-center pt-2 pb-2 px-2 gap-0 cursor-pointer transition"
-      style={{ width: CH_WIDTH, borderColor: inspectorContext === "master" ? masterColor : "#F0A50040", backgroundColor: inspectorContext === "master" ? "#F0A50010" : "transparent" }}>
-      <span className="text-[10px] font-semibold mb-1" style={{ color: masterColor }}>MASTER</span>
-      <div style={{ height: 28 }}/>
-      <VUBar level={isPlaying ? Math.min(100, vuLevel * 0.9) : 0} color={masterColor}/>
-      <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-      <div className="flex flex-col items-center justify-center" style={{ height: FADER_HEIGHT }}>
-        <span className="text-[8px] uppercase mb-1" style={{ color: "var(--text-muted)" }}>Output</span>
-        <span className="text-lg font-bold font-mono" style={{ color: masterColor }}>{project?.master_lufs?.toFixed(1) ?? "--"}</span>
-        <span className="text-[8px]" style={{ color: "var(--text-muted)" }}>LUFS</span>
-      </div>
-      <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-      <MasterFXChain/>
-    </div>
-  );
-
-  const StemSlotCompact = ({ label }: { label: string }) => (
-    <div className="flex-shrink-0 rounded-lg border flex flex-col items-center justify-end pb-2 pt-2 cursor-not-allowed"
-      style={{ width: CH_WIDTH_SM, height: "100%", borderColor: "var(--border)" }}>
-      <div className="flex-1 w-2 rounded-full border mb-2 min-h-0" style={{ minHeight: 60, backgroundColor: "var(--background)", borderColor: "var(--border)" }}/>
-      <span className="text-[9px] truncate w-full text-center flex-shrink-0" style={{ color: "var(--text-muted)" }}>{label.slice(0, 5)}</span>
-    </div>
-  );
-
-  const StemSlotExpanded = ({ label }: { label: string }) => (
-    <div className="flex-shrink-0 rounded-xl border flex flex-col items-center pt-2 pb-2 px-2 gap-0 cursor-not-allowed"
-      style={{ width: CH_WIDTH, borderColor: "var(--border)" }}>
-      <span className="text-[10px] truncate w-full text-center mb-1" style={{ color: "var(--text-muted)" }}>{label}</span>
-      <div style={{ height: 28 }}/>
-      <div className="flex gap-1 items-stretch flex-shrink-0" style={{ height: VU_HEIGHT }}>
-        <div className="w-3 rounded-full border" style={{ backgroundColor: "var(--background)", borderColor: "var(--border)" }}/>
-      </div>
-      <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-      <div className="flex items-center justify-center" style={{ height: FADER_HEIGHT }}>
-        <div className="w-1 rounded-full" style={{ height: FADER_HEIGHT - 28, backgroundColor: "var(--border)" }}/>
-      </div>
-      <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-      <StemFXChain/>
-    </div>
-  );
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // RENDER
-  // ─────────────────────────────────────────────────────────────────────────
-  if (!project) return (
-    <div className="h-screen flex items-center justify-center" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      Loading DAW...
-    </div>
-  );
-
+  // ── page ─────────────────────────────────────────────────────────────────
   return (
-    <div className="h-screen overflow-hidden flex flex-col" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-
+    <div className="h-screen overflow-hidden flex flex-col" style={{ background: "var(--background)", color: "var(--text)" }}>
       {egressBlocked && (
-        <div className="px-4 sm:px-8 py-3 text-center text-sm flex-shrink-0"
-          style={{ backgroundColor: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
-          You've hit your monthly preview/playback limit. It resets on the 1st of next month —{" "}
-          <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">
-            upgrade for more
-          </button>.
+        <div className="px-4 py-2 text-center text-xs shrink-0" style={{ background: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
+          Monthly preview/playback limit reached — only audio already cached on this device can play.{" "}
+          <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">Upgrade</button>
         </div>
       )}
 
-      {/* ── Header ── */}
-      <div className="md:h-[72px] px-4 md:px-8 py-3 md:py-0 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-0 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
-        <div className="flex items-center gap-2 md:gap-3 min-w-0">
-          <h1 className="text-lg md:text-2xl font-bold truncate flex-shrink-0" style={{ color: "var(--text)" }}>
-            <span className="hidden sm:inline">Producer Workspace</span><span className="sm:hidden">DAW</span>
-          </h1>
-          {isStemsProject && (
-            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border flex-shrink-0"
-              style={{ color: trackColor, borderColor: trackColor + "40", backgroundColor: trackColor + "15" }}>
-              Stems
+      {/* ── top bar ── */}
+      <header className="shrink-0 border-b px-2 sm:px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-2" style={{ borderColor: "var(--border)", background: "var(--surface)" }}>
+        <button onClick={() => router.push(`/projects/${projectId}`)} className="p-1.5 rounded-lg border shrink-0" style={{ borderColor: "var(--border)" }} aria-label="Back to project" title="Back to project">
+          <ArrowLeft size={16} />
+        </button>
+        {project && <DawProjectSwitcher currentId={projectId} currentName={project.name} accent={DAW.accent} />}
+        {isStems && <span className="hidden md:inline text-[10px] font-bold uppercase px-2 py-0.5 rounded border" style={{ borderColor: `${DAW.accent}66`, color: DAW.accent }}>Stems</span>}
+
+        {/* transport */}
+        <div className="flex items-center gap-1 rounded-lg border px-1 py-0.5 order-last sm:order-none w-full sm:w-auto justify-center" style={{ borderColor: "var(--border)", background: "#0b0e13" }}>
+          <button onClick={toStart} className="p-1.5 rounded hover:opacity-80" aria-label="Go to start" title="Go to start (Home)"><SkipBack size={15} /></button>
+          <button onClick={togglePlay} disabled={phase !== "ready"} className="p-1.5 rounded-md disabled:opacity-40" aria-label={playing ? "Pause" : "Play"} title="Play / pause (Space)"
+            style={{ background: playing ? DAW.accent : "transparent", color: playing ? "#111" : DAW.accent }}>
+            {playing ? <Pause size={16} /> : <Play size={16} />}
+          </button>
+          <button onClick={stop} className="p-1.5 rounded hover:opacity-80" aria-label="Stop" title="Stop"><Square size={14} /></button>
+          <span ref={timeRef} className="font-mono text-xs sm:text-sm px-2 tabular-nums whitespace-nowrap" style={{ color: DAW.accent }}>0:00.0 / 0:00.0</span>
+        </div>
+
+        <div className="ml-auto flex items-center gap-2">
+          {state?.ai && (
+            <span className="hidden lg:flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full border whitespace-nowrap"
+              style={{ borderColor: `${DAW.ai}66`, color: DAW.ai }} title={`AI engine: ${state.ai.engine}`}>
+              <Sparkles size={11} />{aiChanged ? "AI mix · edited" : "AI mix loaded"}
             </span>
           )}
-          {/* Switch to another DAW project without leaving the workspace */}
-          <DawProjectSwitcher currentId={String(params.id)} currentName={project.name} accent={trackColor} />
-        </div>
-        <div className="flex items-center gap-2">
-          {exportStatus && <span className="text-xs md:text-sm" style={{ color: exportStatus.includes("✓") ? trackColor : masterColor }}>{exportStatus}</span>}
-          <button onClick={handleExport} disabled={isExporting}
-            className="flex-1 md:flex-none px-3 md:px-4 py-2 rounded-lg font-semibold text-xs md:text-sm transition disabled:opacity-50"
-            style={{ backgroundColor: masterColor, color: "#000" }}>
-            {isExporting ? "Processing..." : "Export Master"}
+          {saveBadge}
+          <button onClick={resetAllToAi} disabled={!aiChanged} className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1.5 rounded-lg border disabled:opacity-40"
+            style={{ borderColor: `${DAW.ai}88`, color: DAW.ai }} title="Reset everything to the AI's mix">
+            <RotateCcw size={13} /><span className="hidden md:inline">Reset to AI</span>
           </button>
-          <button onClick={() => router.back()} className="flex-1 md:flex-none px-3 md:px-4 py-2 rounded-lg border text-xs md:text-sm transition"
-            style={{ borderColor: "var(--border)", color: "var(--text)" }}>
-            Back
+          <button onClick={exportMaster} disabled={phase !== "ready" || !!exporting} className="flex items-center gap-1 text-[11px] font-bold px-3 py-1.5 rounded-lg disabled:opacity-60"
+            style={{ background: DAW.master, color: "#111" }} title="Render the master exactly as you hear it and save it to the project">
+            {exporting && !exporting.startsWith("Export failed") ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+            <span>{exporting ? exporting.replace("Export failed: ", "Failed: ").slice(0, 28) : "Export master"}</span>
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="p-4 flex-1 overflow-hidden flex flex-col">
-
-        {/* ── Session Bar ── */}
-        <div className="grid grid-cols-2 md:grid-cols-[2fr_1fr_1fr_1fr_2fr] gap-2 md:gap-4 mb-3 md:mb-4 flex-shrink-0">
-          <div className="col-span-2 md:col-span-1 rounded-xl p-3 border min-w-0" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>Project</p>
-            <p className="text-xl font-semibold truncate" style={{ color: "var(--text)" }}>{project.name}</p>
-          </div>
-          <div className="rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>Tempo</p>
-            <p className="text-xl font-semibold" style={{ color: trackColor }}>{project.tempo || "--"}</p>
-          </div>
-          <div className="rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>Key</p>
-            <p className="text-xl font-semibold" style={{ color: trackColor }}>
-              {project.musical_key ? `${project.musical_key} ${project.scale || ""}` : "--"}
-            </p>
-          </div>
-          <div className="rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>Stems</p>
-            <p className="text-xl font-semibold" style={{ color: trackColor }}>
-              {isStemsProject ? `${tracks.length}` : project.time_signature || "--"}
-            </p>
-          </div>
-          <div className="col-span-2 md:col-span-1 rounded-xl p-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>Transport</p>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <button onClick={() => seekTo(0)} className="font-bold text-sm transition" style={{ color: "var(--text-muted)" }}
-                  onMouseEnter={e => (e.currentTarget.style.color = trackColor)}
-                  onMouseLeave={e => (e.currentTarget.style.color = "var(--text-muted)")}>|◀</button>
-                <button onClick={isPlaying ? pausePlayback : startPlayback} className="font-bold text-lg transition" style={{ color: "var(--text-muted)" }}
-                  onMouseEnter={e => (e.currentTarget.style.color = trackColor)}
-                  onMouseLeave={e => (e.currentTarget.style.color = "var(--text-muted)")}>{isPlaying ? "❚❚" : "▶"}</button>
-                <button onClick={stopPlayback} className="font-bold text-sm transition" style={{ color: "var(--text-muted)" }}
-                  onMouseEnter={e => (e.currentTarget.style.color = trackColor)}
-                  onMouseLeave={e => (e.currentTarget.style.color = "var(--text-muted)")}>■</button>
-                <button onClick={() => seekTo(1)} className="font-bold text-sm transition" style={{ color: "var(--text-muted)" }}
-                  onMouseEnter={e => (e.currentTarget.style.color = trackColor)}
-                  onMouseLeave={e => (e.currentTarget.style.color = "var(--text-muted)")}>▶|</button>
-              </div>
-              <span className="text-sm font-mono whitespace-nowrap" style={{ color: trackColor }}>{currentTime} / {duration}</span>
-            </div>
-          </div>
+      {exportResult && (
+        <div className="shrink-0 px-3 py-1.5 flex items-center gap-3 text-[11px] border-b flex-wrap" style={{ borderColor: "var(--border)", background: `${DAW.ok}12` }}>
+          <Check size={13} style={{ color: DAW.ok }} />
+          <span>Master saved to the project · <b>{fmtLufs(exportResult.lufs)} LUFS</b> · TP {fmtLufs(exportResult.tp)} dBTP</span>
+          <a href={exportResult.url} download={exportResult.name} className="flex items-center gap-1 font-semibold underline" style={{ color: DAW.ok }}><Download size={12} />Download WAV</a>
+          <button onClick={() => setExportResult(null)} className="ml-auto" style={{ color: "var(--text-muted)" }} aria-label="Dismiss">✕</button>
         </div>
+      )}
 
-        {/* ── Mobile tab bar ── */}
-        <div className="flex md:hidden gap-1 mb-3 flex-shrink-0">
-          {(["timeline","mixer","tracks","inspector"] as const).map(tab => (
-            <button key={tab} onClick={() => { setMobileTab(tab); setExpandedView("none"); }}
-              className="flex-1 py-2 rounded-lg text-xs font-semibold capitalize border transition"
-              style={{
-                backgroundColor: mobileTab === tab ? trackColor + "20" : "transparent",
-                borderColor:     mobileTab === tab ? trackColor : "var(--border)",
-                color:           mobileTab === tab ? trackColor : "var(--text-muted)",
-              }}>
-              {tab}
-            </button>
-          ))}
+      {phase !== "ready" || !state ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          {phase === "loading" ? <Loader2 className="animate-spin" style={{ color: DAW.accent }} /> : <CloudOff style={{ color: DAW.bad }} />}
+          <p className="text-sm" style={{ color: phase === "error" ? DAW.bad : "var(--text-muted)" }}>{status}</p>
+          {phase === "error" && <button onClick={() => router.push(`/projects/${projectId}`)} className="text-xs underline">Back to project</button>}
         </div>
-
-        {/* ── Workspace ── */}
-        <div className="flex-1 min-h-0 overflow-hidden md:grid md:grid-cols-[160px_1fr_220px_80px_60px] md:gap-4 flex flex-col">
-
-          {/* Tracks list */}
-          <div className={`rounded-2xl p-4 overflow-y-auto min-h-0 flex-col border flex-1 ${mobileTab === "tracks" ? "flex" : "hidden md:flex"}`} style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-            <h3 className="text-xs font-semibold mb-4 uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Tracks</h3>
-            <div className="space-y-2 flex-1">
-              {tracks.map((track, i) => {
-                const col = sectionColors[track.section] ?? trackColor;
-                const isActive = selectedTrack === track.name && inspectorContext === "track";
-                return (
-                  <button key={track.id} onClick={() => selectTrack(track.name)}
-                    className="w-full text-left px-3 py-2 rounded-lg border transition text-sm"
-                    style={{
-                      borderColor:     isActive ? col : "var(--border)",
-                      backgroundColor: isActive ? col + "15" : "transparent",
-                      color:           isActive ? col : "var(--text-muted)",
-                    }}>
-                    <span className="truncate block">{i + 1}. {track.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-3 pt-3" style={{ borderTop: "1px solid var(--border)" }}>
-              <button onClick={selectMaster}
-                className="w-full text-left px-3 py-2 rounded-lg border transition text-sm font-semibold"
-                style={inspectorContext === "master"
-                  ? { borderColor: "#F0A500", backgroundColor: "#F0A50015", color: "#F0A500" }
-                  : { borderColor: "#F0A50050", color: "#F0A50080" }}>
-                ⬡ MASTER
+      ) : (
+        <>
+          {!isDesktop && <nav className="lg:hidden shrink-0 flex gap-1 p-2 pb-0" aria-label="DAW sections">
+            {(["arrange", "mixer", "master", "loudness"] as MobileTab[]).map(k => (
+              <button key={k} onClick={() => setMobileTab(k)} className="flex-1 py-1.5 rounded-lg text-[11px] font-semibold capitalize border"
+                style={mobileTab === k ? { background: `${k === "master" || k === "loudness" ? DAW.master : DAW.accent}22`, borderColor: k === "master" || k === "loudness" ? DAW.master : DAW.accent, color: k === "master" || k === "loudness" ? DAW.master : DAW.accent } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
+                {k}
               </button>
+            ))}
+          </nav>}
+
+          {/* desktop */}
+          {isDesktop && <main className="hidden lg:grid flex-1 min-h-0 gap-2 p-2 grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] 2xl:grid-cols-[minmax(0,1fr)_420px]">
+            <div className="flex flex-col gap-2 min-h-0 min-w-0">
+              <div className="flex-1 min-h-[140px]">{Arrange}</div>
+              <div className="shrink-0">{Mixer}</div>
             </div>
-          </div>
+            <aside className="flex flex-col gap-2 min-h-0 overflow-y-auto pr-0.5">
+              {Loudness}
+              {RightTabs}
+              {rightTab === "channel" && Inspector ? Inspector : Rack}
+            </aside>
+          </main>}
 
-          {/* Timeline + Mixer */}
-          <div className={`flex-col gap-0 overflow-hidden h-full flex-1 min-h-0 md:flex-none ${mobileTab === "timeline" || mobileTab === "mixer" ? "flex" : "hidden md:flex"}`}>
-
-            {/* Timeline */}
-            <div className={`rounded-2xl flex-col min-h-0 border overflow-hidden ${mobileTab === "mixer" ? "hidden md:flex" : "flex"}`}
-              style={{
-                backgroundColor: "var(--surface)",
-                borderColor: "var(--border)",
-                flex: expandedView === "timeline" ? "1 1 75%" : expandedView === "mixer" ? "0 0 40px" : "1 1 60%",
-                height: expandedView === "timeline" ? "75%" : expandedView === "mixer" ? "40px" : "60%",
-                transition: "flex 0.3s ease, height 0.3s ease",
-                marginBottom: 8,
-              }}>
-              <div className="flex items-center justify-between px-3 md:px-4 flex-shrink-0"
-                style={{ height: 40, borderBottom: expandedView === "mixer" ? "none" : "1px solid var(--border)" }}>
-                <div className="flex items-center gap-3">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Timeline</h3>
-                  <span className="text-xs font-mono" style={{ color: trackColor }}>{currentTime} / {duration}</span>
-                </div>
-                <button
-                  onClick={() => setExpandedView(expandedView === "timeline" ? "none" : "timeline")}
-                  className="text-xs px-2 py-1 rounded border transition flex-shrink-0"
-                  style={{
-                    borderColor: expandedView === "timeline" ? trackColor : "var(--border)",
-                    color: expandedView === "timeline" ? trackColor : "var(--text-muted)",
-                    backgroundColor: expandedView === "timeline" ? trackColor + "15" : "transparent",
-                  }}>
-                  {expandedView === "timeline" ? "↑ Restore" : "↓ Expand"}
-                </button>
-              </div>
-              <div className="flex-1 min-h-0 overflow-hidden flex flex-col p-3 md:p-4 pt-2">
-              <div className="flex mb-1 flex-shrink-0 mt-0">
-                <div className="flex-shrink-0" style={{ width: trackHeaderWidth }}/>
-                <div className="flex-1 grid grid-cols-12 text-[10px]" style={{ color: "var(--text-muted)" }}>
-                  {Array.from({ length: 12 }).map((_, i) => (
-                    <div key={i} className="pl-1" style={{ borderLeft: "1px solid var(--border)" }}>{i + 1}</div>
-                  ))}
-                </div>
-              </div>
-              <div className="flex-1 min-h-0 overflow-y-auto relative cursor-pointer" onClick={handleTimelineClick}>
-                <div className="absolute top-0 bottom-0 w-[2px] z-50 pointer-events-none"
-                  style={{ left: `calc(${trackHeaderWidth}px + (100% - ${trackHeaderWidth}px) * ${playheadPct / 100})`, backgroundColor: trackColor, boxShadow: `0 0 8px ${trackColor}` }}/>
-                <div className="space-y-1">
-                  {tracks.map(track => {
-                    const isMuted  = mutedTracks.includes(track.name);
-                    const isSolo   = soloTrack === track.name;
-                    const isActive = selectedTrack === track.name && inspectorContext === "track";
-                    const col      = sectionColors[track.section] ?? trackColor;
-                    return (
-                      <div key={track.id} className="flex items-center rounded-lg relative" style={{ height: trackHeight, backgroundColor: isActive ? trackColor + "08" : "transparent" }}>
-                        <div className="h-full flex items-center gap-2 px-2 flex-shrink-0 relative z-10"
-                          style={{ width: trackHeaderWidth, borderRight: "1px solid var(--border)", backgroundColor: "var(--background)" }}
-                          onClick={e => e.stopPropagation()}>
-                          <div className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: col }}/>
-                          <button onClick={() => toggleMute(track.name)}
-                            className="w-6 h-6 rounded border text-[10px] flex-shrink-0"
-                            style={isMuted ? { borderColor: "#FF6B4A", backgroundColor: "#FF6B4A20", color: "#FF6B4A" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
-                          <button onClick={() => toggleSolo(track.name)}
-                            className="w-6 h-6 rounded border text-[10px] flex-shrink-0"
-                            style={isSolo ? { color: col, borderColor: col, backgroundColor: col + "20" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
-                          <span onClick={() => selectTrack(track.name)} className="text-xs truncate cursor-pointer"
-                            style={{ color: isActive ? col : "var(--text-muted)" }}>
-                            {track.name}
-                          </span>
-                          <div onMouseDown={startResize} className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize opacity-0 hover:opacity-100 transition"
-                            style={{ backgroundColor: trackColor }}/>
-                        </div>
-                        <div className={`flex-1 h-full relative overflow-hidden ${isMuted ? "opacity-25" : ""}`}
-                          style={{ backgroundColor: "var(--background)", borderBottom: "1px solid var(--border)" }}>
-                          <div className="absolute inset-0 grid grid-cols-12 pointer-events-none z-10">
-                            {Array.from({ length: 12 }).map((_, i) => (
-                              <div key={i} style={{ borderLeft: "1px solid var(--border)" }}/>
-                            ))}
-                          </div>
-                          <div ref={el => { waveformRefs.current[track.name] = el; }} className="absolute inset-0"/>
-                          {isMuted && (
-                            <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
-                              <span className="text-[10px] font-bold tracking-widest" style={{ color: "#FF6B4A" }}>MUTED</span>
-                            </div>
-                          )}
-                        </div>
-                        
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              </div>
-            </div>
-
-            {/* ── MIXER ── */}
-            <div className={`rounded-2xl flex-col min-h-0 border overflow-hidden ${mobileTab === "timeline" ? "hidden md:flex" : "flex"}`}
-              style={{
-                backgroundColor: "var(--surface)",
-                borderColor: "var(--border)",
-                flex: expandedView === "mixer" ? "1 1 75%" : expandedView === "timeline" ? "0 0 40px" : "1 1 40%",
-                height: expandedView === "mixer" ? "75%" : expandedView === "timeline" ? "40px" : "40%",
-                transition: "flex 0.3s ease, height 0.3s ease",
-              }}>
-              <div className="flex items-center justify-between px-4 flex-shrink-0"
-                style={{ height: 40, borderBottom: "1px solid var(--border)" }}>
-                <div className="flex items-center gap-3">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Mixer</h3>
-                  {expandedView === "timeline" && (
-                    <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>minimised</span>
-                  )}
-                </div>
-                <button
-                  onClick={() => setExpandedView(expandedView === "mixer" ? "none" : "mixer")}
-                  className="text-xs px-2 py-1 rounded border transition flex-shrink-0"
-                  style={{
-                    borderColor: expandedView === "mixer" ? masterColor : "var(--border)",
-                    color: expandedView === "mixer" ? masterColor : "var(--text-muted)",
-                    backgroundColor: expandedView === "mixer" ? masterColor + "15" : "transparent",
-                  }}>
-                  {expandedView === "mixer" ? "↓ Restore" : "↑ Expand"}
-                </button>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto">
-                <div className="flex h-full min-w-max">
-
-                  <div className="flex flex-col flex-shrink-0" style={{ borderRight: "1px solid var(--border)" }}>
-                    <div className="px-3 py-1 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
-                      <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: trackColor }}>
-                        {isStemsProject ? "Stems" : "Mix"}
-                      </span>
-                    </div>
-                    <div className="flex gap-2 px-3 py-2 items-stretch" style={{ height: 140 }}>
-                      {/* Called as functions, not <JSX/> — components defined inside DAWPage
-                          get a new identity every render, so React remounts them ~60fps during
-                          playback (vuLevel rAF loop) and clicks on M/S never land. Function
-                          calls inline the JSX: no remount, buttons work. Timeline M/S was
-                          unaffected because it's already inline. */}
-                      {tracks.map(track => (
-                        <Fragment key={track.id}>
-                          {isExpandedMixer ? MixerChannelExpanded({ track }) : MixerChannelCompact({ track })}
-                        </Fragment>
-                      ))}
-                      <div className="w-px self-stretch mx-1" style={{ backgroundColor: "var(--border)" }}/>
-                      {isExpandedMixer ? MasterChannelExpanded() : MasterChannelCompact()}
-                    </div>
-                  </div>
-
-                  {!isStemsProject && STEM_SECTIONS.map(sec => (
-                    <div key={sec.id} className="flex flex-col flex-shrink-0 opacity-30" style={{ borderRight: "1px solid var(--border)" }}>
-                      <div className="px-3 py-1 flex-shrink-0 flex items-center gap-2" style={{ borderBottom: "1px solid var(--border)" }}>
-                        <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>{sec.label}</span>
-                        <span className="text-[8px] border px-1 rounded" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>Stems required</span>
-                      </div>
-                      <div className="flex gap-2 px-3 py-2 items-stretch">
-                        {sec.slots.map(slot => (
-                          <Fragment key={slot}>
-                            {isExpandedMixer ? StemSlotExpanded({ label: slot }) : StemSlotCompact({ label: slot })}
-                          </Fragment>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-
-                  <div className="flex flex-col flex-shrink-0" style={{ borderLeft: "1px solid var(--border)" }}>
-                    <div className="px-3 py-1 flex-shrink-0" style={{ borderBottom: "1px solid var(--border)" }}>
-                      <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: sendColor }}>Sends</span>
-                    </div>
-                    <div className="flex gap-2 px-3 py-2 items-stretch">
-                      {["Verb", "Delay"].map(bus => (
-                        <div key={bus} className="flex-shrink-0 rounded-xl border flex flex-col items-center pt-2 pb-2 px-2 self-stretch"
-                          style={{ width: isExpandedMixer ? CH_WIDTH : CH_WIDTH_SM, borderColor: "var(--border)" }}>
-                          <span className="text-[10px] mb-1" style={{ color: "var(--text-muted)" }}>{bus}</span>
-                          {isExpandedMixer
-                            ? <>
-                                <div style={{ height: 28 }}/>
-                                <div className="flex gap-1 items-stretch flex-shrink-0" style={{ height: VU_HEIGHT }}>
-                                  <div className="w-3 rounded-full relative overflow-hidden border" style={{ backgroundColor: "var(--background)", borderColor: "var(--border)" }}>
-                                    <div className="absolute bottom-0 left-0 right-0 rounded-full bg-[#FF6B4A]" style={{ height: "0%" }}/>
-                                  </div>
-                                </div>
-                                <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-                                <div className="flex flex-col items-center justify-center gap-1" style={{ height: FADER_HEIGHT }}>
-                                  <span className="text-[8px] uppercase" style={{ color: "var(--text-muted)" }}>Send</span>
-                                  <div className="relative flex items-center justify-center" style={{ height: FADER_HEIGHT - 28, width: CH_WIDTH - 16 }}>
-                                    <input type="range" min={0} max={100} step={1} defaultValue={50}
-                                      className="appearance-none cursor-pointer"
-                                      style={{ writingMode: "vertical-lr" as any, direction: "rtl" as any, width: 4, height: FADER_HEIGHT - 32, background: `linear-gradient(to top,${sendColor} 0%,${sendColor} 50%,var(--border) 50%,var(--border) 100%)`, borderRadius: 4 }}/>
-                                  </div>
-                                  <span className="text-[9px] font-mono" style={{ color: sendColor }}>50%</span>
-                                </div>
-                                <div className="w-full my-2" style={{ borderTop: "1px solid var(--border)" }}/>
-                                <div className="flex flex-col gap-1 w-full" style={{ height: FX_HEIGHT, paddingTop: 4 }}>
-                                  <span className="text-[8px] uppercase tracking-wider text-center mb-1" style={{ color: "var(--text-muted)" }}>Bus</span>
-                                  {["Pre", "Post", "Return"].map(l => (
-                                    <div key={l} className="w-full rounded text-[8px] py-[3px] border text-center"
-                                      style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>{l}</div>
-                                  ))}
-                                </div>
-                              </>
-                            : <div className="flex-1 w-2 rounded-full relative mt-1 min-h-0" style={{ minHeight: 60, backgroundColor: "var(--border)" }}>
-                                <div className="absolute bottom-0 left-0 right-0 rounded-full bg-[#FF6B4A]" style={{ height: "50%" }}/>
-                              </div>
-                          }
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Inspector */}
-          <div className={`rounded-2xl overflow-hidden min-h-0 flex-col border flex-1 md:flex-none ${mobileTab === "inspector" ? "flex" : "hidden md:flex"}`} style={{ backgroundColor: "var(--surface)", borderColor: inspectorAccent + "40" }}>
-            <div className="px-4 py-3 flex items-center justify-between" style={{ borderBottom: `1px solid ${inspectorAccent}30` }}>
-              <span className="text-xs font-bold uppercase tracking-wider" style={{ color: inspectorAccent }}>
-                {inspectorContext === "master" ? "⬡ Master Chain" : selectedTrack}
-              </span>
-              {inspectorContext === "track" && (
-                <div className="flex gap-1">
-                  <button onClick={() => setInspectorView("main")} className="px-2 py-1 rounded text-[10px] border transition"
-                    style={inspectorView === "main"
-                      ? { borderColor: "#14D8C4", color: "#14D8C4", backgroundColor: "#14D8C410" }
-                      : { borderColor: "var(--border)", color: "var(--text-muted)" }}>Main</button>
-                  <button onClick={() => setInspectorView("sends")} className="px-2 py-1 rounded text-[10px] border transition"
-                    style={inspectorView === "sends"
-                      ? { borderColor: "#FF6B4A", color: "#FF6B4A", backgroundColor: "#FF6B4A10" }
-                      : { borderColor: "var(--border)", color: "var(--text-muted)" }}>Sends</button>
-                </div>
-              )}
-            </div>
-            {inspectorContext === "master" && (
-              <div className="grid grid-cols-4" style={{ borderBottom: "1px solid var(--border)" }}>
-                {(["gain","eq","saturation","limiter"] as const).map(p => (
-                  <button key={p} onClick={() => setSelectedPlugin(p)}
-                    className="py-2 text-[9px] uppercase font-semibold transition border-b-2"
-                    style={{
-                      borderBottomColor: selectedPlugin === p ? "#F0A500" : "transparent",
-                      color: selectedPlugin === p ? "#F0A500" : "var(--text-muted)",
-                    }}>
-                    {p === "gain" ? "Gain" : p === "eq" ? "EQ" : p === "saturation" ? "Sat" : "Limit"}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {inspectorContext === "master" && <>
-                {selectedPlugin === "gain" && <>
-                  <div className="text-center mb-2">
-                    <p className="text-xs uppercase mb-1" style={{ color: "var(--text-muted)" }}>Input Gain</p>
-                    <p className="text-2xl font-bold" style={{ color: masterColor }}>{inputGain > 0 ? "+" : ""}{inputGain.toFixed(1)} dB</p>
-                  </div>
-                  <Knob label="Input Gain" value={inputGain} min={-20} max={20} step={0.1} unit=" dB" accent={masterColor} onChange={setInputGain}/>
-                  <div className="pt-4" style={{ borderTop: "1px solid var(--border)" }}>
-                    <Knob label="Target LUFS" value={targetLUFS} min={-24} max={-6} step={0.5} unit=" LU" accent={masterColor} onChange={setTargetLUFS}/>
-                  </div>
-                  <div className="rounded-lg p-3 text-xs space-y-1" style={{ backgroundColor: "var(--background)", color: "var(--text-muted)" }}>
-                    <p>Master: <span style={{ color: masterColor }}>{project.master_lufs?.toFixed(1)} LUFS</span></p>
-                    <p>Target: <span style={{ color: masterColor }}>{targetLUFS} LUFS</span></p>
-                  </div>
-                </>}
-                {selectedPlugin === "eq" && <>
-                  <p className="text-xs uppercase font-semibold" style={{ color: "var(--text-muted)" }}>Low Shelf</p>
-                  <Knob label="Frequency" value={lowShelfFreq} min={40} max={400} step={1} unit=" Hz" accent={masterColor} onChange={setLowShelfFreq}/>
-                  <Knob label="Gain" value={lowShelfGain} min={-12} max={6} step={0.1} unit=" dB" accent={masterColor} onChange={setLowShelfGain}/>
-                  <div className="pt-4" style={{ borderTop: "1px solid var(--border)" }}>
-                    <p className="text-xs uppercase font-semibold mb-3" style={{ color: "var(--text-muted)" }}>High Shelf</p>
-                    <Knob label="Frequency" value={highShelfFreq} min={2000} max={18000} step={100} unit=" Hz" accent={masterColor} onChange={setHighShelfFreq}/>
-                    <Knob label="Gain" value={highShelfGain} min={-6} max={12} step={0.1} unit=" dB" accent={masterColor} onChange={setHighShelfGain}/>
-                  </div>
-                </>}
-                {selectedPlugin === "saturation" && <>
-                  <div className="text-center mb-2">
-                    <p className="text-xs uppercase mb-1" style={{ color: "var(--text-muted)" }}>Soft Clipper</p>
-                    <p className="text-2xl font-bold" style={{ color: masterColor }}>{(saturationDrive * 100).toFixed(0)}%</p>
-                  </div>
-                  <Knob label="Drive Threshold" value={saturationDrive} min={0.5} max={1.0} step={0.01} unit="%" accent={masterColor} onChange={setSaturationDrive}/>
-                </>}
-                {selectedPlugin === "limiter" && <>
-                  <div className="text-center mb-2">
-                    <p className="text-xs uppercase mb-1" style={{ color: "var(--text-muted)" }}>True Peak Ceiling</p>
-                    <p className="text-2xl font-bold" style={{ color: masterColor }}>{limiterCeiling.toFixed(1)} dBTP</p>
-                  </div>
-                  <Knob label="Ceiling" value={limiterCeiling} min={-6} max={0} step={0.1} unit=" dBTP" accent={masterColor} onChange={setLimiterCeiling}/>
-                  <div className="rounded-lg p-3 text-xs space-y-1" style={{ backgroundColor: "var(--background)", color: "var(--text-muted)" }}>
-                    <p>Current: <span style={{ color: masterColor }}>{project.master_true_peak?.toFixed(1)} dBTP</span></p>
-                    <p>Streaming safe: <span style={{ color: trackColor }}>-1.0 dBTP</span></p>
-                  </div>
-                </>}
-              </>}
-              {inspectorContext === "track" && inspectorView === "main" && <>
-                <div className="text-center mb-2">
-                  <p className="text-xs uppercase mb-1" style={{ color: "var(--text-muted)" }}>Track</p>
-                  <p className="text-lg font-bold truncate" style={{ color: inspectorAccent }}>{selectedTrack}</p>
-                </div>
-                <Knob label="Volume" value={trackVolumes[selectedTrack] ?? 0} min={-40} max={6} step={0.1} unit=" dB" accent={inspectorAccent}
-                  onChange={v => { setTrackVolumes(p => ({ ...p, [selectedTrack]: v })); if (isStemsProject) updateStemGain(selectedTrack, v); }}/>
-                <Knob label="Pan" value={trackPans[selectedTrack] ?? 0} min={-100} max={100} step={1} unit="%" accent={inspectorAccent}
-                  onChange={v => setTrackPans(p => ({ ...p, [selectedTrack]: v }))}/>
-                <div className="pt-4 space-y-3" style={{ borderTop: "1px solid var(--border)" }}>
-                  <p className="text-[10px] uppercase font-semibold" style={{ color: "var(--text-muted)" }}>EQ</p>
-                  <div className="rounded-lg p-3 text-xs text-center" style={{ backgroundColor: "var(--background)", color: "var(--text-muted)" }}>Per-track EQ coming soon</div>
-                </div>
-              </>}
-              {inspectorContext === "track" && inspectorView === "sends" && <>
-                <div className="text-center mb-2">
-                  <p className="text-xs uppercase mb-1" style={{ color: "var(--text-muted)" }}>Sends</p>
-                  <p className="text-lg font-bold truncate" style={{ color: sendColor }}>{selectedTrack}</p>
-                </div>
-                <Knob label="Reverb Send" value={reverbSends[selectedTrack] ?? 0} min={0} max={100} step={1} unit="%" accent={sendColor}
-                  onChange={v => setReverbSends(p => ({ ...p, [selectedTrack]: v }))}/>
-                <Knob label="Delay Send" value={delaySends[selectedTrack] ?? 0} min={0} max={100} step={1} unit="%" accent={sendColor}
-                  onChange={v => setDelaySends(p => ({ ...p, [selectedTrack]: v }))}/>
-              </>}
-            </div>
-            {inspectorContext === "master" && (
-              <div className="p-4" style={{ borderTop: "1px solid var(--border)" }}>
-                <button onClick={handleExport} disabled={isExporting}
-                  className="w-full py-2 rounded-lg font-semibold text-sm disabled:opacity-50"
-                  style={{ backgroundColor: masterColor, color: "#000" }}>
-                  {isExporting ? exportStatus || "Processing..." : "Export Master"}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Strips wrapper — side-by-side on mobile, invisible (md:contents) on desktop so grid is untouched */}
-          <div className={`gap-2 flex-shrink-0 md:contents ${mobileTab === "inspector" ? "flex" : "hidden md:contents"}`} style={{ height: 260 }}>
-
-          {/* Channel Strip */}
-          <div className={`rounded-2xl p-3 overflow-hidden min-h-0 flex-col border flex-1 md:flex-none ${mobileTab === "inspector" ? "flex" : "hidden md:flex"}`}
-            style={{ backgroundColor: "var(--surface)", borderColor: inspectorContext === "track" ? inspectorAccent + "40" : "var(--border)" }}>
-            <h3 className="text-center text-[11px] font-semibold mb-1" style={{ color: inspectorAccent }}>
-              {inspectorContext === "track" ? selectedTrack?.slice(0, 8) || "Track" : "Track"}
-            </h3>
-            <p className="text-center text-[9px] mb-2" style={{ color: "var(--text-muted)" }}>TRACK</p>
-            {/* VU bar + fader rail side by side — share full available height for max fader travel */}
-            <div className="flex-1 min-h-0 flex items-center justify-center gap-2">
-              <div className="text-[7px] flex flex-col justify-between h-full" style={{ color: "var(--text-muted)" }}>
-                {["0","-6","-12","-18","-24","-30"].map(m => <span key={m}>{m}</span>)}
-              </div>
-              {/* VU bar */}
-              <div className="w-3 h-full rounded-full relative overflow-hidden flex-shrink-0" style={{ backgroundColor: "var(--border)" }}>
-                <div className="absolute bottom-0 left-0 right-0 rounded-full"
-                  style={{ height: `${isPlaying ? vuLevel : 0}%`, backgroundColor: vuLevel > 85 ? "#EF4444" : vuLevel > 60 ? masterColor : inspectorAccent, transition: "height 0.05s,background-color 0.1s" }}/>
-              </div>
-              {/* Track fader rail — full height, inline with VU */}
-              <div className="flex flex-col items-center h-full flex-shrink-0" style={{ width: 20 }}>
-                {inspectorContext === "track" && selectedTrack ? (
-                  <>
-                    <input
-                      type="range" min={-40} max={6} step={0.1}
-                      value={trackVolumes[selectedTrack] ?? 0}
-                      onChange={e => {
-                        const v = parseFloat(e.target.value);
-                        setTrackVolumes(prev => ({ ...prev, [selectedTrack]: v }));
-                        updateStemGain(selectedTrack, v);
-                      }}
-                      className="appearance-none cursor-pointer flex-1"
-                      style={{
-                        writingMode: "vertical-lr" as any,
-                        direction: "rtl" as any,
-                        width: 4,
-                        background: (() => {
-                          const v = trackVolumes[selectedTrack] ?? 0;
-                          const pct = ((v + 40) / 46) * 100;
-                          return `linear-gradient(to top,${inspectorAccent} 0%,${inspectorAccent} ${pct}%,var(--border) ${pct}%,var(--border) 100%)`;
-                        })(),
-                        borderRadius: 4,
-                      }}
-                    />
-                    <span className="text-[8px] font-mono mt-1 flex-shrink-0" style={{ color: inspectorAccent }}>
-                      {(trackVolumes[selectedTrack] ?? 0) > 0 ? "+" : ""}{(trackVolumes[selectedTrack] ?? 0).toFixed(1)}
-                    </span>
-                  </>
-                ) : (
-                  <div className="flex-1 w-1 rounded-full opacity-20" style={{ backgroundColor: "var(--border)" }}/>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Master Strip */}
-          <div className={`rounded-2xl p-3 overflow-hidden min-h-0 flex-col border flex-1 md:flex-none ${mobileTab === "inspector" ? "flex" : "hidden md:flex"}`}
-            style={{ backgroundColor: "var(--surface)", borderColor: inspectorContext === "master" ? masterColor + "80" : "var(--border)" }}
-            onClick={selectMaster}>
-            <h3 className="text-center text-[11px] font-semibold mb-1" style={{ color: masterColor }}>MASTER</h3>
-            <p className="text-center text-[9px] mb-2" style={{ color: "var(--text-muted)" }}>{project.master_lufs?.toFixed(1)} LU</p>
-            {/* VU bar + master fader rail side by side — share full available height */}
-            <div className="flex-1 min-h-0 flex items-center justify-center gap-2"
-              onClick={e => e.stopPropagation()}>
-              <div className="text-[7px] flex flex-col justify-between h-full" style={{ color: "var(--text-muted)" }}>
-                {["0","-6","-12","-18","-24","-30"].map(m => <span key={m}>{m}</span>)}
-              </div>
-              {/* VU bar */}
-              <div className="w-3 h-full rounded-full relative overflow-hidden flex-shrink-0" style={{ backgroundColor: "var(--border)" }}>
-                <div className="absolute bottom-0 left-0 right-0 rounded-full"
-                  style={{ height: `${isPlaying ? Math.min(100, vuLevel * 0.9) : 0}%`, backgroundColor: masterColor, transition: "height 0.05s" }}/>
-              </div>
-              {/* Master fader rail — full height, inline with VU.
-                  Wired to inputGain state — same as Inspector Gain knob.
-                  useEffect on inputGain handles Web Audio side automatically. */}
-              <div className="flex flex-col items-center h-full flex-shrink-0" style={{ width: 20 }}>
-                <input
-                  type="range" min={-20} max={20} step={0.1}
-                  value={inputGain}
-                  onChange={e => setInputGain(parseFloat(e.target.value))}
-                  className="appearance-none cursor-pointer flex-1"
-                  style={{
-                    writingMode: "vertical-lr" as any,
-                    direction: "rtl" as any,
-                    width: 4,
-                    background: (() => {
-                      const pct = ((inputGain + 20) / 40) * 100;
-                      return `linear-gradient(to top,${masterColor} 0%,${masterColor} ${pct}%,var(--border) ${pct}%,var(--border) 100%)`;
-                    })(),
-                    borderRadius: 4,
-                  }}
-                />
-                <span className="text-[8px] font-mono mt-1 flex-shrink-0" style={{ color: masterColor }}>
-                  {inputGain > 0 ? "+" : ""}{inputGain.toFixed(1)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          </div>
-          {/* end strips wrapper */}
-
-        </div>
-      </div>
+          {/* phone / tablet */}
+          {!isDesktop && <main className="lg:hidden flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-2">
+            {mobileTab === "arrange" && <div className="h-[calc(100%-4px)] min-h-[260px]">{Arrange}</div>}
+            {mobileTab === "mixer" && (<>
+              {Mixer}
+              {Inspector}
+              <div className="hidden md:block min-h-[320px] flex-1">{Arrange}</div>
+            </>)}
+            {mobileTab === "master" && Rack}
+            {mobileTab === "loudness" && Loudness}
+          </main>}
+        </>
+      )}
     </div>
   );
 }

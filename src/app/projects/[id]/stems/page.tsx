@@ -7,8 +7,9 @@ import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEg
 import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
 import { analyzeStem, type StemAnalysisProgress } from "@/intelligence/stems/stemsAnalyzer";
 import { SECTION_LABELS, SLOT_LABELS, type StemSection } from "@/intelligence/stems/stemsIdentifier";
-import { auraMaster } from "@/intelligence/master/auraMaster";
-import { mixStems, type MixerStemRecord } from "@/intelligence/mixer";
+import { masterBuffer } from "@/intelligence/master/auraMaster";
+import { mixStemsWithDecisions, type MixerStemRecord } from "@/intelligence/mixer";
+import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
 
 interface StemRecord {
   id:                    string;
@@ -303,9 +304,10 @@ export default function StemsProjectPage() {
         if (data) stemUrls[stem.id] = data.signedUrl;
       }
 
-      // Decode all stems
+      // Decode all stems — keep each buffer paired with ITS stem record
       const audioCtx = new AudioContext();
       const buffers: AudioBuffer[] = [];
+      const mixStemsList: MixerStemRecord[] = [];
 
       for (const stem of stemList) {
         const url = stemUrls[stem.id];
@@ -320,37 +322,29 @@ export default function StemsProjectPage() {
             blob = await fetchAndLogAudio(url, "daw_stem_load", projectId);
             await setCachedAudio(stem.file_path, blob);
           }
-          const arrayBuffer  = await blob.arrayBuffer();
-          const buffer       = await audioCtx.decodeAudioData(arrayBuffer);
+          const buffer = await audioCtx.decodeAudioData(await blob.arrayBuffer());
           buffers.push(buffer);
+          mixStemsList.push({ ...(stem as unknown as MixerStemRecord), id: stem.id });
         } catch (e) {
           console.error("Failed to decode stem:", stem.original_name, e);
         }
       }
 
       if (buffers.length === 0) throw new Error("No stem buffers decoded");
-
-      
-
       audioCtx.close();
 
-      // Route through Aura Mixer — intelligent gain staging, panning, HPF
-      const mixedBuffer = await mixStems(
-        buffers,
-        stemList.filter(s => s.processing_stage === "analysed") as unknown as MixerStemRecord[],
-        buffers[0].sampleRate
-      );
-
-      // Convert mix buffer to WAV blob for auraMaster
-      const wavBlob = bufferToWavBlob(mixedBuffer);
-      const mixFile = new File([wavBlob], `${proj.name}-stems-mix.wav`, { type: "audio/wav" });
+      // Aura Mixer V4 — gain staging, panning, filters, width. Returns the
+      // premix AND every decision so the DAW opens exactly where the AI left off.
+      const mix = await mixStemsWithDecisions(buffers, mixStemsList, buffers[0].sampleRate);
 
       await supabase.from("projects").update({
         progress: 75, current_task: "Mastering stems mix...",
       }).eq("id", projectId);
 
-      // Run Aura Master on the summed mix
-      const result = await auraMaster(mixFile);
+      // Aura Master V2 on the premix — tonal balance + auto gain to target LUFS
+      const targetLUFS = typeof proj?.master_target_lufs === "number" ? proj.master_target_lufs : -14;
+      const result = await masterBuffer(mix.premix, { targetLUFS });
+      const dawState = freshState(makeAiSnapshot(mix.channels, { ...result.settings, busTrimDb: mix.busTrimDb }));
 
       // Upload master WAV
       const { data: { user } } = await supabase.auth.getUser();
@@ -360,6 +354,10 @@ export default function StemsProjectPage() {
       const { data: uploadData, error: uploadErr } = await supabase.storage
         .from("project-files").upload(masterPath, result.masterBlob, { contentType: "audio/wav" });
       if (uploadErr) throw uploadErr;
+      // Egress: the browser already has these bytes — cache them under the
+      // storage path so the first play/download never re-fetches the master.
+      await setCachedAudio(uploadData.path, result.masterBlob);
+      dawState.lastExport = { at: new Date().toISOString(), lufs: result.lufs ?? 0, truePeak: result.truePeak ?? 0, lra: result.lra, path: uploadData.path };
 
       // Save all master metrics to projects table
       await supabase.from("projects").update({
@@ -390,6 +388,11 @@ export default function StemsProjectPage() {
         master_stereo_width:      result.stereoWidth,
       }).eq("id", projectId);
 
+      // DAW session (separate write: if the daw_state column hasn't been added
+      // yet, the master metrics above still save).
+      const { error: dawErr } = await supabase.from("projects").update({ daw_state: dawState }).eq("id", projectId);
+      if (dawErr) console.warn("[DAW] daw_state not saved (run the DAW SQL migration):", dawErr.message);
+
       setMixingRunning(false);
 
       // ── Redirect to project [id] page — same as mix workflow ──
@@ -403,44 +406,6 @@ export default function StemsProjectPage() {
       }).eq("id", projectId);
     }
   };
-
-  // ── WAV encoder helper ────────────────────────────────────────────────────
-  function bufferToWavBlob(buffer: AudioBuffer): Blob {
-    const numChannels = buffer.numberOfChannels;
-    const sampleRate  = buffer.sampleRate;
-    const length      = buffer.length;
-    const arrayBuffer = new ArrayBuffer(44 + length * numChannels * 2);
-    const view        = new DataView(arrayBuffer);
-
-    const writeString = (offset: number, str: string) => {
-      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-    };
-
-    writeString(0, "RIFF");
-    view.setUint32(4,  36 + length * numChannels * 2, true);
-    writeString(8, "WAVE");
-    writeString(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numChannels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * numChannels * 2, true);
-    view.setUint16(32, numChannels * 2, true);
-    view.setUint16(34, 16, true);
-    writeString(36, "data");
-    view.setUint32(40, length * numChannels * 2, true);
-
-    let offset = 44;
-    for (let i = 0; i < length; i++) {
-      for (let ch = 0; ch < numChannels; ch++) {
-        const sample = Math.max(-1, Math.min(1, buffer.getChannelData(ch)[i]));
-        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
-        offset += 2;
-      }
-    }
-
-    return new Blob([arrayBuffer], { type: "audio/wav" });
-  }
 
   const updateStemLocal = (stemId: string, patch: Partial<StemRecord>) => {
     setStems(prev => prev.map(s => s.id === stemId ? { ...s, ...patch } : s));

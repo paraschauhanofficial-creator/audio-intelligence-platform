@@ -29,6 +29,8 @@ export async function deleteProjectCompletely(projectId: string): Promise<{ remo
       ]));
     } catch { /* nothing cached */ }
   }
+  // DAW session backup kept in this browser
+  try { window.localStorage.removeItem(`nokashi-daw-v1:${projectId}`); } catch { /* */ }
 
   return { removedFiles: data.removedFiles ?? paths.length };
 }

@@ -1,9 +1,25 @@
-import { detectLUFS } from "../ears/lufsDetector";
-
-import { detectPeaks } from "../ears/peakDetector";
-import { analyzeDynamics } from "../ears/dynamicAnalyzer";
-
-
+/**
+ * Aura Master V2 — src/intelligence/master/auraMaster.ts
+ *
+ * Chain (shared with the live DAW via ../daw/graph.ts, so DAW playback,
+ * AI mastering and export are the same DSP):
+ *   INPUT GAIN → LOW SHELF → HIGH SHELF → SOFT CLIP (4× OS) → TRUE-PEAK LIMITER
+ *
+ * Fixes vs V1:
+ *   – Loudness was measured without K-weighting plus a "+3.8 LU" fudge, and the
+ *     input gain was computed BEFORE limiting, so masters missed the target
+ *     (usually quieter than asked). V2 measures with our BS.1770 engine and
+ *     iterates the input gain on the real chain until integrated loudness is
+ *     within ±0.2 LU of the target.
+ *   – The limiter was a sample-peak follower with no look-ahead (overshoot,
+ *     inter-sample overs). V2 uses a 4× true-peak look-ahead limiter.
+ *   – EQ was a fixed −1.5/+1.5 dB smile. V2 sets the shelves from the mix's
+ *     own tonal balance against a pink-noise reference (gentle, clamped).
+ *   – 16-bit export now uses TPDF dither.
+ */
+import { measureLoudness, integratedLufs, DEFAULT_TARGET_LUFS } from "../loudness/bs1770";
+import { renderMaster } from "../daw/graph";
+import { defaultMaster, type MasterSettings } from "../daw/types";
 
 export interface MasterParams {
   inputGain?: number;
@@ -21,6 +37,7 @@ export interface MasterResult {
   lufs: number | null;
   truePeak: number | null;
   dynamicRange: number | null;
+  lra: number | null;
   rms: number | null;
   freqSub: number | null;
   freqBass: number | null;
@@ -39,322 +56,196 @@ export interface MasterResult {
   saturationDrive: number;
   limiterCeiling: number;
   targetLUFS: number;
+  settings: MasterSettings;
+  masterBuffer: AudioBuffer;
 }
 
-export async function auraMaster(
-  file: File,
-  params?: MasterParams
-): Promise<MasterResult> {
-  // Use provided params or defaults
-  const targetLUFS = params?.targetLUFS ?? -14;
-  const limiterCeiling = params?.limiterCeiling ?? -1;
-  const lowShelfGain = params?.lowShelfGain ?? -1.5;
-  const lowShelfFreq = params?.lowShelfFreq ?? 100;
-  const highShelfGain = params?.highShelfGain ?? 1.5;
-  const highShelfFreq = params?.highShelfFreq ?? 10000;
-  const saturationDrive = params?.saturationDrive ?? 0.95;
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const chOf = (b: AudioBuffer) => { const o: Float32Array[] = []; for (let c = 0; c < b.numberOfChannels; c++) o.push(b.getChannelData(c)); return o; };
 
-  console.log("[Aura Master] Starting mastering chain...", {
-    targetLUFS, limiterCeiling, lowShelfGain, lowShelfFreq,
-    highShelfGain, highShelfFreq, saturationDrive
-  });
-
-  const arrayBuffer = await file.arrayBuffer();
-  const audioContext = new AudioContext();
-  const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-  const sampleRate = audioBuffer.sampleRate;
-  const numberOfChannels = audioBuffer.numberOfChannels;
-  const length = audioBuffer.length;
-
-  // Get channel data for all channels
-  const channels: Float32Array<ArrayBuffer>[] = [];
-for (let c = 0; c < numberOfChannels; c++) {
-  const channelData = audioBuffer.getChannelData(c);
-  const copy = new Float32Array(channelData.length);
-  copy.set(channelData);
-  channels.push(copy);
+/** Stereo copy of any buffer (mono → dual mono). */
+export function toStereo(b: AudioBuffer): AudioBuffer {
+  if (b.numberOfChannels === 2) return b;
+  const out = new AudioBuffer({ numberOfChannels: 2, length: b.length, sampleRate: b.sampleRate });
+  out.copyToChannel(b.getChannelData(0), 0);
+  out.copyToChannel(b.getChannelData(b.numberOfChannels > 1 ? 1 : 0), 1);
+  return out;
 }
 
-  // ── STEP 1: Measure input LUFS ──────────────────────────────
-  console.log("[Aura Master] Step 1 — Measuring input loudness...");
-  const inputLUFS = await measureLUFS(channels, sampleRate);
-  console.log(`[Aura Master] Input LUFS: ${inputLUFS.toFixed(2)}`);
+// ── Tonal balance (pink reference) ─────────────────────────────────────────
+const BANDS = [
+  { key: "sub", lo: 20, hi: 60 }, { key: "bass", lo: 60, hi: 200 }, { key: "lowMid", lo: 200, hi: 500 },
+  { key: "mid", lo: 500, hi: 2000 }, { key: "highMid", lo: 2000, hi: 6000 }, { key: "air", lo: 6000, hi: 20000 },
+] as const;
+const pinkRef = (lo: number, hi: number) => 10 * Math.log10(Math.log(hi / lo) / (hi - lo));
 
-  // ── STEP 2: Input Gain — push toward target LUFS ────────────
-  console.log("[Aura Master] Step 2 — Applying input gain...");
-  const gainDB = params?.inputGain ?? (targetLUFS - inputLUFS);
-  const gainLinear = Math.pow(10, gainDB / 20);
-  console.log(`[Aura Master] Gain: ${gainDB.toFixed(2)} dB (${gainLinear.toFixed(3)}x)`);
+/** Gentle shelf corrections (dB) that move the mix toward a pink balance. */
+export function planTonalBalance(premix: AudioBuffer): { low: number; high: number } {
+  const f = analyzeChannelsFrequency(chOf(premix) as Float32Array<ArrayBuffer>[], premix.sampleRate);
+  if (f.mid == null || f.bass == null || f.highMid == null) return { low: 0, high: 0 };
+  const refMid = pinkRef(500, 2000);
+  const dev = (k: (typeof BANDS)[number]["key"]) => {
+    const b = BANDS.find(x => x.key === k)!;
+    const v = (f as Record<string, number | null>)[k];
+    return v == null ? 0 : (v - f.mid!) - (pinkRef(b.lo, b.hi) - refMid);
+  };
+  const lowDev = 0.4 * dev("sub") + 0.6 * dev("bass");
+  const highDev = 0.6 * dev("highMid") + 0.4 * dev("air");
+  const shape = (d: number, lo: number, hi: number) => {
+    if (Math.abs(d) < 1.5) return 0;               // dead band — leave good mixes alone
+    return Math.max(lo, Math.min(hi, -d * 0.4));   // correct 40 % of the deviation
+  };
+  return { low: r2(shape(lowDev, -3, 2)), high: r2(shape(highDev, -2, 3)) };
+}
 
-  for (let c = 0; c < numberOfChannels; c++) {
-    for (let i = 0; i < length; i++) {
-      channels[c][i] *= gainLinear;
-    }
+// ── Planning (AI decisions) ─────────────────────────────────────────────────
+
+export interface MasterPlan { settings: MasterSettings; mastered: AudioBuffer; lufs: number; passes: number }
+
+/**
+ * Plan + render a master for a stereo premix. Iterates input gain on the real
+ * chain (secant method) until integrated loudness hits the target.
+ */
+export async function planMaster(premixIn: AudioBuffer, opts: Partial<MasterSettings> & { autoEq?: boolean } = {}): Promise<MasterPlan> {
+  const premix = toStereo(premixIn);
+  const base = { ...defaultMaster(), ...opts, bypass: { ...defaultMaster().bypass, ...(opts.bypass ?? {}) } };
+  const target = base.targetLUFS ?? DEFAULT_TARGET_LUFS;
+  if (opts.autoEq !== false && opts.lowShelfGain === undefined && opts.highShelfGain === undefined) {
+    const tb = planTonalBalance(premix);
+    base.lowShelfGain = tb.low; base.highShelfGain = tb.high;
   }
-
-  // ── STEP 3: Low Shelf — reduce mud ──────────────────────────
-  console.log(`[Aura Master] Step 3 — Low shelf EQ (${lowShelfGain}dB @ ${lowShelfFreq}Hz)...`);
-  for (let c = 0; c < numberOfChannels; c++) {
-    channels[c] = applyLowShelf(channels[c], sampleRate, lowShelfFreq, lowShelfGain);
+  const inLufs = integratedLufs(chOf(premix), premix.sampleRate);
+  if (!Number.isFinite(inLufs)) {
+    const mastered = await renderMaster(premix, { ...base, inputGain: 0 });
+    return { settings: { ...base, inputGain: 0 }, mastered, lufs: -Infinity, passes: 1 };
   }
-
-  // ── STEP 4: High Shelf — add air ────────────────────────────
-  console.log(`[Aura Master] Step 4 — High shelf EQ (+${highShelfGain}dB @ ${highShelfFreq}Hz)...`);
-  for (let c = 0; c < numberOfChannels; c++) {
-    channels[c] = applyHighShelf(channels[c], sampleRate, highShelfFreq, highShelfGain);
+  let g0 = Math.min(24, target - inLufs);
+  let s = { ...base, inputGain: r2(g0) };
+  let out = await renderMaster(premix, s);
+  let l0 = integratedLufs(chOf(out), premix.sampleRate);
+  let passes = 1;
+  let g1 = Math.min(24, g0 + (target - l0));
+  while (passes < 5 && Math.abs(target - l0) > 0.2) {
+    const s1 = { ...base, inputGain: r2(g1) };
+    const o1 = await renderMaster(premix, s1);
+    const l1 = integratedLufs(chOf(o1), premix.sampleRate);
+    passes++;
+    s = s1; out = o1;
+    if (Math.abs(target - l1) <= 0.2 || g1 >= 24) { l0 = l1; break; }
+    const slope = (l1 - l0) / (g1 - g0 || 1e-6);
+    const next = g1 + (target - l1) / Math.max(0.25, Math.min(1.5, slope));
+    g0 = g1; l0 = l1; g1 = Math.min(24, next);
   }
+  const lufs = integratedLufs(chOf(out), premix.sampleRate);
+  console.log(`[Aura Master V2] in ${inLufs.toFixed(1)} LUFS → gain ${s.inputGain} dB → ${lufs.toFixed(2)} LUFS (target ${target}, ${passes} passes)`);
+  return { settings: s, mastered: out, lufs, passes };
+}
 
-  // ── STEP 5: Soft Clipper ─────────────────────────────────────
-  console.log(`[Aura Master] Step 5 — Soft saturation (drive: ${saturationDrive})...`);
-  for (let c = 0; c < numberOfChannels; c++) {
-    channels[c] = applySoftClipper(channels[c], saturationDrive);
+/** Full analysis of a finished master (feeds the projects.master_* columns). */
+export function analyseMaster(mastered: AudioBuffer) {
+  const ch = chOf(mastered) as Float32Array<ArrayBuffer>[];
+  const rep = measureLoudness(ch, mastered.sampleRate, true);
+  let sq = 0, n = 0;
+  for (const c of ch) for (let i = 0; i < c.length; i++) { sq += c[i] * c[i]; n++; }
+  const win = Math.round(0.5 * mastered.sampleRate), w: number[] = [];
+  for (let s = 0; s + win <= mastered.length; s += win) {
+    let ws = 0;
+    for (const c of ch) for (let i = s; i < s + win; i++) ws += c[i] * c[i];
+    const r = Math.sqrt(ws / (win * ch.length));
+    if (r > 0.001) w.push(20 * Math.log10(r));
   }
-
-  // ── STEP 6: Brickwall Limiter ────────────────────────────────
-  console.log(`[Aura Master] Step 6 — Brickwall limiting (ceiling: ${limiterCeiling} dBTP)...`);
-  const ceilingLinear = Math.pow(10, limiterCeiling / 20);
-  for (let c = 0; c < numberOfChannels; c++) {
-    channels[c] = applyLimiter(channels[c], ceilingLinear);
-  }
-
-  // ── STEP 7: Measure output ───────────────────────────────────
-  console.log("[Aura Master] Step 7 — Measuring output...");
-  const outputLUFS = await measureLUFS(channels, sampleRate);
-  let outputPeak = 0;
-  for (const ch of channels) {
-    for (let i = 0; i < ch.length; i++) {
-      if (Math.abs(ch[i]) > outputPeak) outputPeak = Math.abs(ch[i]);
-    }
-  }
-  const outputPeakDB = 20 * Math.log10(outputPeak);
-
-  // RMS
-  let rmsSum = 0;
-  let rmsCount = 0;
-  for (const ch of channels) {
-    for (let i = 0; i < ch.length; i++) {
-      rmsSum += ch[i] * ch[i];
-      rmsCount++;
-    }
-  }
-  const outputRMS = 20 * Math.log10(Math.sqrt(rmsSum / rmsCount));
-
-  // Dynamic range — 500ms windows
-  const windowSize = Math.round(0.5 * sampleRate);
-  const windowRMS: number[] = [];
-  for (let start = 0; start + windowSize <= length; start += windowSize) {
-    let wSum = 0;
-    for (const ch of channels) {
-      for (let i = start; i < start + windowSize; i++) {
-        wSum += ch[i] * ch[i];
-      }
-    }
-    const wRMS = Math.sqrt(wSum / (windowSize * numberOfChannels));
-    if (wRMS > 0.001) windowRMS.push(20 * Math.log10(wRMS));
-  }
-  windowRMS.sort((a, b) => a - b);
-  const outputDR = windowRMS.length > 1
-    ? windowRMS[windowRMS.length - 1] - windowRMS[0]
-    : null;
-
-  console.log("[Aura Master] Output:", {
-    lufs: outputLUFS.toFixed(2),
-    truePeak: outputPeakDB.toFixed(2),
-    rms: outputRMS.toFixed(2),
-    dr: outputDR?.toFixed(2),
-  });
-
-  // ── STEP 8: Export to WAV blob ───────────────────────────────
-  console.log("[Aura Master] Step 8 — Exporting WAV...");
-  const masterBuffer = audioContext.createBuffer(
-    numberOfChannels,
-    length,
-    sampleRate
-  );
-  for (let c = 0; c < numberOfChannels; c++) {
-    masterBuffer.copyToChannel(channels[c], c);
-  }
-
-  const masterBlob = await encodeWAV(masterBuffer);
-
-  console.log("[Aura Master] Mastering complete.");
-
-  // Measure master frequency and stereo directly from processed channels
-  console.log("[Aura Master] Measuring master frequency...");
-  const masterFreq = analyzeChannelsFrequency(channels, sampleRate);
-  const masterStereo = analyzeChannelsStereo(channels);
-  console.log("[Aura Master] Master Frequency:", masterFreq);
-  console.log("[Aura Master] Master Stereo:", masterStereo);
-
+  w.sort((a, b) => a - b);
+  const freq = analyzeChannelsFrequency(ch, mastered.sampleRate);
+  const st = analyzeChannelsStereo(ch);
   return {
-    masterBlob,
-    lufs: parseFloat(outputLUFS.toFixed(2)),
-    truePeak: parseFloat(outputPeakDB.toFixed(2)),
-    dynamicRange: outputDR ? parseFloat(outputDR.toFixed(2)) : null,
-    rms: parseFloat(outputRMS.toFixed(2)),
-    freqSub: masterFreq.sub,
-    freqBass: masterFreq.bass,
-    freqLowMid: masterFreq.lowMid,
-    freqMid: masterFreq.mid,
-    freqHighMid: masterFreq.highMid,
-    freqAir: masterFreq.air,
-    stereoCorrelation: masterStereo.correlation,
-    stereoWidth: masterStereo.stereoWidth,
-    // Chain params used
-    inputGain: parseFloat(gainDB.toFixed(2)),
-    lowShelfGain,
-    lowShelfFreq,
-    highShelfGain,
-    highShelfFreq,
-    saturationDrive,
-    limiterCeiling,
-    targetLUFS,
+    lufs: Number.isFinite(rep.integrated) ? r2(rep.integrated) : null,
+    truePeak: Number.isFinite(rep.truePeakDb) ? r2(rep.truePeakDb) : null,
+    lra: rep.lra != null ? r2(rep.lra) : null,
+    dynamicRange: w.length > 1 ? r2(w[w.length - 1] - w[0]) : null,
+    rms: n > 0 && sq > 0 ? r2(10 * Math.log10(sq / n)) : null,
+    report: rep, freq, stereo: st,
   };
 }
 
-// ── DSP FUNCTIONS ─────────────────────────────────────────────
+/**
+ * auraMaster — master a FILE. With no params the AI plans everything
+ * (tonal balance + auto gain to target). With params (DAW), it renders
+ * exactly those settings; if inputGain is omitted it is solved for targetLUFS.
+ */
+export async function auraMaster(file: File | Blob, params?: MasterParams & { settings?: MasterSettings }): Promise<MasterResult> {
+  const ac = new AudioContext();
+  let decoded: AudioBuffer;
+  try { decoded = await ac.decodeAudioData(await file.arrayBuffer()); } finally { ac.close(); }
+  return masterBuffer(decoded, params);
+}
 
-// Measure integrated LUFS from raw channel arrays
-async function measureLUFS(
-  channels: Float32Array[],
-  sampleRate: number
-): Promise<number> {
-  const momentarySize = Math.round(0.4 * sampleRate);
-  const hopSize = Math.round(0.1 * sampleRate);
-  const length = channels[0].length;
-  const blocks: number[] = [];
+export async function masterBuffer(input: AudioBuffer, params?: MasterParams & { settings?: MasterSettings }): Promise<MasterResult> {
+  const premix = toStereo(input);
+  let settings: MasterSettings, mastered: AudioBuffer;
+  if (params?.settings) {
+    settings = params.settings;
+    mastered = await renderMaster(premix, settings);
+  } else {
+    const p: Partial<MasterSettings> = {};
+    if (params?.targetLUFS != null) p.targetLUFS = params.targetLUFS;
+    if (params?.limiterCeiling != null) p.limiterCeiling = params.limiterCeiling;
+    if (params?.lowShelfGain != null) p.lowShelfGain = params.lowShelfGain;
+    if (params?.lowShelfFreq != null) p.lowShelfFreq = params.lowShelfFreq;
+    if (params?.highShelfGain != null) p.highShelfGain = params.highShelfGain;
+    if (params?.highShelfFreq != null) p.highShelfFreq = params.highShelfFreq;
+    if (params?.saturationDrive != null) p.saturationDrive = params.saturationDrive;
+    if (params?.inputGain != null) {
+      settings = { ...defaultMaster(), ...p, inputGain: params.inputGain };
+      mastered = await renderMaster(premix, settings);
+    } else {
+      const plan = await planMaster(premix, p);
+      settings = plan.settings; mastered = plan.mastered;
+    }
+  }
+  const a = analyseMaster(mastered);
+  const masterBlob = encodeWAV(mastered);
+  return {
+    masterBlob, masterBuffer: mastered,
+    lufs: a.lufs, truePeak: a.truePeak, dynamicRange: a.dynamicRange, lra: a.lra, rms: a.rms,
+    freqSub: a.freq.sub, freqBass: a.freq.bass, freqLowMid: a.freq.lowMid, freqMid: a.freq.mid,
+    freqHighMid: a.freq.highMid, freqAir: a.freq.air,
+    stereoCorrelation: a.stereo.correlation, stereoWidth: a.stereo.stereoWidth,
+    inputGain: settings.inputGain, lowShelfGain: settings.lowShelfGain, lowShelfFreq: settings.lowShelfFreq,
+    highShelfGain: settings.highShelfGain, highShelfFreq: settings.highShelfFreq,
+    saturationDrive: settings.saturationDrive, limiterCeiling: settings.limiterCeiling, targetLUFS: settings.targetLUFS,
+    settings,
+  };
+}
 
-  for (let start = 0; start + momentarySize <= length; start += hopSize) {
-    let sum = 0;
-    let count = 0;
-    for (const ch of channels) {
-      for (let i = start; i < start + momentarySize; i++) {
-        sum += ch[i] * ch[i];
-        count++;
+/** 16-bit PCM WAV with TPDF dither (or 24-bit, no dither). */
+export function encodeWAV(audioBuffer: AudioBuffer, bitDepth: 16 | 24 = 16): Blob {
+  const nCh = audioBuffer.numberOfChannels, sr = audioBuffer.sampleRate, len = audioBuffer.length;
+  const bps = bitDepth / 8, blockAlign = nCh * bps, dataSize = len * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+  const ws = (o: number, s: string) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, "RIFF"); view.setUint32(4, 36 + dataSize, true); ws(8, "WAVE"); ws(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, nCh, true);
+  view.setUint32(24, sr, true); view.setUint32(28, sr * blockAlign, true);
+  view.setUint16(32, blockAlign, true); view.setUint16(34, bitDepth, true);
+  ws(36, "data"); view.setUint32(40, dataSize, true);
+  const chans: Float32Array[] = [];
+  for (let c = 0; c < nCh; c++) chans.push(audioBuffer.getChannelData(c));
+  let off = 44, seed = 22222;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let i = 0; i < len; i++) {
+    for (let c = 0; c < nCh; c++) {
+      const s = chans[c][i];
+      if (bitDepth === 16) {
+        const v = Math.round(s * 32767 + (rnd() - rnd())); // TPDF ±1 LSB
+        view.setInt16(off, Math.max(-32768, Math.min(32767, v)), true); off += 2;
+      } else {
+        const v = Math.max(-8388608, Math.min(8388607, Math.round(s * 8388607)));
+        view.setUint8(off, v & 0xff); view.setUint8(off + 1, (v >> 8) & 0xff); view.setUint8(off + 2, (v >> 16) & 0xff); off += 3;
       }
     }
-    const ms = sum / count;
-    if (ms > 0) blocks.push(-0.691 + 10 * Math.log10(ms));
   }
-
-  const absGated = blocks.filter(l => l > -70);
-  const ungatedPower = absGated.reduce((s, l) => s + Math.pow(10, l / 10), 0) / absGated.length;
-  const relThreshold = 10 * Math.log10(ungatedPower) - 10;
-  const relGated = absGated.filter(l => l > relThreshold);
-  const power = relGated.reduce((s, l) => s + Math.pow(10, l / 10), 0) / relGated.length;
-
-  // Apply same calibration offset as lufsDetector
-  return -0.691 + 10 * Math.log10(power) + 3.8;
-}
-
-// Low shelf filter
-function applyLowShelf(
-  data: Float32Array,
-  sampleRate: number,
-  frequency: number,
-  gainDB: number
-): Float32Array<ArrayBuffer> {
-  const A = Math.pow(10, gainDB / 40);
-  const w0 = 2 * Math.PI * frequency / sampleRate;
-  const alpha = Math.sin(w0) / (2 * 0.7071);
-
-  const b0 = A * ((A+1) - (A-1)*Math.cos(w0) + 2*Math.sqrt(A)*alpha);
-  const b1 = 2*A * ((A-1) - (A+1)*Math.cos(w0));
-  const b2 = A * ((A+1) - (A-1)*Math.cos(w0) - 2*Math.sqrt(A)*alpha);
-  const a0 = (A+1) + (A-1)*Math.cos(w0) + 2*Math.sqrt(A)*alpha;
-  const a1 = -2 * ((A-1) + (A+1)*Math.cos(w0));
-  const a2 = (A+1) + (A-1)*Math.cos(w0) - 2*Math.sqrt(A)*alpha;
-
-  const output = new Float32Array(data.length);
-  let x1=0, x2=0, y1=0, y2=0;
-  for (let i = 0; i < data.length; i++) {
-    const x0 = data[i];
-    const y0 = (b0/a0)*x0 + (b1/a0)*x1 + (b2/a0)*x2
-             - (a1/a0)*y1 - (a2/a0)*y2;
-    output[i] = y0;
-    x2=x1; x1=x0; y2=y1; y1=y0;
-  }
-  return output;
-}
-
-// High shelf filter
-function applyHighShelf(
-  data: Float32Array,
-  sampleRate: number,
-  frequency: number,
-  gainDB: number
-): Float32Array<ArrayBuffer> {
-  const A = Math.pow(10, gainDB / 40);
-  const w0 = 2 * Math.PI * frequency / sampleRate;
-  const alpha = Math.sin(w0) / (2 * 0.7071);
-
-  const b0 = A * ((A+1) + (A-1)*Math.cos(w0) + 2*Math.sqrt(A)*alpha);
-  const b1 = -2*A * ((A-1) + (A+1)*Math.cos(w0));
-  const b2 = A * ((A+1) + (A-1)*Math.cos(w0) - 2*Math.sqrt(A)*alpha);
-  const a0 = (A+1) - (A-1)*Math.cos(w0) + 2*Math.sqrt(A)*alpha;
-  const a1 = 2 * ((A-1) - (A+1)*Math.cos(w0));
-  const a2 = (A+1) - (A-1)*Math.cos(w0) - 2*Math.sqrt(A)*alpha;
-
-  const output = new Float32Array(data.length);
-  let x1=0, x2=0, y1=0, y2=0;
-  for (let i = 0; i < data.length; i++) {
-    const x0 = data[i];
-    const y0 = (b0/a0)*x0 + (b1/a0)*x1 + (b2/a0)*x2
-             - (a1/a0)*y1 - (a2/a0)*y2;
-    output[i] = y0;
-    x2=x1; x1=x0; y2=y1; y1=y0;
-  }
-  return output;
-}
-
-// Soft clipper — gentle waveshaping
-function applySoftClipper(
-  data: Float32Array,
-  threshold: number
-): Float32Array<ArrayBuffer> {
-  const output = new Float32Array(data.length);
-  for (let i = 0; i < data.length; i++) {
-    const x = data[i];
-    const abs = Math.abs(x);
-    if (abs <= threshold) {
-      output[i] = x;
-    } else {
-      // Soft knee above threshold
-      const sign = x > 0 ? 1 : -1;
-      output[i] = sign * (threshold + (1 - threshold) *
-        Math.tanh((abs - threshold) / (1 - threshold)));
-    }
-  }
-  return output;
-}
-
-// Brickwall limiter — lookahead peak limiting
-function applyLimiter(
-  data: Float32Array,
-  ceiling: number
-): Float32Array<ArrayBuffer> {
-  const output = new Float32Array(data.length);
-  const attackTime = 64;   // samples
-  const releaseTime = 4410; // samples (~100ms at 44100)
-  let gain = 1.0;
-
-  for (let i = 0; i < data.length; i++) {
-    const abs = Math.abs(data[i]);
-    const targetGain = abs > ceiling ? ceiling / abs : 1.0;
-
-    if (targetGain < gain) {
-      // Attack — fast gain reduction
-      gain = gain + (targetGain - gain) / attackTime;
-    } else {
-      // Release — slow gain recovery
-      gain = gain + (targetGain - gain) / releaseTime;
-    }
-
-    output[i] = data[i] * Math.min(gain, 1.0);
-  }
-
-  return output;
+  return new Blob([buffer], { type: "audio/wav" });
 }
 
 // MP3 encoding using MediaRecorder API (built into browser, no library needed)
@@ -406,57 +297,6 @@ export async function encodeMp3(audioBuffer: AudioBuffer): Promise<Blob> {
     } catch (err) {
       reject(err);
     }
-  });
-}
-
-// WAV encoder
-function encodeWAV(audioBuffer: AudioBuffer): Promise<Blob> {
-  return new Promise((resolve) => {
-    const numberOfChannels = audioBuffer.numberOfChannels;
-    const sampleRate = audioBuffer.sampleRate;
-    const length = audioBuffer.length;
-    const bitDepth = 16;
-    const bytesPerSample = bitDepth / 8;
-    const blockAlign = numberOfChannels * bytesPerSample;
-    const byteRate = sampleRate * blockAlign;
-    const dataSize = length * blockAlign;
-    const bufferSize = 44 + dataSize;
-
-    const buffer = new ArrayBuffer(bufferSize);
-    const view = new DataView(buffer);
-
-    // WAV header
-    const writeString = (offset: number, str: string) => {
-      for (let i = 0; i < str.length; i++) {
-        view.setUint8(offset + i, str.charCodeAt(i));
-      }
-    };
-
-    writeString(0, "RIFF");
-    view.setUint32(4, bufferSize - 8, true);
-    writeString(8, "WAVE");
-    writeString(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, numberOfChannels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, byteRate, true);
-    view.setUint16(32, blockAlign, true);
-    view.setUint16(34, bitDepth, true);
-    writeString(36, "data");
-    view.setUint32(40, dataSize, true);
-
-    // Interleave channels and write samples
-    let offset = 44;
-    for (let i = 0; i < length; i++) {
-      for (let c = 0; c < numberOfChannels; c++) {
-        const sample = Math.max(-1, Math.min(1, audioBuffer.getChannelData(c)[i]));
-        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
-        offset += 2;
-      }
-    }
-
-    resolve(new Blob([buffer], { type: "audio/wav" }));
   });
 }
 

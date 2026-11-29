@@ -55,8 +55,9 @@ export default function DawProjectSwitcher({ currentId, currentName, accent }: P
   const switchTo = (id: string) => {
     setOpen(false);
     if (id === currentId) return;
-    // The DAW keeps mix changes in this session until you export.
-    if (!window.confirm("Switch project? Mix changes you haven't exported will be lost.")) return;
+    // DAW changes autosave (to the project and to this browser), so switching
+    // is safe. The DAW page listens for this event to flush any pending save.
+    window.dispatchEvent(new CustomEvent("nokashi:daw-flush"));
     // Full load so the audio engine starts fresh for the new project.
     window.location.assign(`/projects/${id}/daw`);
   };
@@ -122,7 +123,7 @@ export default function DawProjectSwitcher({ currentId, currentName, accent }: P
           <button
             onClick={() => {
               setOpen(false);
-              if (window.confirm("Leave the DAW to start a new project? Mix changes you haven't exported will be lost.")) router.push("/projects/create/producer");
+              window.dispatchEvent(new CustomEvent("nokashi:daw-flush")); router.push("/projects/create/producer");
             }}
             className="w-full flex items-center gap-2 px-3 py-2.5 text-sm font-semibold border-t transition"
             style={{ borderColor: "var(--border)", color: accent }}

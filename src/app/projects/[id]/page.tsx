@@ -12,6 +12,7 @@ import { supabase } from "@/lib/supabase";
 import { useParams, useRouter } from "next/navigation";
 import { analyzeAudio } from "@/intelligence/ears/audioAnalyzer";
 import { auraMaster, encodeMp3 } from "@/intelligence/master/auraMaster";
+import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
 import Navbar from "@/components/Navbar";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
@@ -226,6 +227,7 @@ const runMastering = async (
     console.log("[Aura Master] Starting...");
     const result = await auraMaster(file);
     console.log("[Aura Master] Complete", result);
+    const dawState = freshState(makeAiSnapshot({}, result.settings)); // mix track channel added by the DAW
 
     // Upload master WAV to Supabase Storage
     const { data: { user } } = await supabase.auth.getUser();
@@ -246,6 +248,7 @@ const runMastering = async (
     }
 
     console.log("[Aura Master] Master uploaded to", uploadData.path);
+    await setCachedAudio(uploadData.path, result.masterBlob); // first play = zero egress
 
     // Save master metrics and file path
     const { error } = await supabase
@@ -280,6 +283,8 @@ const runMastering = async (
       .eq("id", projectId);
 
     if (error) throw error;
+    const { error: dawErr } = await supabase.from("projects").update({ daw_state: dawState }).eq("id", projectId);
+    if (dawErr) console.warn("[DAW] daw_state not saved (run the DAW SQL migration):", dawErr.message);
 
     console.log("[Aura Master] Project updated with master data");
 
