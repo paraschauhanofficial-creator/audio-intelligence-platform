@@ -565,21 +565,35 @@ export default function ComparePage() {
               <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
                 <h2 className="text-lg font-bold mb-3">Your versions</h2>
                 <div className="flex flex-col gap-2">
-                  <div className="hidden sm:flex items-center gap-3 text-[10px] uppercase tracking-wider px-2" style={{ color: "var(--text-muted)" }}>
-                    <span className="w-20 shrink-0">Version</span><span className="flex-1">Match to reference</span><span className="w-10 text-right">/10</span><span className="w-16 text-right">Industry</span><span className="w-48">File</span>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] uppercase tracking-wider px-2" style={{ color: "var(--text-muted)" }}>
+                    <span className="hidden sm:block w-20 shrink-0">Version</span>
+                    <span className="flex items-center gap-1.5"><span className="w-4 h-2 rounded-full" style={{ backgroundColor: REF }} />Match to reference</span>
+                    <span className="flex items-center gap-1.5"><span className="w-4 h-2 rounded-full" style={{ backgroundColor: IND }} />Industry standard{genre === "other" ? "" : ` · ${gLabel}`}</span>
+                    <span className="hidden sm:block ml-auto w-48">File</span>
                   </div>
-                  {attempts.map((a, i) => (
-                    <button key={i} onClick={() => setViewIdx(i)} aria-current={i === sel}
-                      className="flex items-center gap-3 text-sm text-left rounded-lg px-2 py-1.5" style={{ backgroundColor: i === sel ? `${ACCENT}18` : "transparent", outline: i === sel ? `1px solid ${ACCENT}66` : "none" }}>
-                      <span className="w-20 shrink-0" style={{ color: i === sel ? ACCENT : "var(--text-muted)" }}>Version {verOf(a, i)}{i === sel ? " ●" : ""}</span>
-                      <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
-                        <div className="h-full rounded-full" style={{ width: `${a.result.rating * 10}%`, backgroundColor: scoreColor(a.result.rating) }} />
+                  {attempts.map((a, i) => {
+                    const indR = industryCheck(a.profile, genre).rating;
+                    const bar = (v: number, color: string, label: string, title: string) => (
+                      <div className="flex items-center gap-2" title={title}>
+                        <span className="w-8 shrink-0 text-[10px] font-semibold uppercase" style={{ color }}>{label}</span>
+                        <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
+                          <div className="h-full rounded-full" style={{ width: `${v * 10}%`, backgroundColor: scoreColor(v), boxShadow: `inset 0 0 0 1px ${color}55` }} />
+                        </div>
+                        <span className="font-mono w-9 text-right text-xs" style={{ color: scoreColor(v) }}>{v.toFixed(1)}</span>
                       </div>
-                      <span className="font-mono w-10 text-right" style={{ color: scoreColor(a.result.rating) }}>{a.result.rating.toFixed(1)}</span>
-                      <span className="font-mono w-16 text-right text-xs" style={{ color: IND }}>{industryCheck(a.profile, genre).rating.toFixed(1)}</span>
-                      <span className="hidden sm:block text-xs truncate w-48" style={{ color: "var(--text-muted)" }}>{a.profile.name}</span>
-                    </button>
-                  ))}
+                    );
+                    return (
+                      <button key={i} onClick={() => setViewIdx(i)} aria-current={i === sel}
+                        className="flex items-center gap-3 text-sm text-left rounded-lg px-2 py-2" style={{ backgroundColor: i === sel ? `${ACCENT}18` : "transparent", outline: i === sel ? `1px solid ${ACCENT}66` : "none" }}>
+                        <span className="w-16 sm:w-20 shrink-0" style={{ color: i === sel ? ACCENT : "var(--text-muted)" }}>Version {verOf(a, i)}{i === sel ? " ●" : ""}</span>
+                        <div className="flex-1 min-w-0 flex flex-col gap-1">
+                          {bar(a.result.rating, REF, "Ref", `Match to reference: ${a.result.rating.toFixed(1)} / 10`)}
+                          {bar(indR, IND, "Std", `Industry standard (${gLabel}): ${indR.toFixed(1)} / 10`)}
+                        </div>
+                        <span className="hidden sm:block text-xs truncate w-48" style={{ color: "var(--text-muted)" }}>{a.profile.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             )}
