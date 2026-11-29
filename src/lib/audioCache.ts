@@ -84,3 +84,11 @@ export async function getCachedAudioUrl(filePath: string): Promise<string | null
   if (!blob) return null;
   return URL.createObjectURL(blob);
 }
+/** True when the file is already in the browser cache (no read, no egress). */
+export async function hasCachedAudio(filePath: string): Promise<boolean> {
+  if (typeof caches === "undefined") return false;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    return !!(await cache.match(cacheKey(filePath)));
+  } catch { return false; }
+}

@@ -1,13 +1,21 @@
 "use client";
-
-import { useEffect, useState, useRef } from "react";
-import WaveSurfer from "wavesurfer.js";
+/**
+ * Project page — src/app/projects/[id]/page.tsx
+ *
+ * Shows one project: the processing pipeline (analysis → mastering run right
+ * here in the browser), before/after A/B player, measurements, spectrum,
+ * stereo, files and downloads.
+ *
+ * Egress: every upload is written to the browser cache when it's uploaded, so
+ * analysis, mastering, playback and downloads read it from this device. The
+ * network is only used on a cache miss (another device / cleared cache), and
+ * then it's logged against the playback budget and cached.
+ */
+import { useEffect, useRef, useState } from "react";
 import {
-  Music2,
-  Trash2,
-  Plus,
+  Trash2, Plus, Pencil, Check, X, Download, SlidersVertical, ChevronLeft, Clock, FileAudio, Music2, Waves, Activity,
+  Gauge, Sparkles, Info, HardDriveDownload, Loader2, MonitorSmartphone,
 } from "lucide-react";
-
 import { supabase } from "@/lib/supabase";
 import { useParams, useRouter } from "next/navigation";
 import { analyzeAudio } from "@/intelligence/ears/audioAnalyzer";
@@ -16,202 +24,107 @@ import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
 import { resolveGenre, GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import Navbar from "@/components/Navbar";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
-import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
+import { getCachedAudio, setCachedAudio, hasCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
+import { Pipeline, Pill, Card, Compare, ABPlayer, MASTER_GOLD, type Step } from "@/components/project/ProjectParts";
+
+type Live = { stage: "analysing" | "mastering" | "saving"; label: string; startedAt: number };
+const STAGE_SPAN: Record<Live["stage"], [number, number, number]> = {
+  // [from %, to %, typical seconds]
+  analysing: [22, 45, 12],
+  mastering: [50, 88, 25],
+  saving: [88, 98, 8],
+};
 
 export default function ProjectPage() {
   const params = useParams();
   const router = useRouter();
-  const ENABLE_WAVEFORMS = true; // flipped July 19 — egress billing reset
 
   const [project, setProject] = useState<any>(null);
   const [files, setFiles] = useState<any[]>([]);
   const [daysRemaining, setDaysRemaining] = useState(0);
-  const [editing, setEditing] =
-  useState(false);
-
-  const [editName, setEditName] =
-  useState("");
-
-  const [editGenre, setEditGenre] =
-  useState("");
-
-  const [editPrompt, setEditPrompt] =
-  useState("");
-  const waveformRef = useRef<HTMLDivElement>(null);
-  const wavesurferRef = useRef<any>(null);
-  const [currentTime, setCurrentTime] = useState("0:00");
-  const [duration, setDuration] = useState("0:00");
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editGenre, setEditGenre] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
   const [egressBlocked, setEgressBlocked] = useState(false);
-  const [isPlaying, setIsPlaying] =
-  useState(false);
-  const [uploadedPreviewUrl, setUploadedPreviewUrl] =
-  useState("");
+  const [live, setLive] = useState<Live | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [cachedMap, setCachedMap] = useState<Record<string, boolean>>({});
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const analysisRunning = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [uploadedPreviewName, setUploadedPreviewName] =
-  useState("");
+  const inputBg = "var(--card)";
 
-  const uploadedAudioRef =
-  useRef<HTMLAudioElement>(null);
+  useEffect(() => { loadProject(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const previewBlobUrlRef = useRef<string>("");
-
-const [uploadedPlaying, setUploadedPlaying] =
-  useState(false);
-
-const [uploadedProgress, setUploadedProgress] =
-  useState(0);
-
-const analysisRunning = useRef(false);
-
-const masterWaveformRef = useRef<HTMLDivElement>(null);
-const masterWavesurferRef = useRef<any>(null);
-const [masterPlaying, setMasterPlaying] = useState(false);
-const [masterCurrentTime, setMasterCurrentTime] = useState("0:00");
-const [masterDuration, setMasterDuration] = useState("0:00");
-
-// ── Simple audio preview players (replaces waveforms) ──────────────────
-const mixAudioRef = useRef<HTMLAudioElement>(null);
-const masterAudioRef = useRef<HTMLAudioElement>(null);
-const [mixAudioUrl, setMixAudioUrl] = useState("");
-const [masterAudioUrl, setMasterAudioUrl] = useState("");
-const [mixAudioPlaying, setMixAudioPlaying] = useState(false);
-const [masterAudioPlaying, setMasterAudioPlaying] = useState(false);
-const [mixAudioProgress, setMixAudioProgress] = useState(0);
-const [masterAudioProgress, setMasterAudioProgress] = useState(0);
-const [mixAudioTime, setMixAudioTime] = useState("0:00");
-const [masterAudioTime, setMasterAudioTime] = useState("0:00");
-const [mixAudioDuration, setMixAudioDuration] = useState("0:00");
-const [masterAudioDuration, setMasterAudioDuration] = useState("0:00");
-const mixAudioBlobRef = useRef<string>("");
-const masterAudioBlobRef = useRef<string>("");
-
-  const fileInputRef =
-  useRef<HTMLInputElement>(null);
-
-  // Theme — identical pattern to every other migrated page (see projects/page.tsx)
-  const [isDarkMode, setIsDarkMode] = useState(true);
-
+  // tick while something runs (drives the progress estimate + elapsed time)
   useEffect(() => {
-    const saved = localStorage.getItem("nokashi-theme");
-    setIsDarkMode(saved !== "light");
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(!document.documentElement.classList.contains("theme-light"));
-    });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
+    if (!live) return;
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [live]);
 
-  const inputBg = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
-
+  // which files are already on this device (free to play)
+  const masterPath: string | null = project?.master_file_path ?? null;
+  const mixPath: string | null = files[0]?.file_path ?? null;
   useEffect(() => {
-    loadProject();
-  }, []);
+    let off = false;
+    (async () => {
+      const m: Record<string, boolean> = {};
+      for (const p of [mixPath, masterPath]) if (p) m[p] = await hasCachedAudio(p);
+      if (!off) setCachedMap(m);
+    })();
+    return () => { off = true; };
+  }, [mixPath, masterPath]);
 
-  useEffect(() => {
-    // Auto-trigger analysis if project was just uploaded
-    // and analysis hasn't been run yet (no integrated_lufs means not analysed)
-    if (
-      project &&
-      files.length > 0 &&
-      project.processing_stage === "uploaded" &&
-      project.integrated_lufs === null &&
-      project.audio_type === "mix" &&
-      !analysisRunning.current
-    ) {
-      analysisRunning.current = true;
-      // Download the file from Supabase storage and run analysis
-      const triggerAnalysis = async () => {
-        const { data, error } = await supabase.storage
-          .from("project-files")
-          .createSignedUrl(files[0].file_path, 3600);
-
-        if (error || !data) {
-          console.error("[Aura Ears] Could not get file URL", error);
-          return;
-        }
-
-        // Cache-first — zero egress if hit; logged + budget-gated if not
-        let blob = await getCachedAudio(files[0].file_path);
-        if (blob) {
-          console.log("[AudioCache] Analysis trigger hit:", files[0].file_path);
-        } else {
-          const budgetCheck = await checkEgressBudget();
-          if (!budgetCheck.allowed) {
-            setEgressBlocked(true);
-            notifyEgressBlocked();
-            return;
-          }
-          blob = await fetchAndLogAudio(data.signedUrl, "waveform_load", project.id);
-          await setCachedAudio(files[0].file_path, blob);
-          checkUsageSlabsAndNotify();
-        }
-        const file = new File([blob], files[0].file_name, {
-          type: files[0].file_type,
-        });
-
-        await runAudioAnalysis(file, project.id);
-      };
-
-      triggerAnalysis();
-    }
-  }, [project, files]);
-
-  
-
-
-  useEffect(() => {
-  if (
-    !ENABLE_WAVEFORMS ||
-    project?.audio_type !== "mix" ||
-    files.length === 0 ||
-    !waveformRef.current
-  ) {
-    return;
-  }
-  loadWaveform();
-  return () => {
-    if (wavesurferRef.current) {
-      wavesurferRef.current.destroy();
-    }
+  /** Cache-first audio: this device → (budget check) → Supabase, then cached. */
+  const loadAudio = async (filePath: string, reason: "waveform_load" | "master_waveform_load" | "preview_play" | "download"): Promise<Blob | null> => {
+    const cached = await getCachedAudio(filePath);
+    if (cached) return cached;
+    const budget = await checkEgressBudget();
+    if (!budget.allowed) { setEgressBlocked(true); notifyEgressBlocked(); return null; }
+    const { data, error } = await supabase.storage.from("project-files").createSignedUrl(filePath, 600);
+    if (error || !data) return null;
+    const blob = await fetchAndLogAudio(data.signedUrl, reason, project?.id);
+    checkUsageSlabsAndNotify();
+    await setCachedAudio(filePath, blob);
+    setCachedMap(m => ({ ...m, [filePath]: true }));
+    return blob;
   };
-}, [files, project]);
 
+  // Start — or resume after the tab was closed mid-way — analysis + mastering.
+  // Runs on this device; the uploaded file comes from the browser cache.
+  const startProcessing = async () => {
+    if (!project || !files[0] || analysisRunning.current) return;
+    analysisRunning.current = true;
+    setRunError(null);
+    try {
+      setLive({ stage: "analysing", label: "Getting your mix ready", startedAt: Date.now() });
+      const blob = await loadAudio(files[0].file_path, "waveform_load");
+      if (!blob) { setLive(null); setRunError("Couldn't read your mix — your playback budget may be used up."); return; }
+      const file = new File([blob], files[0].file_name, { type: files[0].file_type });
+      if (project.integrated_lufs != null && ["analysed", "mastering"].includes(project.processing_stage)) await runMastering(file, project.id);
+      else await runAudioAnalysis(file, project.id);
+    } finally { analysisRunning.current = false; }
+  };
   useEffect(() => {
     if (
-      !ENABLE_WAVEFORMS ||
-      !project?.master_file_path ||
-      !masterWaveformRef.current
-    ) {
-      return;
-    }
-    loadMasterWaveform();
+      project && files.length > 0 && project.audio_type === "mix" && !project.master_file_path &&
+      ["uploaded", "analysing", "analysed", "mastering"].includes(project.processing_stage) &&
+      !analysisRunning.current && !live && !runError
+    ) startProcessing();
+  }, [project, files]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    return () => {
-      if (masterWavesurferRef.current) {
-        masterWavesurferRef.current.destroy();
-      }
-    };
-  }, [project?.master_file_path]);
-
-
-
-
-  const formatTime = (seconds: number) => {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-
-  return `${mins}:${secs
-    .toString()
-    .padStart(2, "0")}`;
-};
-
-
-
+  const formatTime = (seconds: number) => `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
 
 const runMastering = async (
   file: File,
   projectId: string
 ) => {
+  setLive({ stage: "mastering", label: "Mastering your track", startedAt: Date.now() });
+  setRunError(null);
   try {
     // Update progress — mastering started
     await supabase
@@ -233,8 +146,9 @@ const runMastering = async (
     const dawState = freshState(makeAiSnapshot({}, result.settings, genre.id)); // mix track channel added by the DAW
 
     // Upload master WAV to Supabase Storage
+    setLive({ stage: "saving", label: "Saving your master", startedAt: Date.now() });
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+    if (!user) { setLive(null); return; }
 
     const masterPath = `${user.id}/masters/${projectId}-${Date.now()}-master.wav`;
 
@@ -247,7 +161,7 @@ const runMastering = async (
 
     if (uploadError) {
       console.error("[Aura Master] Upload failed", uploadError);
-      return;
+      throw new Error(uploadError.message.includes("row-level security") ? "Your storage is full — delete older projects or upgrade, then try again." : `Couldn't save the master (${uploadError.message})`);
     }
 
     console.log("[Aura Master] Master uploaded to", uploadData.path);
@@ -292,11 +206,15 @@ const runMastering = async (
     console.log("[Aura Master] Project updated with master data");
 
     await loadProject();
+    setLive(null);
 
   } catch (error) {
     console.error("[Aura Master] Mastering Failed", error);
+    setLive(null);
+    setRunError(error instanceof Error ? error.message : "Mastering failed");
   }
 };
+
 
 
 
@@ -305,6 +223,8 @@ const runAudioAnalysis = async (
   file: File,
   projectId: string
 ) => {
+  setLive({ stage: "analysing", label: "Analysing your mix", startedAt: Date.now() });
+  setRunError(null);
   try {
     // Step 1 — Mark analysis started
     await supabase
@@ -369,275 +289,13 @@ const runAudioAnalysis = async (
 
   } catch (error) {
     console.error("[Aura Ears] Analysis Failed", error);
+    setLive(null);
+    setRunError(error instanceof Error ? error.message : "Analysis failed");
   }
 };
 
 
 
-const loadMixAudioPreview = async () => {
-  if (!files[0]?.file_path) return;
-  if (mixAudioUrl) return; // already loaded this session
-
-  const filePath = files[0].file_path;
-
-  // Check browser cache first — zero egress if hit
-  const cached = await getCachedAudio(filePath);
-  if (cached) {
-    console.log("[AudioCache] Mix preview hit:", filePath);
-    if (mixAudioBlobRef.current) URL.revokeObjectURL(mixAudioBlobRef.current);
-    const blobUrl = URL.createObjectURL(cached);
-    mixAudioBlobRef.current = blobUrl;
-    setMixAudioUrl(blobUrl);
-    return;
-  }
-
-  // Cache miss — check egress budget before fetching
-  const budgetCheck = await checkEgressBudget();
-  if (!budgetCheck.allowed) {
-    setEgressBlocked(true);
-    notifyEgressBlocked();
-    return;
-  }
-
-  const { data, error } = await supabase.storage
-    .from("project-files")
-    .createSignedUrl(filePath, 3600);
-  if (error || !data) return;
-
-  try {
-    const blob = await fetchAndLogAudio(data.signedUrl, "waveform_load", project?.id);
-    checkUsageSlabsAndNotify();
-    // Store in cache for all future uses — this session and beyond
-    setCachedAudio(filePath, blob);
-    if (mixAudioBlobRef.current) URL.revokeObjectURL(mixAudioBlobRef.current);
-    const blobUrl = URL.createObjectURL(blob);
-    mixAudioBlobRef.current = blobUrl;
-    setMixAudioUrl(blobUrl);
-  } catch (err: any) {
-    if (err?.name !== "AbortError") console.error(err);
-  }
-};
-
-const loadMasterAudioPreview = async () => {
-  if (!project?.master_file_path) return;
-  if (masterAudioUrl) return; // already loaded this session
-
-  const filePath = project.master_file_path;
-
-  // Check browser cache first — zero egress if hit
-  const cached = await getCachedAudio(filePath);
-  if (cached) {
-    console.log("[AudioCache] Master preview hit:", filePath);
-    if (masterAudioBlobRef.current) URL.revokeObjectURL(masterAudioBlobRef.current);
-    const blobUrl = URL.createObjectURL(cached);
-    masterAudioBlobRef.current = blobUrl;
-    setMasterAudioUrl(blobUrl);
-    return;
-  }
-
-  // Cache miss — check egress budget before fetching
-  const budgetCheck = await checkEgressBudget();
-  if (!budgetCheck.allowed) {
-    setEgressBlocked(true);
-    notifyEgressBlocked();
-    return;
-  }
-
-  const { data, error } = await supabase.storage
-    .from("project-files")
-    .createSignedUrl(filePath, 3600);
-  if (error || !data) return;
-
-  try {
-    const blob = await fetchAndLogAudio(data.signedUrl, "master_waveform_load", project?.id);
-    checkUsageSlabsAndNotify();
-    // Store in cache for all future uses — this session and beyond
-    setCachedAudio(filePath, blob);
-    if (masterAudioBlobRef.current) URL.revokeObjectURL(masterAudioBlobRef.current);
-    const blobUrl = URL.createObjectURL(blob);
-    masterAudioBlobRef.current = blobUrl;
-    setMasterAudioUrl(blobUrl);
-  } catch (err: any) {
-    if (err?.name !== "AbortError") console.error(err);
-  }
-};
-
-
-
-const loadWaveform = async () => {
-   if (!files[0]?.file_path) {
-  return;
-}
-
-  const budgetCheck = await checkEgressBudget();
-  if (!budgetCheck.allowed) {
-    setEgressBlocked(true);
-    notifyEgressBlocked();
-    return;
-  }
-  try {
-    const file = files[0];
-
-    const { data, error } =
-      await supabase.storage
-        .from("project-files")
-        .createSignedUrl(
-          file.file_path,
-          3600
-        );
-
-    if (error) {
-      console.error(error);
-      return;
-    }
-
-    if (wavesurferRef.current) {
-      wavesurferRef.current.destroy();
-    }
-
-    wavesurferRef.current = WaveSurfer.create({
-      container: waveformRef.current!,
-      waveColor: "#1F2937",
-      progressColor: accentColor,
-      cursorColor: accentColor,
-      height: 80,
-      barWidth: 2,
-      barGap: 1,
-    });
-
-    wavesurferRef.current.on("ready", () => {
-  setDuration(
-    formatTime(
-      wavesurferRef.current.getDuration()
-    )
-  );
-});
-
-wavesurferRef.current.on("timeupdate", () => {
-  setCurrentTime(
-    formatTime(
-      wavesurferRef.current.getCurrentTime()
-    )
-  );
-});
-
-
-
-wavesurferRef.current.on(
-  "play",
-  () => setIsPlaying(true)
-);
-
-wavesurferRef.current.on(
-  "pause",
-  () => setIsPlaying(false)
-);
-
-
-
-    try {
-  // Cache-first — zero egress if hit
-  let blob = await getCachedAudio(file.file_path);
-  if (blob) {
-    console.log("[AudioCache] Waveform hit:", file.file_path);
-  } else {
-    blob = await fetchAndLogAudio(data.signedUrl, "waveform_load", project?.id);
-    await setCachedAudio(file.file_path, blob);
-    checkUsageSlabsAndNotify(); // fire-and-forget, checks slabs right after real usage happens
-  }
-  const blobUrl = URL.createObjectURL(blob);
-  await wavesurferRef.current.load(blobUrl);
-} catch (err: any) {
-  if (err?.name !== "AbortError") {
-    console.error(err);
-  }
-}
-
-} catch (err: any) {
-  if (err?.name !== "AbortError") {
-    console.error(err);
-  }
-}
-};
-
-
-
-
-
-
-  const loadMasterWaveform = async () => {
-  if (!project?.master_file_path) return;
-
-  const budgetCheck = await checkEgressBudget();
-  if (!budgetCheck.allowed) {
-    setEgressBlocked(true);
-    notifyEgressBlocked();
-    return;
-  }
-
-  try {
-    const { data, error } = await supabase.storage
-      .from("project-files")
-      .createSignedUrl(project.master_file_path, 3600);
-
-    if (error) {
-      console.error(error);
-      return;
-    }
-
-    if (masterWavesurferRef.current) {
-      masterWavesurferRef.current.destroy();
-    }
-
-    masterWavesurferRef.current = WaveSurfer.create({
-      container: masterWaveformRef.current!,
-      waveColor: "#3a2a00",
-      progressColor: "#F0A500",
-      cursorColor: "#F0A500",
-      height: 80,
-      barWidth: 2,
-      barGap: 1,
-    });
-
-    masterWavesurferRef.current.on("ready", () => {
-      setMasterDuration(
-        formatTime(masterWavesurferRef.current.getDuration())
-      );
-    });
-
-    masterWavesurferRef.current.on("timeupdate", () => {
-      setMasterCurrentTime(
-        formatTime(masterWavesurferRef.current.getCurrentTime())
-      );
-    });
-
-    masterWavesurferRef.current.on("play", () => setMasterPlaying(true));
-    masterWavesurferRef.current.on("pause", () => setMasterPlaying(false));
-
-    try {
-      // Cache-first — zero egress if hit
-      let blob = await getCachedAudio(project.master_file_path);
-      if (blob) {
-        console.log("[AudioCache] Master waveform hit:", project.master_file_path);
-      } else {
-        blob = await fetchAndLogAudio(data.signedUrl, "master_waveform_load", project?.id);
-        await setCachedAudio(project.master_file_path, blob);
-        checkUsageSlabsAndNotify(); // fire-and-forget, checks slabs right after real usage happens
-      }
-      const blobUrl = URL.createObjectURL(blob);
-      await masterWavesurferRef.current.load(blobUrl);
-    } catch (err: any) {
-      if (err?.name !== "AbortError") {
-        console.error(err);
-      }
-    }
-
-  } catch (err: any) {
-    if (err?.name !== "AbortError") {
-      console.error(err);
-    }
-  }
-};
 
 const loadProject = async () => {
 
@@ -707,67 +365,14 @@ setEditPrompt(
 
 
 
-  const previewUploadedFile = async (
-  filePath: string,
-  fileName: string
-) => {
-  // Check browser cache first — zero egress if hit
-  const cached = await getCachedAudio(filePath);
-  if (cached) {
-    console.log("[AudioCache] Uploaded file preview hit:", filePath);
-    if (previewBlobUrlRef.current) URL.revokeObjectURL(previewBlobUrlRef.current);
-    const blobUrl = URL.createObjectURL(cached);
-    previewBlobUrlRef.current = blobUrl;
-    setUploadedPreviewUrl(blobUrl);
-    setUploadedPreviewName(fileName);
-    return;
-  }
-
-  const budgetCheck = await checkEgressBudget();
-  if (!budgetCheck.allowed) {
-    setEgressBlocked(true);
-    notifyEgressBlocked();
-    return;
-  }
-
-  const { data, error } =
-    await supabase.storage
-      .from("project-files")
-      .createSignedUrl(
-        filePath,
-        3600
-      );
-
-  if (error) {
-    console.error(error);
-    return;
-  }
-
-  try {
-    const blob = await fetchAndLogAudio(data.signedUrl, "preview_play", project?.id);
-    checkUsageSlabsAndNotify(); // fire-and-forget
-    // Store in cache for all future uses — this session and beyond
-    setCachedAudio(filePath, blob);
-    if (previewBlobUrlRef.current) URL.revokeObjectURL(previewBlobUrlRef.current);
-    const blobUrl = URL.createObjectURL(blob);
-    previewBlobUrlRef.current = blobUrl;
-
-    setUploadedPreviewUrl(blobUrl);
-    setUploadedPreviewName(fileName);
-  } catch (err: any) {
-    if (err?.name !== "AbortError") console.error(err);
-  }
-};
-
-
-
 
 const addFilesToProject = async (
   event: React.ChangeEvent<HTMLInputElement>
 ) => {
 
   const selectedFiles =
-    event.target.files;
+    event.target.files ? Array.from(event.target.files) : null;
+  event.target.value = "";
 
   if (
     !selectedFiles ||
@@ -864,11 +469,10 @@ const addFilesToProject = async (
     }
 
 
-if (previewBlobUrlRef.current) { URL.revokeObjectURL(previewBlobUrlRef.current); previewBlobUrlRef.current = ""; }
-setUploadedPreviewUrl("");
-setUploadedPreviewName("");
-setUploadedProgress(0);
-setUploadedPlaying(false);
+// Keep the new file in this browser — analysis, mastering and playback read it from here (zero egress)
+await setCachedAudio(data.path, newFile);
+setCachedMap({});
+setRunError(null);
 
 // Delete old master WAV from storage if exists
 if (project.master_file_path) {
@@ -928,7 +532,7 @@ return;
 
   const uploadedRows = [];
 
-  for (const file of Array.from(selectedFiles)) {
+  for (const file of selectedFiles) {
 
     const filePath =
       `${user.id}/${Date.now()}-${file.name}`;
@@ -948,6 +552,7 @@ return;
       return;
     }
 
+    setCachedAudio(data.path, file); // zero-egress playback later
     uploadedRows.push({
       project_id:
         project.id,
@@ -985,6 +590,7 @@ return;
 
   loadProject();
 };
+
 
 
 
@@ -1044,14 +650,11 @@ const deleteFile = async (
     return;
   }
 
-if (previewBlobUrlRef.current) { URL.revokeObjectURL(previewBlobUrlRef.current); previewBlobUrlRef.current = ""; }
-setUploadedPreviewUrl("");
-setUploadedPreviewName("");
-setUploadedProgress(0);
-setUploadedPlaying(false);
+deleteCachedAudio(fileToDelete.file_path);
   
   loadProject();
 };
+
 
 
 
@@ -1087,688 +690,174 @@ const saveProjectDetails = async () => {
 
 
 
-const accentColor =
-  (project?.workflow === "producer_mode" || project?.workflow === "producer_mode_stems")
-    ? "#14D8C4"
-    : "#00B7FF";
 
-const accentGlow =
-  (project?.workflow === "producer_mode" || project?.workflow === "producer_mode_stems")
-    ? "#14D8C4"
-    : "#00B7FF";
-
-const workflowLabel =
-  (project?.workflow === "producer_mode" || project?.workflow === "producer_mode_stems")
-    ? "Producer Mode"
-    : "AI Assisted";
-
+  const isProducer = project?.workflow === "producer_mode" || project?.workflow === "producer_mode_stems";
+  const isStems = project?.workflow === "ai_assisted_stems" || project?.workflow === "producer_mode_stems";
+  const accentColor = isProducer ? "#14D8C4" : "#00B7FF";
+  const workflowLabel = isProducer ? "Take Control" : "You Handle It";
 
   if (!project) {
-
-    
-
-    
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-        Loading...
+      <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
+        <Navbar accentColor="#00B7FF" />
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 py-10 animate-pulse">
+          <div className="h-9 w-72 rounded-lg mb-3" style={{ backgroundColor: "var(--surface)" }} />
+          <div className="h-4 w-40 rounded mb-8" style={{ backgroundColor: "var(--surface)" }} />
+          <div className="grid lg:grid-cols-[1.6fr_1fr] gap-5">
+            <div className="h-56 rounded-2xl" style={{ backgroundColor: "var(--surface)" }} />
+            <div className="h-56 rounded-2xl" style={{ backgroundColor: "var(--surface)" }} />
+          </div>
+        </div>
       </div>
     );
   }
 
+  // ── pipeline state ──
+  const done = !!project.master_file_path || project.processing_stage === "completed";
+  const stage: string = live?.stage ?? project.processing_stage ?? "uploaded";
+  const order = isStems ? ["upload", "analysis", "mixing", "mastering", "ready"] : ["upload", "analysis", "mastering", "ready"];
+  const activeKey = done ? "ready" : stage === "uploaded" || stage === "analysing" ? "analysis" : stage === "analysed" || stage === "mastering" || stage === "saving" ? "mastering" : "analysis";
+  const activeIdx = done ? order.length : order.indexOf(activeKey);
+  const LABEL: Record<string, string> = { upload: "Upload", analysis: "Analysis", mixing: "Mixing", mastering: "Mastering", ready: "Ready" };
+  const steps: Step[] = order.map((k, i) => ({ key: k, label: LABEL[k], status: i < activeIdx ? "done" : i === activeIdx ? (runError ? "error" : "active") : "pending" }));
+  let pct = done ? 100 : Number(project.progress ?? 20);
+  if (live && !done) {
+    const [a, b, typical] = STAGE_SPAN[live.stage];
+    const t = (now - live.startedAt) / 1000;
+    pct = a + (b - a) * (1 - Math.exp(-t / typical));
+  }
+  const elapsed = live ? Math.max(0, Math.round((now - live.startedAt) / 1000)) : 0;
+  const pipeLabel = done ? "Your master is ready" : live ? live.label : project.current_task || "Waiting to start";
+  const pipeSub = done
+    ? `Mastered${project.genre ? ` for ${resolveGenre(project.genre).label}` : ""} to ${project.master_lufs != null ? `${project.master_lufs.toFixed(1)} LUFS` : "the target"}, true peak ${project.master_true_peak != null ? `${project.master_true_peak.toFixed(1)} dBTP` : "—"}.`
+    : live ? `${elapsed}s · runs on this device — keep this tab open` : "Starts automatically on this device.";
+
+  const fmt1 = (v: number | null | undefined, unit = "") => (v == null || !Number.isFinite(v) ? "—" : `${v.toFixed(1)}${unit}`);
+  const genreLabel = project.genre ? resolveGenre(project.genre).label : null;
+
+  const download = async (kind: "wav" | "mp3") => {
+    if (!masterPath) return;
+    setDownloading(kind);
+    try {
+      const blob = await loadAudio(masterPath, "download");
+      if (!blob) return;
+      let out = blob;
+      if (kind === "mp3") {
+        const ctx = new AudioContext();
+        try { out = await encodeMp3(await ctx.decodeAudioData(await blob.arrayBuffer())); } finally { ctx.close(); }
+      }
+      const url = URL.createObjectURL(out);
+      const a = document.createElement("a");
+      a.href = url; a.download = `${project.name}-master.${kind}`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } finally { setDownloading(null); }
+  };
+
   return (
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-
-      {/* Header */}
-
       <Navbar accentColor={accentColor} />
 
       {egressBlocked && (
         <div className="px-4 sm:px-8 py-3 text-center text-sm" style={{ backgroundColor: "#FF6B4A15", borderBottom: "1px solid #FF6B4A40", color: "#FF6B4A" }}>
-          You've hit your monthly preview/playback limit. It resets on the 1st of next month —{" "}
-          <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">
-            upgrade for more
-          </button>.
+          You&apos;ve hit this month&apos;s playback limit — files already on this device still play. It resets on the 1st —{" "}
+          <button onClick={() => router.push("/projects/upgrade")} className="underline font-semibold">upgrade for more</button>.
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
-
-        {/* Project Header */}
-
-        <div className="flex flex-col lg:flex-row justify-between items-start gap-6 mb-8">
-
-  <div>
-
-  {editing ? (
-
-    <input
-      value={editName}
-      onChange={(e) =>
-        setEditName(
-          e.target.value
-        )
-      }
-      className="
-        rounded-lg
-        px-3 py-2
-        text-3xl
-        font-bold
-        w-full
-        border
-      "
-      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text)" }}
-    />
-
-  ) : (
-
-    <h2 className="text-4xl font-bold" style={{ color: "var(--text)" }}>
-      {project.name}
-    </h2>
-
-  )}
-
-  <p
-    className="mt-2"
-    style={{
-      color: accentColor,
-    }}
-  >
-    {workflowLabel}
-  </p>
-
-</div>
-
-
-<div className="flex gap-2">
-
-
-
-{(project.workflow === "producer_mode" || project.workflow === "producer_mode_stems") && (
-  <button
-    onClick={() =>
-      router.push(
-        `/projects/${project.id}/daw`
-      )
-    }
-    className="
-      px-4 py-2
-      rounded-lg
-      text-black
-      font-semibold
-    "
-    style={{
-      backgroundColor:
-        accentColor,
-    }}
-  >
-    Open DAW
-  </button>
-)}
-
-
-
-  {editing ? (
-
-    <button
-      onClick={
-        saveProjectDetails
-      }
-      className="
-        px-4 py-2
-        rounded-lg
-        text-black
-        font-semibold
-      "
-      style={{
-        backgroundColor:
-          accentColor,
-      }}
-    >
-      Save
-    </button>
-
-  ) : (
-
-    <button
-      onClick={() =>
-        setEditing(true)
-      }
-      className="
-        px-4 py-2
-        rounded-lg
-        border
-      "
-      style={{ borderColor: "var(--border)", color: "var(--text)" }}
-    >
-      Edit
-    </button>
-
-  )}
-
-</div>
-
-
-
-<div className="
-rounded-xl
-px-5 py-2
-w-full
-max-w-[320px]
-border
-" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-
-  <div className="grid grid-cols-3 gap-4 text-center">
-
-  <div>
-    <p className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>
-      Tempo
-    </p>
-
-    <p
-  className="text-xl font-semibold"
-  style={{
-    color: accentColor,
-  }}
->
-      {project.tempo || "--"}
-    </p>
-  </div>
-
-  <div>
-    <p className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>
-      Signature
-    </p>
-
-    <p
-  className="text-xl font-semibold"
-  style={{
-    color: accentColor,
-  }}
->
-      {project.time_signature || "--"}
-    </p>
-  </div>
-
-  <div>
-    <p className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>
-      Key
-    </p>
-
-    <p
-  className="text-xl font-semibold"
-  style={{
-    color: accentColor,
-  }}
->
-      {project.musical_key
-        ? `${project.musical_key} ${project.scale || ""}`
-        : "--"}
-    </p>
-  </div>
-
-</div>
-
-
-
-  <div className="mt-3 pt-2 border-t" style={{ borderColor: "var(--border)" }}>
-
-    <div className="flex items-center justify-center gap-3 text-[9.5px]" style={{ color: "var(--text-muted)" }}>
-
-  <span>
-    {project.sample_rate
-      ? `${project.sample_rate / 1000} kHz`
-      : "--"}
-  </span>
-
-  <span>•</span>
-
-  <span>
-    {project.bitrate
-      ? `${Math.round(project.bitrate / 1000)} kbps`
-      : "--"}
-  </span>
-
-</div>
-
-  </div>
-
-</div>
-
-
-
-
-
-  <div className="grid grid-cols-3 gap-3 w-full lg:w-[420px]">
-
-    <div className="rounded-xl px-5 py-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-      <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-        Files
-      </p>
-
-      <p className="text-lg font-semibold" style={{ color: "var(--text)" }}>
-        {files.length}
-      </p>
-    </div>
-
-    <div className="rounded-xl px-5 py-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-      <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-        Days Left
-      </p>
-
-      <p className="text-lg font-semibold" style={{ color: "var(--text)" }}>
-        {daysRemaining}
-      </p>
-    </div>
-
-    <div className="rounded-xl px-5 py-3 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-      <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-        Workflow
-      </p>
-
-      <p
-  className="text-sm font-semibold"
-  style={{
-    color: accentColor,
-  }}
->
-  {workflowLabel}
-</p>
-    </div>
-
-  </div>
-
-</div>
-
-        
-
-
-<div className="rounded-2xl p-6 mb-6 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-
-  <h3 className="text-xl font-semibold mb-4" style={{ color: "var(--text)" }}>
-    Project Details
-  </h3>
-
-  <div className="space-y-4">
-
-    <div>
-      <p className="text-xs mb-1" style={{ color: "var(--text-muted)" }}>
-        Genre
-      </p>
-
-      {editing ? (
-        <select
-          value={editGenre}
-          onChange={(e) =>
-            setEditGenre(
-              e.target.value
-            )
-          }
-          className="
-            w-full
-            rounded-lg
-            px-3 py-2
-            border
-          "
-          style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}
-        >
-          <option value="">Select Genre</option>
-          {editGenre && !GENRE_OPTIONS.includes(editGenre) && <option>{editGenre}</option>}
-          {GENRE_OPTIONS.map(g => <option key={g}>{g}</option>)}
-        </select>
-      ) : (
-        <p style={{ color: "var(--text)" }}>{project.genre || "--"}</p>
-      )}
-    </div>
-
-    <div>
-      <p className="text-xs mb-1" style={{ color: "var(--text-muted)" }}>
-        Creative Direction
-      </p>
-
-      {editing ? (
-        <textarea
-          rows={5}
-          value={editPrompt}
-          onChange={(e) =>
-            setEditPrompt(
-              e.target.value
-            )
-          }
-          className="
-            w-full
-            rounded-lg
-            px-3 py-2
-            border
-          "
-          style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}
-        />
-      ) : (
-        <p className="whitespace-pre-wrap" style={{ color: "var(--text-muted)" }}>
-          {project.project_prompt ||
-            "No creative direction provided"}
-        </p>
-      )}
-    </div>
-
-  </div>
-
-</div>
-
-
-        
-
-        {/* Uploaded Files */}
-
-        <div className="grid grid-cols-1 lg:grid-cols-[1.8fr_1fr] gap-6 mb-6">
-
-  {/* Progress */}
-
-  <div className="rounded-2xl p-6 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-
-    <div className="flex justify-between mb-4">
-
-      <h3 className="text-xl font-semibold" style={{ color: "var(--text)" }}>
-        Processing Status
-      </h3>
-
-      <span
-  className="px-3 py-1 rounded-full text-sm"
-  style={{
-    backgroundColor: `${accentColor}20`,
-    color: accentColor,
-       }}
-       >
-  {project.status
-    ?.split("_")
-    .map(
-      (word: string) =>
-        word.charAt(0).toUpperCase() +
-        word.slice(1)
-    )
-    .join(" ")}
-</span>
-
-    </div>
-
-    <div className="w-full rounded-full h-4" style={{ backgroundColor: "var(--border)" }}>
-      <div
-  className="h-4 rounded-full"
-  style={{
-          backgroundColor: accentColor,
-          width: `${project.progress || 0}%`,
-        }}
-      />
-    </div>
-
-    <div className="grid grid-cols-5 mt-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-
-      <span>Upload</span>
-      <span>Analysis</span>
-      <span>Mixing</span>
-      <span>Mastering</span>
-      <span>Export Ready</span>
-
-    </div>
-
-    <div className="mt-5 flex justify-between items-center">
-
-  <p className="font-medium" style={{ color: "var(--text)" }}>
-    {project.current_task}
-  </p>
-
-  <p
-  className="text-2xl font-bold"
-  style={{
-    color: accentColor,
-  }}
->
-    {project.progress}%
-  </p>
-
-</div>
-
-  </div>
-
-  {/* Uploaded Files */}
-
-  <div className="rounded-2xl p-6 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-
-    <div className="flex items-center justify-between mb-4">
-
-  <h3 className="text-xl font-semibold" style={{ color: "var(--text)" }}>
-    Uploaded Files
-  </h3>
-
-  <button
-  onClick={() =>
-    fileInputRef.current?.click()
-  }
-  className="
-    flex items-center gap-2
-    text-sm
-    hover:opacity-80
-    transition
-  "
-  style={{ color: "var(--text-muted)" }}
->
-  <Plus size={16} />
-
-  {project.audio_type === "mix"
-    ? "Replace"
-    : "Files"}
-</button>
-
-
-<input
-  ref={fileInputRef}
-  type="file"
-  multiple
-  className="hidden"
-  onChange={
-    addFilesToProject
-  }
-/>
-
-
-</div>
-
-    <div className="max-h-[350px] overflow-y-auto space-y-3">
-
-      {files.map((file) => (
-        <div
-          key={file.id}
-          className="flex items-center justify-between rounded-lg px-3 py-3 border"
-          style={{ borderColor: "var(--border)" }}
-        >
-          <p className="text-sm truncate" style={{ color: "var(--text)" }}>
-            {file.file_name}
-          </p>
-
-          <div className="flex items-center gap-3">
-
-
-
-
-  <div className="flex items-center gap-3">
-
-  <button
-    onClick={() =>
-      previewUploadedFile(
-        file.file_path,
-        file.file_name
-      )
-    }
-    className="text-xs hover:underline"
-style={{
-  color: accentColor,
-}}
-  >
-    Preview
-  </button>
-
-  <Trash2
-    size={16}
-    onClick={() =>
-      deleteFile(file.id)
-    }
-    className="
-      hover:opacity-80
-      cursor-pointer
-      transition
-    "
-    style={{ color: "var(--text-muted)" }}
-  />
-
-</div>
-
-  
-
-</div>
-
-
-
-
-        </div>
-      ))}
-
-    </div>
-
-
-{uploadedPreviewUrl && (
-
-  <div className="mt-5 pt-5 border-t" style={{ borderColor: "var(--border)" }}>
-
-    <div className="flex items-center gap-2 mb-3">
-
-    <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-      Now Playing
-    </span>
-
-    <span className="text-sm" style={{ color: accentColor }}>
-      {uploadedPreviewName}
-    </span>
-
-  </div>
-
-  <audio
-  ref={uploadedAudioRef}
-  src={uploadedPreviewUrl}
-  preload="none"
-  className="hidden"
-  onTimeUpdate={() => {
-    if (!uploadedAudioRef.current)
-      return;
-
-    const progress =
-      (uploadedAudioRef.current.currentTime /
-        uploadedAudioRef.current.duration) *
-      100;
-
-    setUploadedProgress(
-      isNaN(progress)
-        ? 0
-        : progress
-    );
-  }}
-  onPlay={() =>
-    setUploadedPlaying(true)
-  }
-  onPause={() =>
-    setUploadedPlaying(false)
-  }
-/>
-
-<div className="flex items-center gap-3">
-
-  <button
-    onClick={() => {
-  if (!uploadedAudioRef.current)
-    return;
-
-  if (
-    uploadedAudioRef.current.paused
-  ) {
-    uploadedAudioRef.current.play();
-  } else {
-    uploadedAudioRef.current.pause();
-  }
-}}
-    style={{ color: "var(--text)" }}
-  >
-    {uploadedPlaying
-  ? "❚❚"
-  : "▶"}
-  </button>
-
-  <div
-  className="flex-1 h-[4px] rounded-full relative cursor-pointer"
-  style={{ backgroundColor: "var(--border)" }}
-  onClick={(e) => {
-    if (!uploadedAudioRef.current) return;
-
-    const rect =
-      e.currentTarget.getBoundingClientRect();
-
-    const percent =
-      (e.clientX - rect.left) /
-      rect.width;
-
-    uploadedAudioRef.current.currentTime =
-      uploadedAudioRef.current.duration *
-      percent;
-  }}
->
-
-  <div
-    className="h-full rounded-full"
-    style={{
-      width: `${uploadedProgress}%`,
-      backgroundColor: accentColor,
-    }}
-  />
-
-  <div
-    className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full"
-    style={{
-      left: `calc(${uploadedProgress}% - 6px)`,
-      backgroundColor: accentColor,
-      boxShadow: `0 0 8px ${accentColor}`,
-    }}
-  />
-
-</div>
-
-</div>
-
-</div>
-
-)}
-
-
-
-  </div>
-
-</div>
-
-{/* Frequency & Stereo Analysis Cards */}
-<div className="grid grid-cols-1 lg:grid-cols-[1.8fr_1fr] gap-6 mb-6">
-
-  {/* Frequency Spectrum Analysis */}
-  <div className="rounded-2xl overflow-hidden border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-4 px-4 sm:px-6 pt-5 sm:pt-6">
-      <h3 className="text-lg sm:text-xl font-semibold" style={{ color: "var(--text)" }}>Frequency Spectrum</h3>
-      <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-0.5 rounded-full" style={{ backgroundColor: accentColor }} />
-              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Original Mix</span>
+      <main className="max-w-7xl mx-auto px-4 sm:px-8 py-6 sm:py-10">
+        {/* ── header ── */}
+        <button onClick={() => router.push("/projects/list")} className="flex items-center gap-1 text-xs mb-4 hover:underline" style={{ color: "var(--text-muted)" }}>
+          <ChevronLeft size={14} />My projects
+        </button>
+        <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-6">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-[0.16em] px-2 py-1 rounded-md" style={{ backgroundColor: `${accentColor}1f`, color: accentColor }}>{workflowLabel}</span>
+              {genreLabel && <span className="text-[11px] font-semibold px-2 py-1 rounded-md" style={{ backgroundColor: "var(--card)" }}>{genreLabel}</span>}
+              <span className="text-[11px] font-semibold px-2 py-1 rounded-md flex items-center gap-1" style={{ backgroundColor: "var(--card)", color: daysRemaining <= 2 ? "#F59E0B" : "var(--text-muted)" }}>
+                <Clock size={11} />{daysRemaining} day{daysRemaining === 1 ? "" : "s"} left
+              </span>
             </div>
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-0.5 rounded-full" style={{ backgroundColor: "#F0A500" }} />
-              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>AI Master</span>
-            </div>
+            <h1 className="text-3xl sm:text-4xl xl:text-5xl font-bold tracking-tight break-words">{project.name}</h1>
+            {project.project_prompt && <p className="mt-2 text-sm max-w-2xl italic" style={{ color: "var(--text-muted)" }}>“{project.project_prompt}”</p>}
           </div>
-    </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <button onClick={() => setEditing(e => !e)} className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border" style={{ borderColor: "var(--border)" }}>
+              {editing ? <X size={15} /> : <Pencil size={15} />}{editing ? "Close" : "Edit details"}
+            </button>
+            {isProducer && (
+              <button onClick={() => router.push(`/projects/${project.id}/daw`)} className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold" style={{ backgroundColor: accentColor, color: "#000" }}>
+                <SlidersVertical size={15} />Open DAW
+              </button>
+            )}
+            {done && (
+              <button onClick={() => download("wav")} disabled={!!downloading} className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-60" style={{ backgroundColor: MASTER_GOLD, color: "#000" }}>
+                {downloading === "wav" ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}Download master
+              </button>
+            )}
+          </div>
+        </header>
 
+        {editing && (
+          <Card className="mb-5" title="Project details">
+            <div className="grid md:grid-cols-2 gap-4">
+              <label className="block">
+                <span className="text-xs font-semibold block mb-1">Name</span>
+                <input value={editName} onChange={e => setEditName(e.target.value)} className="w-full rounded-lg px-3 py-2 border" style={{ backgroundColor: inputBg, borderColor: "var(--border)" }} />
+              </label>
+              <label className="block">
+                <span className="text-xs font-semibold block mb-1">Genre</span>
+                <select value={editGenre} onChange={e => setEditGenre(e.target.value)} className="w-full rounded-lg px-3 py-2 border" style={{ backgroundColor: inputBg, borderColor: "var(--border)" }}>
+                  <option value="">Select genre</option>
+                  {editGenre && !GENRE_OPTIONS.includes(editGenre) && <option>{editGenre}</option>}
+                  {GENRE_OPTIONS.map(g => <option key={g}>{g}</option>)}
+                </select>
+              </label>
+              <label className="block md:col-span-2">
+                <span className="text-xs font-semibold block mb-1">Creative direction</span>
+                <textarea rows={3} value={editPrompt} onChange={e => setEditPrompt(e.target.value)} className="w-full rounded-lg px-3 py-2 border" style={{ backgroundColor: inputBg, borderColor: "var(--border)" }} />
+              </label>
+            </div>
+            <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>A new genre applies the next time the track is mastered (replace the file to re-run).</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={saveProjectDetails} className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold" style={{ backgroundColor: accentColor, color: "#000" }}><Check size={15} />Save</button>
+              <button onClick={() => setEditing(false)} className="px-4 py-2 rounded-lg text-sm border" style={{ borderColor: "var(--border)" }}>Cancel</button>
+            </div>
+          </Card>
+        )}
+
+        {/* music facts */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-5">
+          <Pill label="Tempo" value={project.tempo ? `${Math.round(project.tempo)} BPM` : "—"} color={accentColor} />
+          <Pill label="Key" value={project.musical_key ? `${project.musical_key} ${project.scale ?? ""}` : "—"} color={accentColor} />
+          <Pill label="Time sig." value={project.time_signature || "—"} />
+          <Pill label="Loudness" value={fmt1(project.integrated_lufs, " LUFS")} />
+          <Pill label="Sample rate" value={project.sample_rate ? `${project.sample_rate / 1000} kHz` : "—"} />
+          <Pill label="Files" value={files.length} />
+        </div>
+
+        <div className="grid lg:grid-cols-[1.65fr_1fr] gap-5 items-start">
+          {/* ── left column ── */}
+          <div className="flex flex-col gap-5 min-w-0">
+            <Card title={done ? "Done" : "Processing"} icon={<Sparkles size={18} style={{ color: accentColor }} />}
+              right={!done && live && <span className="text-[11px] flex items-center gap-1" style={{ color: "var(--text-muted)" }}><MonitorSmartphone size={12} />On this device</span>}>
+              <Pipeline steps={steps} pct={pct} label={pipeLabel} sub={pipeSub} color={done ? MASTER_GOLD : accentColor} error={runError} onRetry={() => { setRunError(null); analysisRunning.current = false; startProcessing(); }} live={!!live} />
+            </Card>
+
+            <Card title="Listen: before & after" icon={<Waves size={18} style={{ color: MASTER_GOLD }} />}>
+              <ABPlayer defaultId={done ? "master" : "mix"} sources={[
+                ...(project.audio_type === "mix" && mixPath ? [{ id: "mix", label: "Original", color: accentColor, available: true, cached: !!cachedMap[mixPath], load: () => loadAudio(mixPath, "waveform_load"), lufs: project.integrated_lufs }] : []),
+                { id: "master", label: "AI master", color: MASTER_GOLD, available: !!masterPath, cached: !!(masterPath && cachedMap[masterPath]), load: () => (masterPath ? loadAudio(masterPath, "master_waveform_load") : Promise.resolve(null)), lufs: project.master_lufs },
+              ]} />
+            </Card>
+
+            <Card title="Frequency balance" icon={<Activity size={18} style={{ color: accentColor }} />}
+              right={<div className="hidden sm:flex items-center gap-3 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 rounded" style={{ backgroundColor: accentColor }} />Original</span>
+                <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 rounded" style={{ backgroundColor: MASTER_GOLD }} />AI master</span>
+              </div>}>
+              <div className="-mx-1">
     {(() => {
       const bands = [
         { label: "Sub",     freq: "40Hz",   mixKey: "freq_sub",      masterKey: "master_freq_sub"      },
@@ -1963,31 +1052,28 @@ style={{
         </svg>
       );
     })()}
-  </div>
 
-  {/* Stereo Analysis — square card with Lissajous */}
-  <div
-    className="rounded-2xl p-6 border"
-    style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", aspectRatio: "1 / 1" }}
-  >
-    <div className="flex items-center justify-between mb-4">
-      <h3 className="text-xl font-semibold" style={{ color: "var(--text)" }}>Stereo</h3>
-      <div className="flex items-center gap-3">
-        <div className="text-right">
-          <p className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>Mix Width</p>
-          <p className="text-sm font-semibold" style={{ color: accentColor }}>
-            {project.stereo_width != null ? `${project.stereo_width.toFixed(1)}%` : "--"}
-          </p>
-        </div>
-        <div className="text-right">
-          <p className="text-[10px] uppercase" style={{ color: "var(--text-muted)" }}>Master Width</p>
-          <p className="text-sm font-semibold" style={{ color: "#F0A500" }}>
-            {project.master_stereo_width != null ? `${project.master_stereo_width.toFixed(1)}%` : "--"}
-          </p>
-        </div>
-      </div>
-    </div>
+              </div>
+            </Card>
+          </div>
 
+          {/* ── right column ── */}
+          <div className="flex flex-col gap-5 min-w-0">
+            <Card title="Before → after" icon={<Gauge size={18} style={{ color: MASTER_GOLD }} />}>
+              <Compare mixColor={accentColor} rows={[
+                { label: "Loudness", mix: project.integrated_lufs, master: project.master_lufs, unit: " LUFS", better: (_m, a) => Math.abs(a - (project.master_target_lufs ?? -14)) <= 0.5 },
+                { label: "True peak", mix: project.true_peak, master: project.master_true_peak, unit: " dBTP", better: (_m, a) => a <= -0.9 },
+                { label: "Dynamic range", mix: project.dynamic_range, master: project.master_dynamic_range, unit: " dB", better: (m, a) => a >= m - 4 },
+                { label: "RMS", mix: project.rms, master: project.master_rms, unit: " dB" },
+                { label: "Stereo width", mix: project.stereo_width, master: project.master_stereo_width, unit: "%" },
+                { label: "Correlation", mix: project.stereo_correlation, master: project.master_stereo_correlation, unit: "", d: 2, better: (_m, a) => a > 0.2 },
+              ]} />
+              {done && project.master_target_lufs != null && (
+                <p className="text-[11px] mt-3 flex items-start gap-1.5" style={{ color: "var(--text-muted)" }}><Info size={12} className="shrink-0 mt-0.5" />Target {project.master_target_lufs} LUFS — the level streaming services play at, so nothing gets turned down.</p>
+              )}
+            </Card>
+
+            <Card title="Stereo image" icon={<Music2 size={18} style={{ color: accentColor }} />}>
     {/* Lissajous Goniometer */}
     <div className="relative flex-1 flex flex-col items-center">
       <svg
@@ -2143,410 +1229,61 @@ style={{
         })()}
       </div>
     </div>
-  </div>
 
-</div>
+            </Card>
 
-<div className="rounded-2xl p-6 mb-6 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+            <Card title="Files" icon={<FileAudio size={18} style={{ color: accentColor }} />}
+              right={<button onClick={() => fileInputRef.current?.click()} disabled={!!live} className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "var(--border)" }}>
+                <Plus size={13} />{project.audio_type === "mix" ? "Replace mix" : "Add files"}
+              </button>}>
+              <input ref={fileInputRef} type="file" multiple={project.audio_type !== "mix"} accept="audio/*,.wav,.mp3,.flac,.aiff,.aif,.m4a" className="hidden" onChange={addFilesToProject} />
+              <ul className="flex flex-col gap-2 max-h-[320px] overflow-y-auto">
+                {files.map(file => (
+                  <li key={file.id} className="flex items-center gap-3 rounded-xl px-3 py-2.5" style={{ backgroundColor: "var(--card)" }}>
+                    <FileAudio size={16} style={{ color: "var(--text-muted)" }} className="shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium truncate">{file.file_name}</p>
+                      <p className="text-[11px] flex items-center gap-1" style={{ color: cachedMap[file.file_path] ? "#22C55E" : "var(--text-muted)" }}>
+                        {cachedMap[file.file_path] ? <><HardDriveDownload size={11} />On this device · plays free</> : file.file_size ? `${(file.file_size / 1048576).toFixed(1)} MB · in the cloud` : "In the cloud"}
+                      </p>
+                    </div>
+                    {!isStems && (
+                      <button onClick={() => deleteFile(file.id)} disabled={!!live} aria-label={`Remove ${file.file_name}`} className="w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-30 hover:opacity-80" style={{ color: "var(--text-muted)" }}>
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </li>
+                ))}
+                {files.length === 0 && <li className="text-sm" style={{ color: "var(--text-muted)" }}>No files yet.</li>}
+              </ul>
+              {project.audio_type === "mix" && <p className="text-[11px] mt-3" style={{ color: "var(--text-muted)" }}>Replacing the mix re-runs analysis and mastering on this device.</p>}
+            </Card>
 
-  <h3 className="text-xl font-semibold mb-6" style={{ color: "var(--text)" }}>
-    Audio Preview
-  </h3>
-
-  {/* Original Mix */}
-  {project.audio_type === "mix" && (
-    <div className="mb-6">
-
-      {/* Header row with metrics */}
-      <div className="flex items-center justify-between mb-3">
-        <h4 className="font-medium" style={{ color: "var(--text)" }}>Original Mix</h4>
-
-        <div className="flex items-center gap-4">
-          <div className="text-center">
-            <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>LUFS</p>
-            <p className="text-sm font-semibold" style={{ color: accentColor }}>
-              {project.integrated_lufs != null
-                ? `${project.integrated_lufs.toFixed(1)}`
-                : "--"}
-            </p>
-          </div>
-          <div className="text-center">
-            <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>True Peak</p>
-            <p className="text-sm font-semibold" style={{ color: accentColor }}>
-              {project.true_peak != null
-                ? `${project.true_peak.toFixed(1)} dB`
-                : "--"}
-            </p>
-          </div>
-          <div className="text-center">
-            <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>DR</p>
-            <p className="text-sm font-semibold" style={{ color: accentColor }}>
-              {project.dynamic_range != null
-                ? `${project.dynamic_range.toFixed(1)}`
-                : "--"}
-            </p>
-          </div>
-          <div className="text-center">
-            <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>RMS</p>
-            <p className="text-sm font-semibold" style={{ color: accentColor }}>
-              {project.rms != null
-                ? `${project.rms.toFixed(1)}`
-                : "--"}
-            </p>
+            <Card title="Downloads" icon={<Download size={18} style={{ color: MASTER_GOLD }} />}
+              right={<span className="text-[11px] font-semibold px-2 py-1 rounded-md" style={{ backgroundColor: done ? "#22C55E1f" : "var(--card)", color: done ? "#22C55E" : "var(--text-muted)" }}>{done ? "Ready" : "After mastering"}</span>}>
+              <div className="flex flex-col gap-2">
+                {([
+                  { kind: "wav" as const, name: "Master · WAV", hint: "24-bit, full quality — for distribution" },
+                  { kind: "mp3" as const, name: "Master · MP3", hint: "320 kbps — for sharing and previews" },
+                ]).map(d => (
+                  <button key={d.kind} onClick={() => download(d.kind)} disabled={!done || !!downloading}
+                    className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-left disabled:opacity-50 transition hover:opacity-90" style={{ backgroundColor: "var(--card)" }}>
+                    <span className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: done ? `${MASTER_GOLD}22` : "var(--surface)", color: done ? MASTER_GOLD : "var(--text-muted)" }}>
+                      {downloading === d.kind ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                    </span>
+                    <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{d.name}</span><span className="block text-[11px]" style={{ color: "var(--text-muted)" }}>{d.hint}</span></span>
+                  </button>
+                ))}
+              </div>
+              {done && masterPath && (
+                <p className="text-[11px] mt-3" style={{ color: "var(--text-muted)" }}>
+                  {cachedMap[masterPath] ? "The master is saved on this device — downloads don't use your playback budget." : "The first download fetches the master once; after that it's saved on this device."}
+                </p>
+              )}
+            </Card>
           </div>
         </div>
-      </div>
-
-      <div className="rounded-xl p-6 border" style={{ borderColor: "var(--border)" }}>
-        <audio
-          ref={mixAudioRef}
-          src={mixAudioUrl || undefined}
-          preload="none"
-          className="hidden"
-          onTimeUpdate={() => {
-            if (!mixAudioRef.current) return;
-            const pct = (mixAudioRef.current.currentTime / mixAudioRef.current.duration) * 100;
-            setMixAudioProgress(isNaN(pct) ? 0 : pct);
-            setMixAudioTime(formatTime(mixAudioRef.current.currentTime));
-          }}
-          onLoadedMetadata={() => {
-            if (!mixAudioRef.current) return;
-            setMixAudioDuration(formatTime(mixAudioRef.current.duration));
-          }}
-          onPlay={() => setMixAudioPlaying(true)}
-          onPause={() => setMixAudioPlaying(false)}
-        />
-
-        <div className="flex items-center gap-3 mt-2">
-          <button
-            onClick={async () => {
-              if (!mixAudioUrl) await loadMixAudioPreview();
-              if (!mixAudioRef.current) return;
-              mixAudioRef.current.paused
-                ? mixAudioRef.current.play()
-                : mixAudioRef.current.pause();
-            }}
-            className="h-10 w-10 rounded-full flex items-center justify-center text-black font-bold hover:scale-105 transition flex-shrink-0"
-            style={{ backgroundColor: accentColor, boxShadow: `0 0 12px ${accentColor}` }}
-          >
-            {mixAudioPlaying ? "❚❚" : "▶"}
-          </button>
-
-          <div
-            className="flex-1 h-[4px] rounded-full relative cursor-pointer"
-            style={{ backgroundColor: "var(--border)" }}
-            onClick={(e) => {
-              if (!mixAudioRef.current) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const pct = (e.clientX - rect.left) / rect.width;
-              mixAudioRef.current.currentTime = mixAudioRef.current.duration * pct;
-            }}
-          >
-            <div
-              className="h-full rounded-full"
-              style={{ width: `${mixAudioProgress}%`, backgroundColor: accentColor }}
-            />
-            <div
-              className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full"
-              style={{
-                left: `calc(${mixAudioProgress}% - 6px)`,
-                backgroundColor: accentColor,
-                boxShadow: `0 0 8px ${accentColor}`,
-              }}
-            />
-          </div>
-
-          <span className="text-sm flex-shrink-0" style={{ color: "var(--text-muted)" }}>
-            {mixAudioTime || "0:00"} / {mixAudioDuration || "0:00"}
-          </span>
-        </div>
-      </div>
+      </main>
     </div>
-  )}
-
-  {/* AI Assisted Master */}
-  <div>
-    <div className="flex items-center justify-between mb-3">
-      <h4 className="font-medium" style={{ color: "var(--text)" }}>AI Assisted Master</h4>
-
-      <div className="flex items-center gap-4">
-        <div className="text-center">
-          <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>LUFS</p>
-          <p className="text-sm font-semibold" style={{ color: "#F0A500" }}>
-            {project.master_lufs != null
-              ? `${project.master_lufs.toFixed(1)}`
-              : "--"}
-          </p>
-        </div>
-        <div className="text-center">
-          <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>True Peak</p>
-          <p className="text-sm font-semibold" style={{ color: "#F0A500" }}>
-            {project.master_true_peak != null
-              ? `${project.master_true_peak.toFixed(1)} dB`
-              : "--"}
-          </p>
-        </div>
-        <div className="text-center">
-          <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>DR</p>
-          <p className="text-sm font-semibold" style={{ color: "#F0A500" }}>
-            {project.master_dynamic_range != null
-              ? `${project.master_dynamic_range.toFixed(1)}`
-              : "--"}
-          </p>
-        </div>
-        <div className="text-center">
-          <p className="text-[9px] uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>RMS</p>
-          <p className="text-sm font-semibold" style={{ color: "#F0A500" }}>
-            {project.master_rms != null
-              ? `${project.master_rms.toFixed(1)}`
-              : "--"}
-          </p>
-        </div>
-      </div>
-    </div>
-
-    {project.master_file_path ? (
-      <div className="rounded-xl p-6 border" style={{ borderColor: "var(--border)" }}>
-        <audio
-          ref={masterAudioRef}
-          src={masterAudioUrl || undefined}
-          preload="none"
-          className="hidden"
-          onTimeUpdate={() => {
-            if (!masterAudioRef.current) return;
-            const pct = (masterAudioRef.current.currentTime / masterAudioRef.current.duration) * 100;
-            setMasterAudioProgress(isNaN(pct) ? 0 : pct);
-            setMasterAudioTime(formatTime(masterAudioRef.current.currentTime));
-          }}
-          onLoadedMetadata={() => {
-            if (!masterAudioRef.current) return;
-            setMasterAudioDuration(formatTime(masterAudioRef.current.duration));
-          }}
-          onPlay={() => setMasterAudioPlaying(true)}
-          onPause={() => setMasterAudioPlaying(false)}
-        />
-
-        <div className="flex items-center gap-3 mt-2">
-          <button
-            onClick={async () => {
-              if (!masterAudioUrl) await loadMasterAudioPreview();
-              if (!masterAudioRef.current) return;
-              masterAudioRef.current.paused
-                ? masterAudioRef.current.play()
-                : masterAudioRef.current.pause();
-            }}
-            className="h-10 w-10 rounded-full flex items-center justify-center text-black font-bold hover:scale-105 transition flex-shrink-0"
-            style={{ backgroundColor: "#F0A500", boxShadow: `0 0 12px #F0A500` }}
-          >
-            {masterAudioPlaying ? "❚❚" : "▶"}
-          </button>
-
-          <div
-            className="flex-1 h-[4px] rounded-full relative cursor-pointer"
-            style={{ backgroundColor: "var(--border)" }}
-            onClick={(e) => {
-              if (!masterAudioRef.current) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const pct = (e.clientX - rect.left) / rect.width;
-              masterAudioRef.current.currentTime = masterAudioRef.current.duration * pct;
-            }}
-          >
-            <div
-              className="h-full rounded-full"
-              style={{ width: `${masterAudioProgress}%`, backgroundColor: "#F0A500" }}
-            />
-            <div
-              className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full"
-              style={{
-                left: `calc(${masterAudioProgress}% - 6px)`,
-                backgroundColor: "#F0A500",
-                boxShadow: `0 0 8px #F0A500`,
-              }}
-            />
-          </div>
-
-          <span className="text-sm flex-shrink-0" style={{ color: "var(--text-muted)" }}>
-            {masterAudioTime || "0:00"} / {masterAudioDuration || "0:00"}
-          </span>
-        </div>
-      </div>
-    ) : (
-      <div className="h-24 rounded-xl border flex items-center justify-center" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>
-        Processing Not Complete
-      </div>
-    )}
-  </div>
-
-</div>
-
-
-          
-
-        
-
-        {/* Downloads */}
-
-        {/* Generated Output */}
-
-<div className="rounded-2xl p-6 border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-
-  <div className="flex items-center justify-between mb-4">
-
-    <h3 className="text-xl font-semibold" style={{ color: "var(--text)" }}>
-      Generated Output
-    </h3>
-
-    <span className="text-xs px-3 py-1 rounded-full" style={{
-          backgroundColor: `${accentColor}20`,
-          color: accentColor,
-     }}>
-      {project.master_file_path ? "Ready" : "Processing"}
-    </span>
-
-  </div>
-
-  <p className="mb-6" style={{ color: "var(--text-muted)" }}>
-    {project.master_file_path
-      ? "Your AI mastered files are ready to download."
-      : "AI-generated files will appear here when processing is complete."}
-  </p>
-
-  <div className="space-y-3">
-
-    {/* Master WAV */}
-    <div className={`rounded-xl px-4 py-3 flex items-center justify-between border ${!project.master_file_path ? "opacity-50" : ""}`} style={{ borderColor: "var(--border)" }}>
-      <div>
-        <p className="font-medium" style={{ color: "var(--text)" }}>Master WAV</p>
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>High Quality Export</p>
-      </div>
-
-      <button
-        disabled={!project.master_file_path}
-        onClick={async () => {
-          if (!project.master_file_path) return;
-
-          // Check browser cache first — zero egress if hit
-          // (shares cache key with the Master preview player above)
-          let blob = await getCachedAudio(project.master_file_path);
-
-          if (!blob) {
-            const budgetCheck = await checkEgressBudget();
-            if (!budgetCheck.allowed) {
-              setEgressBlocked(true);
-              notifyEgressBlocked();
-              return;
-            }
-
-            const { data, error } = await supabase.storage
-              .from("project-files")
-              .createSignedUrl(project.master_file_path, 60);
-            if (error || !data) return;
-
-            // Fetch as blob to force download instead of browser open
-            blob = await fetchAndLogAudio(data.signedUrl, "download", project.id);
-            checkUsageSlabsAndNotify(); // fire-and-forget, checks slabs right after real usage happens
-            setCachedAudio(project.master_file_path, blob);
-          }
-
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `${project.name}-master.wav`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        }}
-        className="px-3 py-1 rounded-lg text-sm font-semibold"
-        style={project.master_file_path ? {
-          backgroundColor: accentColor,
-          color: "#000",
-        } : {
-          backgroundColor: "var(--border)",
-          color: "var(--text-muted)",
-        }}
-      >
-        Download
-      </button>
-    </div>
-
-    {/* Master MP3 — coming soon */}
-    <div className={`rounded-xl px-4 py-3 flex items-center justify-between border ${!project.master_file_path ? "opacity-50" : ""}`} style={{ borderColor: "var(--border)" }}>
-      <div>
-        <p className="font-medium" style={{ color: "var(--text)" }}>Master MP3</p>
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>Streaming Ready — 320kbps</p>
-      </div>
-      <button
-        disabled={!project.master_file_path}
-        onClick={async () => {
-          if (!project.master_file_path) return;
-
-          // Check browser cache first — zero egress if hit
-          // (shares cache key with the Master preview player + WAV download)
-          let blob = await getCachedAudio(project.master_file_path);
-
-          if (!blob) {
-            const budgetCheck = await checkEgressBudget();
-            if (!budgetCheck.allowed) {
-              setEgressBlocked(true);
-              notifyEgressBlocked();
-              return;
-            }
-
-            const { data, error } = await supabase.storage
-              .from("project-files")
-              .createSignedUrl(project.master_file_path, 60);
-            if (error || !data) return;
-
-            // Fetch the master WAV and re-encode as MP3
-            blob = await fetchAndLogAudio(data.signedUrl, "download", project.id);
-            checkUsageSlabsAndNotify(); // fire-and-forget, checks slabs right after real usage happens
-            setCachedAudio(project.master_file_path, blob);
-          }
-
-          const arrayBuffer = await blob.arrayBuffer();
-          const audioContext = new AudioContext();
-          const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-          const mp3Blob = await encodeMp3(audioBuffer);
-
-          const url = URL.createObjectURL(mp3Blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `${project.name}-master.mp3`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        }}
-        className="px-3 py-1 rounded-lg text-sm font-semibold"
-        style={project.master_file_path ? {
-          backgroundColor: accentColor,
-          color: "#000",
-        } : {
-          backgroundColor: "var(--border)",
-          color: "var(--text-muted)",
-        }}
-      >
-        Download
-      </button>
-    </div>
-
-    {/* Instrumental WAV — coming soon */}
-    <div className="rounded-xl px-4 py-3 flex items-center justify-between opacity-50 border" style={{ borderColor: "var(--border)" }}>
-      <div>
-        <p className="font-medium" style={{ color: "var(--text)" }}>Instrumental WAV</p>
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>Optional Export — Coming Soon</p>
-      </div>
-      <button disabled className="px-3 py-1 rounded-lg text-sm" style={{ backgroundColor: "var(--border)", color: "var(--text-muted)" }}>
-        Download
-      </button>
-    </div>
-
-  </div>
-
-</div>
-</div>
-      </div>
-    
   );
-  }
+}

@@ -5,6 +5,7 @@ import { GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { notifyStorageBlocked } from "@/lib/usageTracking";
+import { setCachedAudio } from "@/lib/audioCache";
 import { quickFingerprint } from "@/intelligence/stems/stemsAnalyzer";
 import {
   identifyStems, createSlotIndexTracker,
@@ -190,7 +191,7 @@ export default function CreateStemsPage() {
         setSaveMsg("Uploading reference mix...");
         const refPath = `${user.id}/stems/${project.id}/ref_mix-${Date.now()}-${refMixFile.name}`;
         const { error: refErr } = await supabase.storage.from("project-files").upload(refPath, refMixFile, { contentType: refMixFile.type });
-        if (!refErr) await supabase.from("projects").update({ reference_mix_path: refPath }).eq("id", project.id);
+        if (!refErr) { await setCachedAudio(refPath, refMixFile); await supabase.from("projects").update({ reference_mix_path: refPath }).eq("id", project.id); }
       }
 
       // Re-run slot indexing on confirmed assignments
@@ -212,6 +213,7 @@ export default function CreateStemsPage() {
         const filePath = `${user.id}/stems/${project.id}/${slot}-${Date.now()}-${entry.file.name}`;
         const { error: uploadErr } = await supabase.storage.from("project-files").upload(filePath, entry.file, { contentType: entry.file.type });
         if (uploadErr) { console.error("Upload failed for", entry.file.name, uploadErr); continue; }
+        await setCachedAudio(filePath, entry.file); // mixing + DAW read stems from this device (zero egress)
 
         const { error: stemInsertErr } = await supabase.from("project_stems").insert({
           project_id: project.id, user_id: user.id,

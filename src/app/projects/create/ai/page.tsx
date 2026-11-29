@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Trash2, Lock } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { notifyStorageBlocked } from "@/lib/usageTracking";
+import { setCachedAudio } from "@/lib/audioCache";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
 
@@ -87,6 +88,8 @@ export default function AIProjectPage() {
       const filePath = `${user.id}/${Date.now()}-${file.name}`;
       const { data, error } = await supabase.storage.from("project-files").upload(filePath, file);
       if (error) { alert(error.message); setUploading(false); return []; }
+      // keep it on this device: the project page analyses, masters and plays it from here (zero egress)
+      await setCachedAudio(data.path, file);
       uploadedFiles.push({ file_name: file.name, file_path: data.path, file_type: file.type, file_size: file.size });
     }
     setUploading(false);
