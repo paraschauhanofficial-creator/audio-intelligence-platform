@@ -14,12 +14,14 @@ import { GitCompareArrows, Stethoscope, BadgeCheck, History, Upload, Loader2, Re
 import Navbar from "@/components/Navbar";
 import { analyzeTrack, BANDS, WIDTH_BANDS, type TrackProfile } from "@/intelligence/compare/analyze";
 import { compareTracks, CATEGORY_LABEL, type Category, type Comparison } from "@/intelligence/compare/compare";
-import { industryCheck, INDUSTRY_LABEL, type IndustryCategory, type IndustryCheck } from "@/intelligence/compare/industry";
+import { industryCheck, INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory, type IndustryCheck, type BandGap } from "@/intelligence/compare/industry";
+import type { Advice } from "@/intelligence/compare/compare";
 
 const ACCENT = "#FF6B4A";
 const REF = "#14D8C4";
 const MINE = "#00B7FF";
 const STORE = "nokashi-compare-v1";
+const GENRE_STORE = "nokashi-compare-genre";
 
 interface Attempt { profile: TrackProfile; result: Comparison; /** stable version number (kept when old versions roll off) */ v?: number }
 interface Saved { ref: TrackProfile; attempts: Attempt[] }
@@ -132,6 +134,86 @@ function LoudnessCurves({ refTrack: ref, mine }: { refTrack: TrackProfile; mine:
   );
 }
 
+/** Frequency bands: the standard's window (green), your mix (marker), how much EQ each band needs. */
+function StandardsChart({ gaps, refGaps }: { gaps: BandGap[]; refGaps?: BandGap[] }) {
+  const vals = gaps.flatMap(g => [g.target - g.tol, g.target + g.tol, Math.max(-45, g.mine)]).concat(refGaps?.map(g => Math.max(-45, g.mine)) ?? []);
+  const lo = Math.floor(Math.min(...vals) / 5) * 5 - 2, hi = Math.ceil(Math.max(...vals) / 5) * 5 + 1;
+  const W = 700, H = 260, padL = 34, padB = 48, bw = (W - padL) / gaps.length;
+  const y = (v: number) => 6 + (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (H - padB - 6);
+  const ticks = Array.from({ length: Math.floor((hi - lo) / 5) + 1 }, (_, i) => Math.ceil(lo / 5) * 5 + i * 5).filter(t => t <= hi);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="Your energy per frequency band against the industry standard range, with the change each band needs">
+      {ticks.map(t => <g key={t}><line x1={padL} x2={W} y1={y(t)} y2={y(t)} stroke="var(--border)" /><text x={padL - 4} y={y(t) + 4} textAnchor="end" fontSize="10" fill="var(--text-muted)">{t}</text></g>)}
+      {/* standard curve */}
+      <path d={gaps.map((g, i) => `${i ? "L" : "M"}${padL + (i + 0.5) * bw},${y(g.target)}`).join(" ")} fill="none" stroke="#22C55E" strokeWidth="1.5" strokeDasharray="4 3" opacity="0.8" />
+      {gaps.map((g, i) => {
+        const cx = padL + (i + 0.5) * bw, ok = g.need === 0, far = Math.abs(g.mine - g.target) > g.tol * 2;
+        const col = ok ? "#22C55E" : far ? "#EF4444" : "#F59E0B";
+        const r = refGaps?.[i];
+        return (
+          <g key={g.key}>
+            <rect x={cx - bw * 0.3} y={y(g.target + g.tol)} width={bw * 0.6} height={y(g.target - g.tol) - y(g.target + g.tol)} rx="3" fill="#22C55E" opacity="0.18" />
+            {!ok && <line x1={cx} x2={cx} y1={y(g.mine)} y2={y(g.mine + g.need)} stroke={col} strokeWidth="2" markerEnd="url(#arrow)" opacity="0.9" />}
+            {r && <line x1={cx - bw * 0.28} x2={cx + bw * 0.28} y1={y(r.mine)} y2={y(r.mine)} stroke={REF} strokeWidth="2" />}
+            <circle cx={cx} cy={y(g.mine)} r="5.5" fill={col} stroke="var(--surface)" strokeWidth="2" />
+            <text x={cx} y={H - padB + 15} textAnchor="middle" fontSize="10" fill="var(--text-muted)">{g.label.replace("Low bass", "Low").replace("Low mids", "Lo-mid").replace("Upper mids", "Up-mid").replace("Brilliance", "Brill")}</text>
+            <text x={cx} y={H - padB + 29} textAnchor="middle" fontSize="10.5" fontWeight="700" fill={col}>{ok ? "OK" : `${g.need > 0 ? "+" : "−"}${Math.abs(g.need).toFixed(1)} dB`}</text>
+            <text x={cx} y={H - padB + 42} textAnchor="middle" fontSize="9" fill="var(--text-muted)">{g.range.replace(" Hz", "").replace(" kHz", "k")}</text>
+          </g>
+        );
+      })}
+      <defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--text-muted)" /></marker></defs>
+    </svg>
+  );
+}
+
+/** Loudness: where the standard sits and where your mix is, with the gain needed. */
+function LoudnessScale({ mine, refV, lo, hi, target, need, genre }: { mine: number; refV?: number; lo: number; hi: number; target: number; need: number; genre: string }) {
+  const min = -24, max = -4, pos = (v: number) => `${Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100))}%`;
+  const inside = mine >= lo && mine <= hi;
+  const col = inside ? "#22C55E" : Math.abs(need) > 4 ? "#EF4444" : "#F59E0B";
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
+        <span className="text-sm font-semibold">Integrated loudness</span>
+        <span className="text-xs" style={{ color: "var(--text-muted)" }}>{genre} standard {lo} … {hi} LUFS · target {target}</span>
+        <span className="text-sm font-mono ml-auto" style={{ color: col }}>
+          {fmt(mine)} LUFS → {Math.abs(need) < 0.3 ? "on target" : `${need > 0 ? "+" : "−"}${Math.abs(need).toFixed(1)} dB needed`}
+        </span>
+      </div>
+      <div className="relative h-3 rounded-full" style={{ backgroundColor: "var(--card)" }}>
+        <div className="absolute top-0 bottom-0 rounded-full" style={{ left: pos(lo), width: `calc(${pos(hi)} - ${pos(lo)})`, backgroundColor: "#22C55E", opacity: 0.3 }} />
+        <div className="absolute -top-1 w-0.5 h-5" style={{ left: pos(target), backgroundColor: "#22C55E" }} title={`Target ${target} LUFS`} />
+        <div className="absolute -top-1 w-0.5 h-5" style={{ left: pos(-14), backgroundColor: "var(--text-muted)", opacity: 0.6 }} title="Streaming normalisation (−14 LUFS)" />
+        {refV != null && <div className="absolute -top-1.5 w-1 h-6 rounded" style={{ left: pos(refV), backgroundColor: REF }} title={`Reference ${fmt(refV)} LUFS`} />}
+        <div className="absolute -top-1.5 w-4 h-6 rounded-sm -translate-x-1/2 border-2" style={{ left: pos(mine), backgroundColor: col, borderColor: "var(--surface)" }} />
+      </div>
+      <div className="relative h-4 text-[10px] font-mono mt-1" style={{ color: "var(--text-muted)" }}>
+        {[-24, -20, -16, -14, -12, -8, -4].map(t => <span key={t} className="absolute -translate-x-1/2" style={{ left: pos(t) }}>{t}</span>)}
+      </div>
+    </div>
+  );
+}
+
+function AdviceList({ items, empty }: { items: Advice[]; empty: string }) {
+  if (!items.length) return <p className="text-sm">{empty}</p>;
+  return (
+    <ol className="flex flex-col gap-3">
+      {items.map((a, i) => (
+        <li key={i} className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: "var(--card)", borderLeft: `3px solid ${a.severity === "high" ? "#EF4444" : a.severity === "medium" ? "#F59E0B" : "#22C55E"}` }}>
+          <div className="flex items-start gap-2 flex-wrap">
+            <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded" style={{ backgroundColor: "var(--surface)", color: "var(--text-muted)" }}>{CATEGORY_LABEL[a.category]}</span>
+            <span className="text-sm font-semibold flex-1 min-w-0">{a.title}</span>
+            <span className="text-[11px] font-mono" style={{ color: "#22C55E" }}>+{a.gain.toFixed(1)}</span>
+          </div>
+          <p className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>{a.detail}</p>
+          <p className="text-sm mt-1.5"><span className="font-semibold" style={{ color: ACCENT }}>Do: </span>{a.action}</p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /** One industry measure: shaded commercial range, your marker, reference tick. */
 function Gauge({ c, refCheck }: { c: IndustryCheck; refCheck?: IndustryCheck }) {
   const span = c.max - c.min, pos = (v: number) => `${Math.max(0, Math.min(100, ((v - c.min) / span) * 100))}%`;
@@ -169,9 +251,12 @@ export default function ComparePage() {
   const reupload = useRef<HTMLInputElement>(null);
   // which version is on screen (null = the newest)
   const [viewIdx, setViewIdx] = useState<number | null>(null);
+  const [genre, setGenre] = useState("other");
+  const [fixTab, setFixTab] = useState<"reference" | "standards">("reference");
 
   useEffect(() => {
     try { const raw = localStorage.getItem(STORE); if (raw) setSaved(JSON.parse(raw)); } catch { /* ignore */ } // eslint-disable-line react-hooks/set-state-in-effect
+    try { const g = localStorage.getItem(GENRE_STORE); if (g) setGenre(g); } catch { /* ignore */ }
   }, []);
   const persist = (s: Saved | null) => {
     setSaved(s);
@@ -218,8 +303,10 @@ export default function ComparePage() {
   const canRun = !busy && (!!refFile || !!ref) && !!mixFile;
   const L = latest?.profile, R = ref, C = latest?.result;
   const trend = latest && prev ? latest.result.rating - prev.result.rating : null;
-  const ind = L ? industryCheck(L) : null, refInd = R ? industryCheck(R) : null;
-  const indPrev = prev ? industryCheck(prev.profile) : null;
+  const ind = L ? industryCheck(L, genre) : null, refInd = R ? industryCheck(R, genre) : null;
+  const indPrev = prev ? industryCheck(prev.profile, genre) : null;
+  const gLabel = STANDARD_GENRES.find(g => g.id === genre)?.label ?? "General";
+  const pickGenre = (g: string) => { setGenre(g); try { localStorage.setItem(GENRE_STORE, g); } catch { /* quota */ } };
   const isNewest = sel === attempts.length - 1;
   const selV = latest ? verOf(latest, sel) : 0, prevV = prev ? verOf(prev, sel - 1) : 0, totalV = attempts.length ? verOf(attempts[attempts.length - 1], attempts.length - 1) : 0;
 
@@ -270,6 +357,13 @@ export default function ComparePage() {
             {busy ? <Loader2 size={16} className="animate-spin" /> : <GitCompareArrows size={16} />}
             {busy || (ref && !refFile ? "Compare with this reference" : "Compare")}
           </button>
+          <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-muted)" }}>
+            Genre for industry standards
+            <select value={genre} onChange={e => pickGenre(e.target.value)} className="px-2.5 py-2 rounded-lg text-xs border font-semibold"
+              style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }} aria-label="Genre for industry standards">
+              {STANDARD_GENRES.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}
+            </select>
+          </label>
           {ref && !busy && (
             <button onClick={() => { if (window.confirm("Clear the reference and your previous results?")) persist(null); }}
               className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>
@@ -349,7 +443,7 @@ export default function ComparePage() {
                     <div className="min-w-0">
                       <p className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: IND }}><BadgeCheck size={14} />Industry standard · version {selV}</p>
                       <p className="text-base sm:text-lg font-semibold">{ind.verdict}</p>
-                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Your track on its own against commercial release norms — no reference needed.</p>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Your track on its own against {genre === "other" ? "commercial release norms" : `${gLabel} release norms`} — no reference needed.</p>
                       {indPrev && (() => { const d = ind.rating - indPrev.rating; return (
                         <p className="text-xs flex items-center gap-1 mt-1" style={{ color: d > 0.05 ? "#22C55E" : d < -0.05 ? "#EF4444" : "var(--text-muted)" }}>
                           {d > 0.05 ? <ArrowUpRight size={14} /> : d < -0.05 ? <ArrowDownRight size={14} /> : <Minus size={14} />}{fmtDelta(d)} vs version {prevV}
@@ -369,8 +463,23 @@ export default function ComparePage() {
                     ))}
                   </div>
                 </div>
+                <div className="rounded-xl p-3 sm:p-4 mb-5" style={{ border: "1px solid var(--border)" }}>
+                  <h3 className="text-sm font-bold mb-1">Standard vs your mix</h3>
+                  <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
+                    Green boxes = where {genre === "other" ? "commercial" : gLabel} releases sit in each frequency band (energy per octave, level-matched on the mids; dashed line = the target).
+                    Dot = your mix, teal line = the reference, and the number under each band is the EQ change that lands it in the standard.
+                  </p>
+                  <LoudnessScale mine={L.integrated} refV={R.integrated} lo={ind.standards.lufs.lo} hi={ind.standards.lufs.hi} target={ind.standards.lufs.target} need={ind.lufsNeed}
+                    genre={genre === "other" ? "Commercial" : gLabel} />
+                  <div className="mt-4 overflow-x-auto"><div className="min-w-[520px]"><StandardsChart gaps={ind.bandGaps} refGaps={refInd?.bandGaps} /></div></div>
+                  <div className="flex flex-wrap gap-4 mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-sm" style={{ backgroundColor: "#22C55E", opacity: 0.35 }} />Standard range</span>
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full" style={{ backgroundColor: "#F59E0B" }} />Your mix</span>
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5" style={{ backgroundColor: REF }} />Reference</span>
+                  </div>
+                </div>
                 <h3 className="text-sm font-bold mb-1">Where your track lies</h3>
-                <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>Green band = where commercial releases sit (genre-neutral). Coloured marker = your mix; thin teal line = the reference.</p>
+                <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>Green band = where {genre === "other" ? "commercial" : gLabel} releases sit. Coloured marker = your mix; thin teal line = the reference.</p>
                 <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                   {ind.checks.map(c => <Gauge key={c.label} c={c} refCheck={refInd?.checks.find(k => k.label === c.label)} />)}
                 </div>
@@ -379,25 +488,22 @@ export default function ComparePage() {
 
             {/* Fixes */}
             <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
-              <h2 className="text-lg font-bold mb-1 flex items-center gap-2"><Lightbulb size={18} style={{ color: ACCENT }} />How to get closer</h2>
-              <p className="text-xs mb-4" style={{ color: "var(--text-muted)" }}>Biggest wins first. Settings refer to the NOKASHI DAW controls.</p>
-              {C.advice.length === 0 ? (
-                <p className="text-sm">Nothing significant to change — your mix matches the reference on every measure we check.</p>
-              ) : (
-                <ol className="flex flex-col gap-3">
-                  {C.advice.map((a, i) => (
-                    <li key={i} className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: "var(--card)", borderLeft: `3px solid ${a.severity === "high" ? "#EF4444" : a.severity === "medium" ? "#F59E0B" : "#22C55E"}` }}>
-                      <div className="flex items-start gap-2 flex-wrap">
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded" style={{ backgroundColor: "var(--surface)", color: "var(--text-muted)" }}>{CATEGORY_LABEL[a.category]}</span>
-                        <span className="text-sm font-semibold flex-1 min-w-0">{a.title}</span>
-                        <span className="text-[11px] font-mono" style={{ color: "#22C55E" }}>+{a.gain.toFixed(1)}</span>
-                      </div>
-                      <p className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>{a.detail}</p>
-                      <p className="text-sm mt-1.5"><span className="font-semibold" style={{ color: ACCENT }}>Do: </span>{a.action}</p>
-                    </li>
-                  ))}
-                </ol>
-              )}
+              <div className="flex flex-wrap items-center gap-3 mb-1">
+                <h2 className="text-lg font-bold flex items-center gap-2 mr-auto"><Lightbulb size={18} style={{ color: ACCENT }} />What to do next</h2>
+                <div role="tablist" aria-label="Aim for" className="flex rounded-xl overflow-hidden border text-xs font-semibold" style={{ borderColor: "var(--border)" }}>
+                  <button role="tab" aria-selected={fixTab === "reference"} onClick={() => setFixTab("reference")} className="px-3 py-2"
+                    style={fixTab === "reference" ? { backgroundColor: `${REF}22`, color: REF } : { color: "var(--text-muted)" }}>Match the reference · {C.advice.length}</button>
+                  <button role="tab" aria-selected={fixTab === "standards"} onClick={() => setFixTab("standards")} className="px-3 py-2"
+                    style={fixTab === "standards" ? { backgroundColor: `${IND}22`, color: IND } : { color: "var(--text-muted)" }}>Reach industry standard · {ind?.advice.length ?? 0}</button>
+                </div>
+              </div>
+              <p className="text-xs mb-4" style={{ color: "var(--text-muted)" }}>
+                {fixTab === "reference" ? "Moves that bring your mix closer to the reference track." : `Moves that bring your mix inside ${genre === "other" ? "commercial" : gLabel} release standards — useful when the reference itself is unusual.`}
+                {" "}Biggest wins first. Settings refer to the NOKASHI DAW controls.
+              </p>
+              {fixTab === "reference"
+                ? <AdviceList items={C.advice} empty="Nothing significant to change — your mix matches the reference on every measure we check." />
+                : <AdviceList items={ind?.advice ?? []} empty="Nothing to change — your mix sits inside the industry standard on every measure we check." />}
               <div className="flex flex-wrap gap-2 mt-4">
                 <button onClick={() => router.push("/projects/daw")} className="text-xs px-3 py-2 rounded-lg border" style={{ borderColor: "var(--border)" }}>Open the DAW</button>
                 <button onClick={() => reupload.current?.click()} className="text-xs px-3 py-2 rounded-lg border" style={{ borderColor: MINE, color: MINE }}>Re-check a new version</button>
@@ -467,7 +573,7 @@ export default function ComparePage() {
                         <div className="h-full rounded-full" style={{ width: `${a.result.rating * 10}%`, backgroundColor: scoreColor(a.result.rating) }} />
                       </div>
                       <span className="font-mono w-10 text-right" style={{ color: scoreColor(a.result.rating) }}>{a.result.rating.toFixed(1)}</span>
-                      <span className="font-mono w-16 text-right text-xs" style={{ color: IND }}>{industryCheck(a.profile).rating.toFixed(1)}</span>
+                      <span className="font-mono w-16 text-right text-xs" style={{ color: IND }}>{industryCheck(a.profile, genre).rating.toFixed(1)}</span>
                       <span className="hidden sm:block text-xs truncate w-48" style={{ color: "var(--text-muted)" }}>{a.profile.name}</span>
                     </button>
                   ))}
