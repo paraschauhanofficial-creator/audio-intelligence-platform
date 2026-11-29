@@ -8,16 +8,17 @@
  * Because they share this code, the DAW plays back exactly what the AI made,
  * and export renders exactly what the person hears.
  *
- * Channel strip:  src → HPF → LPF → EQ(low shelf · bell · high shelf) → FADER
+ * Channel strip:  src → HPF → LPF → EQ(low shelf · bell · high shelf) → COMP → FADER
  *                 → WIDTH (M/S | Haas | –) → PAN → MUTE ─┬→ mix bus
  *                                                         ├→ reverb send
  *                                                         └→ delay send
  * Mix bus:        Σ → BUS TRIM → MASTER
- * Master:         INPUT GAIN → LOW SHELF → HIGH SHELF → CLIP (4× OS)
+ * Master:         GLUE COMP → INPUT GAIN → LOW SHELF → HIGH SHELF → CLIP (4× OS)
  *                 → TRUE-PEAK LIMITER → [meter] → out
  */
 
-import type { ChannelSettings, MasterSettings, WidthMode } from "./types";
+import type { ChannelSettings, CompSettings, FxSettings, MasterSettings, WidthMode } from "./types";
+import { defaultFx } from "./types";
 
 export const WORKLET_URL = "/worklets/nokashi-dsp.js";
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -29,6 +30,24 @@ export function ensureWorklets(ctx: BaseAudioContext): Promise<void> {
     loaded.set(ctx, p);
   }
   return p;
+}
+
+/** Push compressor settings into an nk-comp node. */
+export function applyComp(node: AudioWorkletNode, c: CompSettings) {
+  const p = (n: string) => node.parameters.get(n)!;
+  p("active").value = c.on ? 1 : 0;
+  p("threshold").value = c.threshold; p("ratio").value = c.ratio;
+  p("attack").value = c.attack; p("release").value = c.release;
+  p("knee").value = c.knee; p("makeup").value = c.makeup;
+}
+
+function compNode(ctx: BaseAudioContext, channels: number, c: CompSettings, report: boolean): AudioWorkletNode {
+  const n = new AudioWorkletNode(ctx, "nk-comp", {
+    numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [channels],
+    channelCount: channels, channelCountMode: "explicit", processorOptions: { report },
+  });
+  applyComp(n, c);
+  return n;
 }
 
 /** Master-chain latency in samples (clipper 31 + limiter W+7). */
@@ -50,11 +69,14 @@ const ramp = (p: AudioParam, v: number, ctx: BaseAudioContext, live: boolean) =>
 
 export interface StripNodes {
   input: AudioNode;            // connect the source here
+  trim: GainNode;
   hpf: BiquadFilterNode;
   lpf: BiquadFilterNode;
   eqLow: BiquadFilterNode;
+  eqLowMid: BiquadFilterNode;
   eqMid: BiquadFilterNode;
   eqHigh: BiquadFilterNode;
+  comp: AudioWorkletNode;
   fader: GainNode;
   panner: StereoPannerNode;
   mute: GainNode;              // post-pan; mute/solo
@@ -104,18 +126,23 @@ export function buildStrip(
   opts: { live: boolean; mono: boolean; audible: boolean },
 ): StripNodes {
   const nyq = ctx.sampleRate / 2;
+  const trim = ctx.createGain(); trim.gain.value = dbToLin(s.trimDb ?? 0);
   const hpf = ctx.createBiquadFilter(); hpf.type = "highpass"; hpf.Q.value = 0.707;
   hpf.frequency.value = Math.max(10, s.hpfHz);
+  trim.connect(hpf);
   const lpf = ctx.createBiquadFilter(); lpf.type = "lowpass"; lpf.Q.value = 0.707;
   lpf.frequency.value = s.lpfHz == null ? nyq : Math.min(nyq, s.lpfHz);
   const eqLow = ctx.createBiquadFilter(); eqLow.type = "lowshelf";
+  const eqLowMid = ctx.createBiquadFilter(); eqLowMid.type = "peaking";
+  eqLowMid.frequency.value = s.eq.lowMidFreq; eqLowMid.gain.value = s.eq.lowMidGain; eqLowMid.Q.value = s.eq.lowMidQ;
   const eqMid = ctx.createBiquadFilter(); eqMid.type = "peaking";
   const eqHigh = ctx.createBiquadFilter(); eqHigh.type = "highshelf";
   eqLow.frequency.value = s.eq.lowFreq; eqLow.gain.value = s.eq.lowGain;
   eqMid.frequency.value = s.eq.midFreq; eqMid.gain.value = s.eq.midGain; eqMid.Q.value = s.eq.midQ;
   eqHigh.frequency.value = Math.min(nyq * 0.95, s.eq.highFreq); eqHigh.gain.value = s.eq.highGain;
   const fader = ctx.createGain(); fader.gain.value = dbToLin(s.gainDb);
-  hpf.connect(lpf); lpf.connect(eqLow); eqLow.connect(eqMid); eqMid.connect(eqHigh); eqHigh.connect(fader);
+  const comp = compNode(ctx, opts.mono ? 1 : 2, s.comp, opts.live);
+  hpf.connect(lpf); lpf.connect(eqLow); eqLow.connect(eqLowMid); eqLowMid.connect(eqMid); eqMid.connect(eqHigh); eqHigh.connect(comp); comp.connect(fader);
 
   const extra: AudioNode[] = [];
   const w = buildWidth(ctx, fader, s.width, s.sideBoost, extra, opts.mono);
@@ -140,17 +167,20 @@ export function buildStrip(
     split.connect(meterL, 0); split.connect(meterR, 1);
     extra.push(split);
   }
-  return { input: hpf, hpf, lpf, eqLow, eqMid, eqHigh, fader, panner, mute, reverbSend, delaySend, meterL, meterR, width: s.width, side: w.side, extra };
+  return { input: trim, trim, hpf, lpf, eqLow, eqLowMid, eqMid, eqHigh, comp, fader, panner, mute, reverbSend, delaySend, meterL, meterR, width: s.width, side: w.side, extra };
 }
 
 /** Apply settings to an existing strip (width-mode changes need a rebuild). */
 export function updateStrip(ctx: BaseAudioContext, n: StripNodes, s: ChannelSettings, audible: boolean) {
   const nyq = ctx.sampleRate / 2;
+  ramp(n.trim.gain, dbToLin(s.trimDb ?? 0), ctx, true);
   ramp(n.hpf.frequency, Math.max(10, s.hpfHz), ctx, true);
   ramp(n.lpf.frequency, s.lpfHz == null ? nyq : Math.min(nyq, s.lpfHz), ctx, true);
   ramp(n.eqLow.frequency, s.eq.lowFreq, ctx, true); ramp(n.eqLow.gain, s.eq.lowGain, ctx, true);
+  ramp(n.eqLowMid.frequency, s.eq.lowMidFreq, ctx, true); ramp(n.eqLowMid.gain, s.eq.lowMidGain, ctx, true); ramp(n.eqLowMid.Q, s.eq.lowMidQ, ctx, true);
   ramp(n.eqMid.frequency, s.eq.midFreq, ctx, true); ramp(n.eqMid.gain, s.eq.midGain, ctx, true); ramp(n.eqMid.Q, s.eq.midQ, ctx, true);
   ramp(n.eqHigh.frequency, Math.min(nyq * 0.95, s.eq.highFreq), ctx, true); ramp(n.eqHigh.gain, s.eq.highGain, ctx, true);
+  applyComp(n.comp, s.comp);
   ramp(n.fader.gain, dbToLin(s.gainDb), ctx, true);
   ramp(n.panner.pan, s.width === "normal" ? s.pan : 0, ctx, true);
   ramp(n.mute.gain, audible ? 1 : 0, ctx, true);
@@ -170,7 +200,7 @@ export function isAudible(id: string, all: Record<string, ChannelSettings>): boo
 
 /** Deterministic stereo plate-ish impulse (2.2 s, pre-delay 18 ms). */
 export function makeReverbImpulse(ctx: BaseAudioContext, seconds = 2.2): AudioBuffer {
-  const sr = ctx.sampleRate, len = Math.floor(sr * seconds), pre = Math.floor(sr * 0.018);
+  const sr = ctx.sampleRate, len = Math.floor(sr * Math.min(4, seconds + 0.3)), pre = Math.floor(sr * 0.018);
   const buf = ctx.createBuffer(2, len, sr);
   let seed = 0x1234567;
   const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x3fffffff - 1; };
@@ -179,7 +209,7 @@ export function makeReverbImpulse(ctx: BaseAudioContext, seconds = 2.2): AudioBu
     let lp = 0;
     for (let i = pre; i < len; i++) {
       const t = (i - pre) / sr;
-      const env = Math.exp(-t * 3.1);               // RT60 ≈ 2.2 s
+      const env = Math.exp(-t * (6.9 / seconds));    // −60 dB at `seconds` (RT60)
       const damp = 0.35 + 0.6 * Math.exp(-t * 2.5); // highs decay faster
       lp = lp + damp * (rnd() - lp);
       d[i] = lp * env * 0.35;
@@ -188,26 +218,33 @@ export function makeReverbImpulse(ctx: BaseAudioContext, seconds = 2.2): AudioBu
   return buf;
 }
 
-export interface FxReturns { reverbIn: GainNode; delayIn: GainNode; nodes: AudioNode[] }
+export interface FxReturns { reverbIn: GainNode; delayIn: GainNode; conv: ConvolverNode; delay: DelayNode; feedback: GainNode; nodes: AudioNode[]; seconds: number }
 
-export function buildFxReturns(ctx: BaseAudioContext, bus: AudioNode): FxReturns {
+export function buildFxReturns(ctx: BaseAudioContext, bus: AudioNode, fx: FxSettings = defaultFx()): FxReturns {
   const reverbIn = ctx.createGain();
-  const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = makeReverbImpulse(ctx);
+  const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = makeReverbImpulse(ctx, fx.reverbSeconds);
   const revHp = ctx.createBiquadFilter(); revHp.type = "highpass"; revHp.frequency.value = 180;
   reverbIn.connect(revHp); revHp.connect(conv); conv.connect(bus);
 
   const delayIn = ctx.createGain();
-  const dl = ctx.createDelay(2); dl.delayTime.value = 0.375; // dotted-8th @ 120 BPM
-  const fb = ctx.createGain(); fb.gain.value = 0.32;
+  const dl = ctx.createDelay(2); dl.delayTime.value = Math.min(1.9, fx.delayMs / 1000); // tempo-synced by the AI
+  const fb = ctx.createGain(); fb.gain.value = Math.min(0.9, Math.max(0, fx.delayFeedback));
   const tone = ctx.createBiquadFilter(); tone.type = "lowpass"; tone.frequency.value = 5000;
   delayIn.connect(dl); dl.connect(tone); tone.connect(fb); fb.connect(dl); tone.connect(bus);
-  return { reverbIn, delayIn, nodes: [conv, revHp, dl, fb, tone] };
+  return { reverbIn, delayIn, conv, delay: dl, feedback: fb, nodes: [conv, revHp, dl, fb, tone], seconds: fx.reverbSeconds };
+}
+
+export function updateFx(ctx: BaseAudioContext, r: FxReturns, fx: FxSettings) {
+  if (Math.abs(r.seconds - fx.reverbSeconds) > 0.01) { r.conv.buffer = makeReverbImpulse(ctx, fx.reverbSeconds); r.seconds = fx.reverbSeconds; }
+  ramp(r.delay.delayTime, Math.min(1.9, fx.delayMs / 1000), ctx, true);
+  ramp(r.feedback.gain, Math.min(0.9, Math.max(0, fx.delayFeedback)), ctx, true);
 }
 
 // ── Master chain ───────────────────────────────────────────────────────────
 
 export interface MasterNodes {
   busTrim: GainNode;       // mix bus lands here
+  glue: AudioWorkletNode;  // mix-bus compressor
   input: GainNode;
   lowShelf: BiquadFilterNode;
   highShelf: BiquadFilterNode;
@@ -226,7 +263,8 @@ export async function buildMaster(ctx: BaseAudioContext, m: MasterSettings, dest
   const highShelf = ctx.createBiquadFilter(); highShelf.type = "highshelf";
   const clipper = new AudioWorkletNode(ctx, "nk-clipper", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
   const limiter = new AudioWorkletNode(ctx, "nk-limiter", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit", processorOptions: { report: live } });
-  busTrim.connect(input); input.connect(lowShelf); lowShelf.connect(highShelf); highShelf.connect(clipper); clipper.connect(limiter);
+  const glue = compNode(ctx, 2, m.glue, live);
+  busTrim.connect(glue); glue.connect(input); input.connect(lowShelf); lowShelf.connect(highShelf); highShelf.connect(clipper); clipper.connect(limiter);
   let meter: AudioWorkletNode | null = null;
   if (live) {
     meter = new AudioWorkletNode(ctx, "nk-meter", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: "explicit" });
@@ -234,7 +272,7 @@ export async function buildMaster(ctx: BaseAudioContext, m: MasterSettings, dest
   } else {
     limiter.connect(dest);
   }
-  const nodes: MasterNodes = { busTrim, input, lowShelf, highShelf, clipper, limiter, meter, output: meter ?? limiter };
+  const nodes: MasterNodes = { busTrim, glue, input, lowShelf, highShelf, clipper, limiter, meter, output: meter ?? limiter };
   applyMaster(ctx, nodes, m, false);
   return nodes;
 }
@@ -242,6 +280,7 @@ export async function buildMaster(ctx: BaseAudioContext, m: MasterSettings, dest
 export function applyMaster(ctx: BaseAudioContext, n: MasterNodes, m: MasterSettings, live = true) {
   const nyq = ctx.sampleRate / 2;
   ramp(n.busTrim.gain, dbToLin(m.busTrimDb), ctx, live);
+  applyComp(n.glue, m.glue);
   ramp(n.input.gain, dbToLin(m.inputGain), ctx, live);
   ramp(n.lowShelf.frequency, m.lowShelfFreq, ctx, live);
   ramp(n.lowShelf.gain, m.bypass.eq ? 0 : m.lowShelfGain, ctx, live);
@@ -260,21 +299,22 @@ export interface RenderTrack { id: string; buffer: AudioBuffer }
 
 /** Render the mix bus (pre-master, post bus-trim) for the given tracks. */
 export async function renderPremix(
-  tracks: RenderTrack[], channels: Record<string, ChannelSettings>, busTrimDb: number, sampleRate: number,
+  tracks: RenderTrack[], channels: Record<string, ChannelSettings>, busTrimDb: number, sampleRate: number, fx: FxSettings = defaultFx(),
 ): Promise<AudioBuffer> {
   const dur = Math.max(...tracks.map(t => t.buffer.duration));
   const anySend = tracks.some(t => (channels[t.id]?.reverbSend ?? 0) > 0 || (channels[t.id]?.delaySend ?? 0) > 0);
-  const tail = anySend ? 2.5 : 0;
+  const tail = anySend ? Math.min(4, fx.reverbSeconds + 0.5) : 0;
   const ctx = new OfflineAudioContext(2, Math.ceil((dur + tail) * sampleRate), sampleRate);
+  await ensureWorklets(ctx);
   const bus = ctx.createGain(); bus.gain.value = dbToLin(busTrimDb);
   bus.channelCount = 2; bus.channelCountMode = "explicit";
   bus.connect(ctx.destination);
-  const fx = anySend ? buildFxReturns(ctx, bus) : null;
+  const fxr = anySend ? buildFxReturns(ctx, bus, fx) : null;
   for (const t of tracks) {
     const s = channels[t.id];
     if (!s) continue;
     const src = ctx.createBufferSource(); src.buffer = t.buffer;
-    const strip = buildStrip(ctx, s, { bus, reverb: fx?.reverbIn ?? null, delay: fx?.delayIn ?? null },
+    const strip = buildStrip(ctx, s, { bus, reverb: fxr?.reverbIn ?? null, delay: fxr?.delayIn ?? null },
       { live: false, mono: t.buffer.numberOfChannels === 1, audible: isAudible(t.id, channels) });
     src.connect(strip.input);
     src.start(0);
@@ -292,4 +332,18 @@ export async function renderMaster(premix: AudioBuffer, m: MasterSettings): Prom
   const out = new AudioBuffer({ numberOfChannels: 2, length: premix.length, sampleRate: sr });
   for (let c = 0; c < 2; c++) out.copyToChannel(rendered.getChannelData(c).subarray(lat, lat + premix.length), c);
   return out;
+}
+
+/**
+ * Render ONE channel pre-fader (filters + EQ + comp, fader 0 dB, centred, dry)
+ * so the AI can measure exactly what its processing did to the level.
+ */
+export async function renderStripPreFader(buffer: AudioBuffer, s: ChannelSettings): Promise<AudioBuffer> {
+  const ctx = new OfflineAudioContext(2, buffer.length, buffer.sampleRate);
+  await ensureWorklets(ctx);
+  const flat: ChannelSettings = { ...s, gainDb: 0, pan: 0, width: "normal", reverbSend: 0, delaySend: 0, mute: false, solo: false };
+  const src = ctx.createBufferSource(); src.buffer = buffer;
+  const strip = buildStrip(ctx, flat, { bus: ctx.destination, reverb: null, delay: null }, { live: false, mono: buffer.numberOfChannels === 1, audible: true });
+  src.connect(strip.input); src.start(0);
+  return ctx.startRendering();
 }

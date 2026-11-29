@@ -335,16 +335,16 @@ export default function StemsProjectPage() {
 
       // Aura Mixer V4 — gain staging, panning, filters, width. Returns the
       // premix AND every decision so the DAW opens exactly where the AI left off.
-      const mix = await mixStemsWithDecisions(buffers, mixStemsList, buffers[0].sampleRate);
+      const mix = await mixStemsWithDecisions(buffers, mixStemsList, buffers[0].sampleRate, { genre: proj?.genre ?? null, tempo: proj?.tempo ?? null });
 
       await supabase.from("projects").update({
         progress: 75, current_task: "Mastering stems mix...",
       }).eq("id", projectId);
 
-      // Aura Master V2 on the premix — tonal balance + auto gain to target LUFS
-      const targetLUFS = typeof proj?.master_target_lufs === "number" ? proj.master_target_lufs : -14;
-      const result = await masterBuffer(mix.premix, { targetLUFS });
-      const dawState = freshState(makeAiSnapshot(mix.channels, { ...result.settings, busTrimDb: mix.busTrimDb }));
+      // Aura Master V2.1 on the premix — genre tonal balance, glue, clip/limiter
+      // character + auto gain to the delivery target (−14; −16 for podcasts)
+      const result = await masterBuffer(mix.premix, { genre: proj?.genre ?? null });
+      const dawState = freshState(makeAiSnapshot(mix.channels, { ...result.settings, busTrimDb: mix.busTrimDb }, mix.genre.id, mix.fx));
 
       // Upload master WAV
       const { data: { user } } = await supabase.auth.getUser();

@@ -10,10 +10,11 @@
 
 import { LoudnessAccumulator, linToDb } from "../loudness/bs1770";
 import {
-  buildFxReturns, buildMaster, buildStrip, updateStrip, applyMaster, isAudible, renderPremix,
+  buildFxReturns, buildMaster, buildStrip, updateStrip, applyMaster, isAudible, renderPremix, updateFx,
   type FxReturns, type MasterNodes, type StripNodes,
 } from "./graph";
-import type { ChannelSettings, MasterSettings } from "./types";
+import type { ChannelSettings, FxSettings, MasterSettings } from "./types";
+import { defaultFx } from "./types";
 import { masterBuffer, type MasterResult } from "../master/auraMaster";
 
 export interface EngineTrack { id: string; buffer: AudioBuffer }
@@ -38,6 +39,9 @@ export class DawEngine {
   private master!: MasterNodes;
   private channels: Record<string, ChannelSettings> = {};
   private masterSettings!: MasterSettings;
+  private fxSettings: FxSettings = defaultFx();
+  private compGr: Record<string, number> = {};
+  private glueGr = 0;
   private scratch = new Float32Array(1024);
 
   duration = 0;
@@ -56,14 +60,16 @@ export class DawEngine {
     this.ctx = new AudioContext({ latencyHint: "interactive" });
   }
 
-  async init(tracks: EngineTrack[], channels: Record<string, ChannelSettings>, master: MasterSettings) {
+  async init(tracks: EngineTrack[], channels: Record<string, ChannelSettings>, master: MasterSettings, fx: FxSettings = defaultFx()) {
+    this.fxSettings = fx;
     this.tracks = tracks;
     this.channels = { ...channels };
     this.masterSettings = master;
     this.duration = Math.max(0, ...tracks.map(t => t.buffer.duration));
     this.master = await buildMaster(this.ctx, master, this.ctx.destination, true);
     this.bus = this.master.busTrim; // strips sum straight into the bus-trim node
-    this.fx = buildFxReturns(this.ctx, this.bus);
+    this.fx = buildFxReturns(this.ctx, this.bus, fx);
+    this.master.glue.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") this.glueGr = e.data.gr; };
     for (const t of tracks) this.buildStripFor(t);
     this.master.meter!.port.onmessage = (e: MessageEvent) => {
       const d = e.data;
@@ -85,12 +91,13 @@ export class DawEngine {
     if (!s) return;
     this.strips[t.id] = buildStrip(this.ctx, s, { bus: this.bus, reverb: this.fx.reverbIn, delay: this.fx.delayIn },
       { live: true, mono: t.buffer.numberOfChannels === 1, audible: isAudible(t.id, this.channels) });
+    this.strips[t.id].comp.port.onmessage = (e: MessageEvent) => { if (e.data.t === "gr") this.compGr[t.id] = e.data.gr; };
   }
 
   private disposeStrip(id: string) {
     const n = this.strips[id];
     if (!n) return;
-    for (const node of [n.hpf, n.lpf, n.eqLow, n.eqMid, n.eqHigh, n.fader, n.panner, n.mute, n.reverbSend, n.delaySend, n.meterL, n.meterR, ...n.extra]) {
+    for (const node of [n.trim, n.hpf, n.lpf, n.eqLow, n.eqLowMid, n.eqMid, n.eqHigh, n.comp, n.fader, n.panner, n.mute, n.reverbSend, n.delaySend, n.meterL, n.meterR, ...n.extra]) {
       try { node?.disconnect(); } catch { /* already gone */ }
     }
     delete this.strips[id];
@@ -173,6 +180,15 @@ export class DawEngine {
     }
   }
 
+  setFx(fx: FxSettings) {
+    this.fxSettings = fx;
+    if (this.fx) updateFx(this.ctx, this.fx, fx);
+  }
+
+  /** Current gain reduction (dB) of a channel compressor / the glue compressor. */
+  channelGr(id: string): number { return this.playing ? (this.compGr[id] ?? 0) : 0; }
+  glueGainReduction(): number { return this.playing ? this.glueGr : 0; }
+
   setMaster(m: MasterSettings) {
     this.masterSettings = m;
     applyMaster(this.ctx, this.master, m, true);
@@ -219,14 +235,14 @@ export class DawEngine {
   // ── export (offline, same graph) ─────────────────────────────────────────
   async exportMaster(): Promise<MasterResult> {
     const sr = this.tracks[0]?.buffer.sampleRate ?? 44100;
-    const premix = await renderPremix(this.tracks, this.channels, this.masterSettings.busTrimDb, sr);
+    const premix = await renderPremix(this.tracks, this.channels, this.masterSettings.busTrimDb, sr, this.fxSettings);
     return masterBuffer(premix, { settings: { ...this.masterSettings } });
   }
 
   /** Bus audio before the master chain (for AI re-planning in the DAW). */
   async renderPremix(): Promise<AudioBuffer> {
     const sr = this.tracks[0]?.buffer.sampleRate ?? 44100;
-    return renderPremix(this.tracks, this.channels, this.masterSettings.busTrimDb, sr);
+    return renderPremix(this.tracks, this.channels, this.masterSettings.busTrimDb, sr, this.fxSettings);
   }
 
   async dispose() {

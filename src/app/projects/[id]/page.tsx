@@ -13,6 +13,7 @@ import { useParams, useRouter } from "next/navigation";
 import { analyzeAudio } from "@/intelligence/ears/audioAnalyzer";
 import { auraMaster, encodeMp3 } from "@/intelligence/master/auraMaster";
 import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
+import { resolveGenre, GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import Navbar from "@/components/Navbar";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
@@ -225,9 +226,11 @@ const runMastering = async (
     await loadProject();
 
     console.log("[Aura Master] Starting...");
-    const result = await auraMaster(file);
-    console.log("[Aura Master] Complete", result);
-    const dawState = freshState(makeAiSnapshot({}, result.settings)); // mix track channel added by the DAW
+    const { data: gRow } = await supabase.from("projects").select("genre").eq("id", projectId).single();
+    const genre = resolveGenre(gRow?.genre ?? null);
+    const result = await auraMaster(file, { genre: gRow?.genre ?? null });
+    console.log("[Aura Master] Complete", genre.label, result);
+    const dawState = freshState(makeAiSnapshot({}, result.settings, genre.id)); // mix track channel added by the DAW
 
     // Upload master WAV to Supabase Storage
     const { data: { user } } = await supabase.auth.getUser();
@@ -1409,15 +1412,8 @@ border
           style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}
         >
           <option value="">Select Genre</option>
-          <option>Pop</option>
-          <option>Rock</option>
-          <option>Hip Hop</option>
-          <option>EDM</option>
-          <option>Jazz</option>
-          <option>Classical</option>
-          <option>Devotional</option>
-          <option>Film Score</option>
-          <option>Other</option>
+          {editGenre && !GENRE_OPTIONS.includes(editGenre) && <option>{editGenre}</option>}
+          {GENRE_OPTIONS.map(g => <option key={g}>{g}</option>)}
         </select>
       ) : (
         <p style={{ color: "var(--text)" }}>{project.genre || "--"}</p>

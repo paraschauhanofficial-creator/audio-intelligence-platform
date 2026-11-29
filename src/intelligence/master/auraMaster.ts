@@ -16,10 +16,16 @@
  *   – EQ was a fixed −1.5/+1.5 dB smile. V2 sets the shelves from the mix's
  *     own tonal balance against a pink-noise reference (gentle, clamped).
  *   – 16-bit export now uses TPDF dither.
+ *   – V2.1 genre intelligence: tonal reference tilted per genre (hip-hop &
+ *     EDM expect more low end, jazz/folk/lo-fi a softer top), genre clip
+ *     threshold and limiter release, and a mix-bus glue compressor planned to
+ *     the genre's gain-reduction target on this exact mix.
  */
 import { measureLoudness, integratedLufs, DEFAULT_TARGET_LUFS } from "../loudness/bs1770";
 import { renderMaster } from "../daw/graph";
 import { defaultMaster, type MasterSettings } from "../daw/types";
+import { planThreshold } from "../dsp/compressor";
+import { resolveGenre, type GenreProfile } from "../genre/profiles";
 
 export interface MasterParams {
   inputGain?: number;
@@ -80,7 +86,7 @@ const BANDS = [
 const pinkRef = (lo: number, hi: number) => 10 * Math.log10(Math.log(hi / lo) / (hi - lo));
 
 /** Gentle shelf corrections (dB) that move the mix toward a pink balance. */
-export function planTonalBalance(premix: AudioBuffer): { low: number; high: number } {
+export function planTonalBalance(premix: AudioBuffer, genre?: GenreProfile): { low: number; high: number } {
   const f = analyzeChannelsFrequency(chOf(premix) as Float32Array<ArrayBuffer>[], premix.sampleRate);
   if (f.mid == null || f.bass == null || f.highMid == null) return { low: 0, high: 0 };
   const refMid = pinkRef(500, 2000);
@@ -89,8 +95,9 @@ export function planTonalBalance(premix: AudioBuffer): { low: number; high: numb
     const v = (f as Record<string, number | null>)[k];
     return v == null ? 0 : (v - f.mid!) - (pinkRef(b.lo, b.hi) - refMid);
   };
-  const lowDev = 0.4 * dev("sub") + 0.6 * dev("bass");
-  const highDev = 0.6 * dev("highMid") + 0.4 * dev("air");
+  // genre reference: how much more (or less) low end / top than pink is "right"
+  const lowDev = 0.4 * dev("sub") + 0.6 * dev("bass") - (genre?.master.lowTilt ?? 0);
+  const highDev = 0.6 * dev("highMid") + 0.4 * dev("air") - (genre?.master.highTilt ?? 0);
   const shape = (d: number, lo: number, hi: number) => {
     if (Math.abs(d) < 1.5) return 0;               // dead band — leave good mixes alone
     return Math.max(lo, Math.min(hi, -d * 0.4));   // correct 40 % of the deviation
@@ -106,12 +113,29 @@ export interface MasterPlan { settings: MasterSettings; mastered: AudioBuffer; l
  * Plan + render a master for a stereo premix. Iterates input gain on the real
  * chain (secant method) until integrated loudness hits the target.
  */
-export async function planMaster(premixIn: AudioBuffer, opts: Partial<MasterSettings> & { autoEq?: boolean } = {}): Promise<MasterPlan> {
+export async function planMaster(premixIn: AudioBuffer, opts: Partial<MasterSettings> & { autoEq?: boolean; genre?: string | null } = {}): Promise<MasterPlan> {
   const premix = toStereo(premixIn);
-  const base = { ...defaultMaster(), ...opts, bypass: { ...defaultMaster().bypass, ...(opts.bypass ?? {}) } };
+  const { genre: genreText, autoEq, ...rest } = opts;
+  const g = genreText !== undefined ? resolveGenre(genreText) : null;
+  const d = defaultMaster();
+  const base: MasterSettings = { ...d, ...rest, glue: { ...d.glue, ...(rest.glue ?? {}) }, bypass: { ...d.bypass, ...(rest.bypass ?? {}) } };
+  if (g) {
+    // genre character — only where the caller didn't pin a value
+    if (rest.saturationDrive === undefined) base.saturationDrive = g.master.clip;
+    if (rest.limiterRelease === undefined) base.limiterRelease = g.master.release;
+    if (rest.limiterCeiling === undefined) base.limiterCeiling = g.master.ceiling;
+    if (rest.targetLUFS === undefined) base.targetLUFS = g.master.targetLUFS;
+    if (rest.glue === undefined) {
+      if (g.master.glue && g.master.glue.gr > 0) {
+        const c = { ratio: g.master.glue.ratio, attack: g.master.glue.attack, release: g.master.glue.release, knee: 6 };
+        const ch: Float32Array[] = [premix.getChannelData(0), premix.getChannelData(1)];
+        base.glue = { on: true, ...c, makeup: 0, threshold: planThreshold(ch, premix.sampleRate, c, g.master.glue.gr) };
+      } else base.glue = { ...d.glue, on: false };
+    }
+  }
   const target = base.targetLUFS ?? DEFAULT_TARGET_LUFS;
-  if (opts.autoEq !== false && opts.lowShelfGain === undefined && opts.highShelfGain === undefined) {
-    const tb = planTonalBalance(premix);
+  if (autoEq !== false && rest.lowShelfGain === undefined && rest.highShelfGain === undefined) {
+    const tb = planTonalBalance(premix, g ?? undefined);
     base.lowShelfGain = tb.low; base.highShelfGain = tb.high;
   }
   const inLufs = integratedLufs(chOf(premix), premix.sampleRate);
@@ -172,21 +196,22 @@ export function analyseMaster(mastered: AudioBuffer) {
  * (tonal balance + auto gain to target). With params (DAW), it renders
  * exactly those settings; if inputGain is omitted it is solved for targetLUFS.
  */
-export async function auraMaster(file: File | Blob, params?: MasterParams & { settings?: MasterSettings }): Promise<MasterResult> {
+export async function auraMaster(file: File | Blob, params?: MasterParams & { settings?: MasterSettings; genre?: string | null }): Promise<MasterResult> {
   const ac = new AudioContext();
   let decoded: AudioBuffer;
   try { decoded = await ac.decodeAudioData(await file.arrayBuffer()); } finally { ac.close(); }
   return masterBuffer(decoded, params);
 }
 
-export async function masterBuffer(input: AudioBuffer, params?: MasterParams & { settings?: MasterSettings }): Promise<MasterResult> {
+export async function masterBuffer(input: AudioBuffer, params?: MasterParams & { settings?: MasterSettings; genre?: string | null }): Promise<MasterResult> {
   const premix = toStereo(input);
   let settings: MasterSettings, mastered: AudioBuffer;
   if (params?.settings) {
     settings = params.settings;
     mastered = await renderMaster(premix, settings);
   } else {
-    const p: Partial<MasterSettings> = {};
+    const p: Partial<MasterSettings> & { genre?: string | null } = {};
+    if (params && "genre" in params) p.genre = params.genre ?? null;
     if (params?.targetLUFS != null) p.targetLUFS = params.targetLUFS;
     if (params?.limiterCeiling != null) p.limiterCeiling = params.limiterCeiling;
     if (params?.lowShelfGain != null) p.lowShelfGain = params.lowShelfGain;
@@ -195,7 +220,8 @@ export async function masterBuffer(input: AudioBuffer, params?: MasterParams & {
     if (params?.highShelfFreq != null) p.highShelfFreq = params.highShelfFreq;
     if (params?.saturationDrive != null) p.saturationDrive = params.saturationDrive;
     if (params?.inputGain != null) {
-      settings = { ...defaultMaster(), ...p, inputGain: params.inputGain };
+      const { genre: _g, ...pp } = p; void _g;
+      settings = { ...defaultMaster(), ...pp, inputGain: params.inputGain };
       mastered = await renderMaster(premix, settings);
     } else {
       const plan = await planMaster(premix, p);

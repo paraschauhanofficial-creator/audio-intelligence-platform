@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import { useRouter } from "next/navigation";
 import { Trash2, Lock } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -193,7 +194,7 @@ export default function ProducerProjectPage() {
               className="w-full rounded-xl px-4 py-3 outline-none border transition focus:border-[#14D8C4]"
               style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}>
               <option value="">Select Genre</option>
-              {["Pop","Rock","Hip Hop","EDM","Jazz","Classical","Podcast","Devotional","Film Score","Other"].map(g => <option key={g}>{g}</option>)}
+              {GENRE_OPTIONS.map(g => <option key={g}>{g}</option>)}
             </select>
           </div>
 

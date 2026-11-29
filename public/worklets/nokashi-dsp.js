@@ -298,3 +298,79 @@ class NkLimiter extends AudioWorkletProcessor {
   }
 }
 registerProcessor("nk-limiter", NkLimiter);
+
+/* ── nk-comp ────────────────────────────────────────────────────────────── */
+/*
+ * Feed-forward, log-domain compressor (Giannoulis/Massberg/Reiss 2012):
+ *   level = 20·log10(max |x_c|)            (channels linked)
+ *   soft-knee static curve → gain computer gc ≤ 0 dB
+ *   branching one-pole smoothing (attack when gain falls, release when it rises)
+ *   y = x · 10^((gs + makeup)/20)
+ * Zero latency. Mirrors src/intelligence/dsp/compressor.ts exactly (the AI
+ * uses that copy to plan thresholds before anything is rendered).
+ */
+class NkComp extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: "threshold", defaultValue: -18, minValue: -60, maxValue: 0, automationRate: "k-rate" },
+      { name: "ratio", defaultValue: 2, minValue: 1, maxValue: 20, automationRate: "k-rate" },
+      { name: "attack", defaultValue: 10, minValue: 0.1, maxValue: 300, automationRate: "k-rate" },
+      { name: "release", defaultValue: 120, minValue: 5, maxValue: 3000, automationRate: "k-rate" },
+      { name: "knee", defaultValue: 6, minValue: 0, maxValue: 24, automationRate: "k-rate" },
+      { name: "makeup", defaultValue: 0, minValue: -24, maxValue: 24, automationRate: "k-rate" },
+      { name: "active", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+    ];
+  }
+  constructor(options) {
+    super();
+    const o = (options && options.processorOptions) || {};
+    this.report = o.report !== false;
+    this.gs = 0; this.minGs = 0; this.repN = 0; this.repEvery = Math.round(sampleRate / 30);
+  }
+  process(inputs, outputs, params) {
+    const inp = inputs[0], out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const T = params.threshold[0], R = Math.max(1, params.ratio[0]), W = params.knee[0];
+    const aA = Math.exp(-1 / (Math.max(0.1, params.attack[0]) * 0.001 * sampleRate));
+    const aR = Math.exp(-1 / (Math.max(5, params.release[0]) * 0.001 * sampleRate));
+    const mk = params.makeup[0], active = params.active[0] >= 0.5, slope = 1 / R - 1;
+    const n = out[0].length, nc = out.length;
+    if (!active) {   // bypass: straight copy (also resets the envelope)
+      for (let c = 0; c < nc; c++) { const s = inp && inp.length ? (inp[c] || inp[0]) : null; if (s) out[c].set(s); else out[c].fill(0); }
+      this.gs = 0;
+      return true;
+    }
+    let gs = this.gs, minGs = this.minGs;
+    for (let i = 0; i < n; i++) {
+      let pk = 0;
+      for (let c = 0; c < nc; c++) {
+        const s = inp && inp.length ? (inp[c] || inp[0]) : null;
+        const v = s ? s[i] : 0; const a = v < 0 ? -v : v; if (a > pk) pk = a;
+      }
+      let g = 0;
+      {
+        const x = 8.685889638065035 * Math.log(pk > 1e-9 ? pk : 1e-9), d = x - T; // 20·log10
+        let gc;
+        if (2 * d < -W) gc = 0;
+        else if (W > 0 && 2 * Math.abs(d) <= W) { const k = d + W / 2; gc = slope * k * k / (2 * W); }
+        else gc = slope * d;
+        gs = gc < gs ? aA * gs + (1 - aA) * gc : aR * gs + (1 - aR) * gc;
+        if (gs < minGs) minGs = gs;
+        g = gs + mk;
+      }
+      const lin = Math.exp(0.11512925464970229 * g); // 10^(g/20)
+      for (let c = 0; c < nc; c++) {
+        const s = inp && inp.length ? (inp[c] || inp[0]) : null;
+        out[c][i] = s ? s[i] * lin : 0;
+      }
+    }
+    this.gs = gs;
+    if (this.report) {
+      this.repN += n;
+      if (this.repN >= this.repEvery) { this.port.postMessage({ t: "gr", gr: -minGs }); this.repN = 0; minGs = 0; }
+    }
+    this.minGs = minGs;
+    return true;
+  }
+}
+registerProcessor("nk-comp", NkComp);

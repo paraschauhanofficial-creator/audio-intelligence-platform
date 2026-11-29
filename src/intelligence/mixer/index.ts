@@ -51,10 +51,23 @@
  *         channel settings and rendered through the shared DAW graph, so
  *         the DAW opens exactly where the AI left off and plays it back
  *         identically. See mixStemsWithDecisions().
+ *
+ * V5 (genre intelligence — ../genre/profiles.ts):
+ *   [NEW] The project's genre shapes the mix: section balance (vocal on top
+ *         for pop/R&B/hip-hop, band-forward rock, kick-led EDM, speech-first
+ *         podcast), slot emphasis (808, dhol, snare…), pan spread, low-end
+ *         clearing, channel EQ (presence / air / mud), channel compression
+ *         planned to a target gain reduction on THIS audio, reverb/delay sends
+ *         with tempo-synced delay and genre reverb size.
+ *   [NEW] Gain staging is measured AFTER the channel EQ + compressor (exact
+ *         pre-fader render), so faders land where the genre intends.
  */
 import { integratedLufs, truePeakDb as measureTruePeakDb } from "../loudness/bs1770";
 import { renderPremix } from "../daw/graph";
-import { defaultChannel, type ChannelSettings } from "../daw/types";
+import { simulateStrip } from "../dsp/stripSim";
+import { defaultChannel, type ChannelSettings, type FxSettings } from "../daw/types";
+import { planThreshold } from "../dsp/compressor";
+import { resolveGenre, genreById, styleFor, delayMs, isBassSlot, isKickSlot, type GenreProfile } from "../genre/profiles";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -81,6 +94,8 @@ export interface MixerStemRecord {
 
 /** Per-render context computed once from the full stem list. */
 interface MixContext {
+  /** Genre profile driving balance, tone, dynamics and space. */
+  genre:           GenreProfile;
   /** How many stems share each section — used for summing compensation. */
   sectionCounts:   Record<string, number>;
   /** Slot bases that appear more than once (guitar, backing, tabla …). */
@@ -465,7 +480,7 @@ function getSlotValue<T>(map: Record<string, T>, stem: MixerStemRecord, fallback
 }
 
 /** Build per-render context: section counts + duplicated slot bases. */
-function buildMixContext(stems: MixerStemRecord[]): MixContext {
+function buildMixContext(stems: MixerStemRecord[], genre: GenreProfile = genreById("other")): MixContext {
   const sectionCounts: Record<string, number> = {};
   const baseCounts:    Record<string, number> = {};
 
@@ -479,7 +494,7 @@ function buildMixContext(stems: MixerStemRecord[]): MixContext {
     Object.keys(baseCounts).filter(b => baseCounts[b] > 1)
   );
 
-  return { sectionCounts, duplicatedBases };
+  return { sectionCounts, duplicatedBases, genre };
 }
 
 /**
@@ -522,6 +537,11 @@ function gainDbForStem(stem: MixerStemRecord, ctx: MixContext): number {
     gainDb -= 1.0;
   }
   // unset / unknown → neutral
+
+  // 4b. genre balance (V5)
+  const g = ctx.genre;
+  gainDb += g.section[stem.section as keyof typeof g.section] ?? 0;
+  gainDb += g.slot[base] ?? g.slot[stem.slot] ?? 0;
 
   // 5. true_peak ceiling (analysis reports dBTP)
   if (stem.true_peak != null && Number.isFinite(stem.true_peak)) {
@@ -567,6 +587,10 @@ function panForStem(stem: MixerStemRecord, ctx: MixContext): number {
     pan = pan * 1.3;
   }
 
+  // genre pan spread (V5) — low end always stays centred
+  if (!isBassSlot(base) && !isKickSlot(base)) pan *= ctx.genre.panSpread;
+  else pan = 0;
+
   return Math.max(-1, Math.min(1, pan));
 }
 
@@ -590,6 +614,10 @@ function hpfForStem(stem: MixerStemRecord, ctx: MixContext): number {
     hz = Math.min(hz * 1.3, 150);
   }
 
+  // genre low-end clearing (V5): bass-driven genres clear more room under
+  // non-bass parts; jazz / classical keep more natural low end.
+  if (!isBassSlot(base) && !isKickSlot(base)) hz = Math.min(450, hz * ctx.genre.hpfClear);
+
   return Math.max(20, hz);
 }
 
@@ -605,6 +633,12 @@ function lpfForStem(stem: MixerStemRecord): number | null {
 // MAIN EXPORT
 // ─────────────────────────────────────────────────────────────────────────────
 
+function samplePeakDb(ch: Float32Array[]): number {
+  let pk = 0;
+  for (const d of ch) for (let i = 0; i < d.length; i++) { const a = d[i] < 0 ? -d[i] : d[i]; if (a > pk) pk = a; }
+  return pk > 0 ? 20 * Math.log10(pk) : -120;
+}
+
 function bufferChannels(b: AudioBuffer): Float32Array[] {
   const out: Float32Array[] = [];
   for (let c = 0; c < b.numberOfChannels; c++) out.push(b.getChannelData(c));
@@ -612,34 +646,75 @@ function bufferChannels(b: AudioBuffer): Float32Array[] {
 }
 
 /** The AI's decision for one stem, expressed as DAW channel settings. */
-function planChannel(stem: MixerStemRecord, buffer: AudioBuffer, mixCtx: MixContext): ChannelSettings {
-  // Measure the actual audio (BS.1770) — fall back to stored analysis.
+async function planChannel(stem: MixerStemRecord, buffer: AudioBuffer, mixCtx: MixContext): Promise<ChannelSettings> {
   const chans = bufferChannels(buffer);
-  const measured = integratedLufs(chans, buffer.sampleRate);
-  const rec: MixerStemRecord = {
-    ...stem,
-    integrated_lufs: Number.isFinite(measured) ? measured : stem.integrated_lufs,
-    true_peak: stem.true_peak ?? measureTruePeakDb(chans),
-  };
   const base = slotBase(stem.slot);
+  const g = mixCtx.genre;
+  const style = styleFor(g, stem.section, base);
+
+  // 1. Tone + dynamics + space from the genre profile
+  const ch: ChannelSettings = { ...defaultChannel() };
+  const eq = { ...ch.eq };
+  if (style.presence) { eq.midGain = style.presence; eq.midFreq = style.presenceHz ?? 3000; eq.midQ = 0.9; }
+  if (style.air) { eq.highGain = style.air; eq.highFreq = style.airHz ?? 10000; }
+  if (style.warmth) { eq.lowGain = style.warmth; eq.lowFreq = style.warmthHz ?? 120; }
+  if (style.mud) { eq.lowMidGain = style.mud; eq.lowMidFreq = isBassSlot(base) ? 250 : 350; eq.lowMidQ = 1.2; }
+  ch.eq = eq;
+  ch.reverbSend = style.reverb ?? 0;
+  ch.delaySend = style.delay ?? 0;
+  // HPF/LPF placement first — the compressor should see the filtered signal
+  ch.hpfHz = Math.round(hpfForStem(stem, mixCtx));
+  ch.lpfHz = lpfForStem(stem);
+  const filtered = simulateStrip(chans, buffer.sampleRate, ch); // comp still off
+  if (style.comp && style.comp.gr > 0) {
+    const c = { ratio: style.comp.ratio, attack: style.comp.attack, release: style.comp.release, knee: style.comp.knee ?? 6 };
+    ch.comp = { on: true, ...c, makeup: 0, threshold: planThreshold(filtered, buffer.sampleRate, c, style.comp.gr) };
+  }
+
+  // 2. Measure what that processing does to the level (fast JS strip sim —
+  //    same filter formulas as Web Audio, same compressor maths as nk-comp).
+  //    Sample peak + 0.5 dB stands in for true peak; the limiter guards the rest.
+  const processed = ch.comp.on ? simulateStrip(chans, buffer.sampleRate, ch) : filtered;
+  const measured = integratedLufs(processed, buffer.sampleRate);
+  const tp: number | null = samplePeakDb(processed) + 0.5;
+  const rec: MixerStemRecord = { ...stem, integrated_lufs: Number.isFinite(measured) ? measured : stem.integrated_lufs, true_peak: tp };
+
+  // 3. Placement
   const gainDb = gainDbForStem(rec, mixCtx);
   const pan = panForStem(rec, mixCtx);
-  const hpfHz = hpfForStem(rec, mixCtx);
-  const lpfHz = lpfForStem(rec);
+  const hpfHz = ch.hpfHz;
+  const lpfHz = ch.lpfHz;
   const isWideBed = WIDE_SLOTS.has(base);
   const isWideStereo = buffer.numberOfChannels >= 2 && stem.stereo_width != null && stem.stereo_width > 60;
+  // Faders top out at +6 dB like a console: any extra boost moves to the input
+  // trim (and the compressor threshold follows, so the result is identical).
+  let fader = Math.round(gainDb * 10) / 10, trimDb = 0;
+  if (fader > 6) {
+    trimDb = Math.round((fader - 6) * 10) / 10; fader = 6;
+    if (ch.comp.on) ch.comp = { ...ch.comp, threshold: Math.min(0, ch.comp.threshold + trimDb) };
+  }
   return {
-    ...defaultChannel(),
-    gainDb: Math.round(gainDb * 10) / 10,
+    ...ch,
+    trimDb,
+    gainDb: fader,
     pan: isWideBed || isWideStereo ? 0 : Math.round(pan * 100) / 100,
     hpfHz: Math.round(hpfHz),
     lpfHz,
     width: isWideBed ? "ms" : "normal",
-    sideBoost: isWideBed ? WIDTH_SIDE_BOOST : 1,
+    sideBoost: isWideBed ? WIDTH_SIDE_BOOST * (g.panSpread > 1 ? 1 + (g.panSpread - 1) * 0.5 : 1) : 1,
   };
 }
 
+export interface MixOptions { genre?: string | null; tempo?: number | null }
+
+/** Genre FX returns (reverb size, tempo-synced delay). */
+export function genreFx(genre: GenreProfile, tempo?: number | null): FxSettings {
+  return { reverbSeconds: genre.fx.reverbSeconds, delayMs: delayMs(tempo, genre.fx.delayNote), delayFeedback: genre.fx.delayFeedback };
+}
+
 export interface MixDecisions {
+  genre: GenreProfile;
+  fx: FxSettings;
   premix: AudioBuffer;                       // stereo, ~−20 LUFS, ≤ −2 dBTP
   channels: Record<string, ChannelSettings>; // keyed by stem id (or "stem-<i>")
   busTrimDb: number;
@@ -652,23 +727,30 @@ export interface MixDecisions {
  * both the audio and the settings the DAW needs to reproduce it.
  */
 export async function mixStemsWithDecisions(
-  buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100,
+  buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100, opts: MixOptions = {},
 ): Promise<MixDecisions> {
   if (buffers.length === 0) throw new Error("[AuraMixer] No buffers provided.");
   if (buffers.length !== stems.length) throw new Error("[AuraMixer] Buffer/stem count mismatch.");
 
-  const mixCtx = buildMixContext(stems);
+  const genre = resolveGenre(opts.genre);
+  const fx = genreFx(genre, opts.tempo);
+  const mixCtx = buildMixContext(stems, genre);
+  console.log(`[AuraMixer V5] genre: ${genre.label}${opts.genre ? ` (from "${opts.genre}")` : ""}`);
   const channels: Record<string, ChannelSettings> = {};
-  const tracks = buffers.map((buffer, i) => {
+  const tracks: { id: string; buffer: AudioBuffer }[] = [];
+  // Plan every channel concurrently — each pre-fader render runs on its own
+  // offline audio thread, so multi-core machines finish much faster.
+  const planned = await Promise.all(buffers.map((b, i) => planChannel(stems[i], b, mixCtx)));
+  for (let i = 0; i < buffers.length; i++) {
     const id = stems[i].id ?? `stem-${i}`;
-    channels[id] = planChannel(stems[i], buffer, mixCtx);
+    channels[id] = planned[i];
     const c = channels[id];
-    console.log(`  [${stems[i].section}/${stems[i].slot}] gain=${c.gainDb}dB pan=${c.width !== "normal" ? "wide" : c.pan} HPF=${c.hpfHz}Hz${c.lpfHz ? ` LPF=${c.lpfHz}Hz` : ""}`);
-    return { id, buffer };
-  });
+    console.log(`  [${stems[i].section}/${stems[i].slot}] gain=${c.gainDb}dB pan=${c.width !== "normal" ? "wide" : c.pan} HPF=${c.hpfHz}Hz${c.lpfHz ? ` LPF=${c.lpfHz}Hz` : ""}${c.comp.on ? ` comp ${c.comp.ratio}:1 @${c.comp.threshold}dB` : ""} rev=${c.reverbSend}`);
+    tracks.push({ id, buffer: buffers[i] });
+  }
 
   // Pass 1: render with only the V3 bus pad, then measure (BS.1770).
-  const raw = await renderPremix(tracks, channels, MIX_BUS_PAD_DB, sampleRate);
+  const raw = await renderPremix(tracks, channels, MIX_BUS_PAD_DB, sampleRate, fx);
   const rawCh = bufferChannels(raw);
   const lufs = integratedLufs(rawCh, sampleRate);
   let trimDb = 0;
@@ -685,18 +767,10 @@ export async function mixStemsWithDecisions(
   console.log(`[AuraMixer V4] premix ${lufs.toFixed(1)} LUFS → bus trim ${trimDb.toFixed(2)} dB (bus ${busTrimDb} dB)`);
   // NB: the scaled buffer equals a render at busTrimDb — the gain is linear —
   // so the DAW reproduces it exactly with master.busTrimDb = busTrimDb.
-  return { premix: raw, channels, busTrimDb, premixLufs: Number.isFinite(lufs) ? lufs + trimDb : -Infinity };
+  return { genre, fx, premix: raw, channels, busTrimDb, premixLufs: Number.isFinite(lufs) ? lufs + trimDb : -Infinity };
 }
 
 /** Backwards-compatible entry point (audio only). */
-export async function mixStems(buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100): Promise<AudioBuffer> {
-  return (await mixStemsWithDecisions(buffers, stems, sampleRate)).premix;
-}
-
-/** Plan channels without rendering (used by the DAW for older projects). */
-export function planMixChannels(buffers: AudioBuffer[], stems: MixerStemRecord[]): Record<string, ChannelSettings> {
-  const mixCtx = buildMixContext(stems);
-  const out: Record<string, ChannelSettings> = {};
-  buffers.forEach((b, i) => { out[stems[i].id ?? `stem-${i}`] = planChannel(stems[i], b, mixCtx); });
-  return out;
+export async function mixStems(buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100, opts: MixOptions = {}): Promise<AudioBuffer> {
+  return (await mixStemsWithDecisions(buffers, stems, sampleRate, opts)).premix;
 }

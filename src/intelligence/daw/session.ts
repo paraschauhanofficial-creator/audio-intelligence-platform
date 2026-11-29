@@ -7,20 +7,20 @@
  */
 import { supabase } from "@/lib/supabase";
 import {
-  defaultMaster, normaliseState,
-  type ChannelSettings, type DawState, type MasterSettings, type MixDecisionSnapshot,
+  defaultFx, defaultMaster, normaliseState,
+  type ChannelSettings, type DawState, type FxSettings, type MasterSettings, type MixDecisionSnapshot,
 } from "./types";
 
-export const AI_ENGINE_TAG = "aura-mixer-v4 + aura-master-v2";
+export const AI_ENGINE_TAG = "aura-mixer-v5 + aura-master-v2.1 (genre)";
 const localKey = (projectId: string) => `nokashi-daw-v1:${projectId}`;
 
-export function makeAiSnapshot(channels: Record<string, ChannelSettings>, master: MasterSettings): MixDecisionSnapshot {
-  return { channels: structuredClone(channels), master: structuredClone(master), createdAt: new Date().toISOString(), engine: AI_ENGINE_TAG };
+export function makeAiSnapshot(channels: Record<string, ChannelSettings>, master: MasterSettings, genre = "other", fx: FxSettings = defaultFx()): MixDecisionSnapshot {
+  return { genre, channels: structuredClone(channels), master: structuredClone(master), fx: { ...fx }, createdAt: new Date().toISOString(), engine: AI_ENGINE_TAG };
 }
 
 export function freshState(ai: MixDecisionSnapshot): DawState {
   return {
-    version: 1, channels: structuredClone(ai.channels), master: structuredClone(ai.master),
+    version: 1, genre: ai.genre, channels: structuredClone(ai.channels), master: structuredClone(ai.master), fx: { ...ai.fx },
     ai, lastExport: null, updatedAt: new Date().toISOString(),
   };
 }

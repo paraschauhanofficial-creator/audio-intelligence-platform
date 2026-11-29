@@ -224,3 +224,34 @@ export function Toggle({ on, onClick, children, color, title, className = "" }: 
     </button>
   );
 }
+
+// ── gain-reduction bar (rAF-driven) ─────────────────────────────────────────
+
+export function GrMeter({ read, max = 12, color = DAW.master, label = true, className = "" }: {
+  read: () => number; max?: number; color?: string; label?: boolean; className?: string;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  const txt = useRef<HTMLSpanElement>(null);
+  const fn = useRef(read);
+  useEffect(() => { fn.current = read; });
+  useEffect(() => {
+    let raf = 0, disp = 0;
+    const t = () => {
+      const gr = Math.max(0, fn.current());
+      disp = gr > disp ? gr : Math.max(gr, disp - 0.35);
+      if (bar.current) bar.current.style.width = `${Math.min(100, (disp / max) * 100)}%`;
+      if (txt.current) txt.current.textContent = disp > 0.05 ? `−${disp.toFixed(1)}` : "0.0";
+      raf = requestAnimationFrame(t);
+    };
+    raf = requestAnimationFrame(t);
+    return () => cancelAnimationFrame(raf);
+  }, [max]);
+  return (
+    <div className={`flex items-center gap-1.5 min-w-0 ${className}`} title="Gain reduction (dB)">
+      <div className="h-1.5 flex-1 rounded-full overflow-hidden" style={{ background: DAW.meterBg }}>
+        <div ref={bar} className="h-full rounded-full" style={{ width: 0, background: color }} />
+      </div>
+      {label && <span ref={txt} className="text-[9px] font-mono w-7 text-right shrink-0" style={{ color }}>0.0</span>}
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { notifyStorageBlocked } from "@/lib/usageTracking";
@@ -285,11 +286,13 @@ export default function CreateStemsPage() {
             </div>
             <div className="flex flex-col gap-2">
               <label className="text-xs uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Genre</label>
-              <input type="text" placeholder="Hip-Hop, Pop, Rock..." value={genre} onChange={e => setGenre(e.target.value)}
+              <input type="text" list="nokashi-genres" placeholder="Hip Hop, Pop, Bollywood, Devotional..." value={genre} onChange={e => setGenre(e.target.value)}
                 className="rounded-xl px-4 py-3 text-sm focus:outline-none transition border"
                 style={{ backgroundColor: inputBg, borderColor: "var(--border)", color: "var(--text)" }}
                 onFocus={e => (e.currentTarget.style.borderColor = accentColor)}
                 onBlur={e => (e.currentTarget.style.borderColor = "var(--border)")}/>
+              <datalist id="nokashi-genres">{GENRE_OPTIONS.map(g => <option key={g} value={g} />)}</datalist>
+              <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>The AI mixes and masters to this genre&apos;s style.</span>
             </div>
           </div>
 

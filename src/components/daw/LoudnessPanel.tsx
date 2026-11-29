@@ -16,7 +16,7 @@ function deltaColor(d: number) {
   return a <= 1 ? DAW.ok : a <= 2.5 ? DAW.warn : DAW.bad;
 }
 
-export default function LoudnessPanel({ read, history, target, ceiling, onTarget, onReset, onMeasure, measuring, fullReport, compact = false }: {
+export default function LoudnessPanel({ read, history, target, ceiling, onTarget, onReset, onMeasure, measuring, fullReport, compact = false, genreTarget }: {
   read: () => MasterLevel | null;
   history: () => { st: number[]; m: number[] };
   target: number; ceiling: number;
@@ -25,6 +25,7 @@ export default function LoudnessPanel({ read, history, target, ceiling, onTarget
   onMeasure: () => void; measuring: boolean;
   fullReport: (LoudnessReport & { at: number }) | null;
   compact?: boolean;
+  genreTarget?: { lufs: number; label: string };
 }) {
   const [lv, setLv] = useState<MasterLevel | null>(null);
   const barRef = useRef<HTMLCanvasElement>(null);
@@ -119,19 +120,24 @@ export default function LoudnessPanel({ read, history, target, ceiling, onTarget
       <div className="flex gap-2 items-center">
         <label className="text-[9px] uppercase tracking-wider shrink-0" style={{ color: "var(--text-muted)" }}>Target</label>
         <select
-          value={preset?.id ?? "custom"}
-          onChange={e => { const t = LOUDNESS_TARGETS.find(x => x.id === e.target.value); if (t) onTarget(t.lufs, t.tp); }}
+          value={preset?.id ?? (genreTarget && genreTarget.lufs === target ? "genre" : "custom")}
+          onChange={e => {
+            if (e.target.value === "genre" && genreTarget) { onTarget(genreTarget.lufs, -1); return; }
+            const t = LOUDNESS_TARGETS.find(x => x.id === e.target.value); if (t) onTarget(t.lufs, t.tp);
+          }}
           className="flex-1 min-w-0 text-[11px] rounded-md px-2 py-1 border bg-transparent"
           style={{ borderColor: "var(--border)", color: "var(--text)", background: "var(--card)" }}>
           {LOUDNESS_TARGETS.map(t => <option key={t.id} value={t.id}>{t.lufs} LUFS · {t.label}</option>)}
-          {!preset && <option value="custom">{target} LUFS · Custom</option>}
+          {genreTarget && <option value="genre">{genreTarget.lufs} LUFS · {genreTarget.label} commercial loudness</option>}
+          {!preset && !(genreTarget && genreTarget.lufs === target) && <option value="custom">{target} LUFS · Custom</option>}
         </select>
         <input type="number" step={0.5} min={-30} max={-5} value={target}
           onChange={e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) onTarget(Math.max(-30, Math.min(-5, v))); }}
           className="w-16 text-[11px] font-mono rounded-md px-1.5 py-1 border" aria-label="Custom target LUFS"
           style={{ borderColor: "var(--border)", color: "var(--text)", background: "var(--card)" }} />
       </div>
-      {preset?.note && <p className="text-[10px] -mt-1" style={{ color: "var(--text-muted)" }}>{preset.note}</p>}
+      {preset?.note ? <p className="text-[10px] -mt-1" style={{ color: "var(--text-muted)" }}>{preset.note}</p>
+        : genreTarget && genreTarget.lufs === target ? <p className="text-[10px] -mt-1" style={{ color: "var(--text-muted)" }}>Median loudness of commercial {genreTarget.label} releases. Streaming will turn it down to −14.</p> : null}
 
       <div className="flex gap-2 min-w-0">
         <div className="flex gap-1 shrink-0">

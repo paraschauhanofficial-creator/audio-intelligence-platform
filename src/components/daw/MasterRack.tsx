@@ -3,8 +3,8 @@
 // GAIN → EQ → CLIP → LIMITER, every control live, AI values marked in violet.
 
 import { useEffect, useRef } from "react";
-import type { MasterSettings } from "@/intelligence/daw/types";
-import { Knob, Toggle } from "./Controls";
+import type { FxSettings, MasterSettings } from "@/intelligence/daw/types";
+import { GrMeter, Knob, Toggle } from "./Controls";
 import { DAW, fitCanvas, fmtDb, fmtHz } from "./ui";
 
 /** RBJ shelf magnitude (dB) — what BiquadFilterNode does (S = 1). */
@@ -66,10 +66,14 @@ function Card({ title, sub, bypassed, onBypass, children, aiChanged, onResetAi }
   );
 }
 
-export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, readGr }: {
+export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, readGr, fx, aiFx, onFx, readGlueGr }: {
   m: MasterSettings; ai: MasterSettings | null; onChange: (m: MasterSettings) => void;
   onMatchTarget: () => void; matching: boolean; readGr: () => number;
+  fx: FxSettings; aiFx: FxSettings | null; onFx: (fx: FxSettings) => void; readGlueGr: () => number;
 }) {
+  const gl = (p: Partial<MasterSettings["glue"]>) => onChange({ ...m, glue: { ...m.glue, ...p } });
+  const glueChanged = !!ai && JSON.stringify(ai.glue) !== JSON.stringify(m.glue);
+  const fxChanged = !!aiFx && JSON.stringify(aiFx) !== JSON.stringify(fx);
   const set = (p: Partial<MasterSettings>) => onChange({ ...m, ...p });
   const bp = (k: keyof MasterSettings["bypass"]) => onChange({ ...m, bypass: { ...m.bypass, [k]: !m.bypass[k] } });
   const diff = (keys: (keyof MasterSettings)[]) => !!ai && keys.some(k => Math.abs((m[k] as number) - (ai[k] as number)) > 0.01);
@@ -98,6 +102,18 @@ export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, r
 
   return (
     <section className="flex flex-col gap-2" aria-label="Master chain">
+      <Card title="Glue" sub="mix-bus compressor" bypassed={!m.glue.on} onBypass={() => gl({ on: !m.glue.on })}
+        aiChanged={glueChanged} onResetAi={() => ai && onChange({ ...m, glue: { ...ai.glue } })}>
+        <div className="grid grid-cols-5 gap-1 justify-items-center">
+          <Knob label="Thresh" value={m.glue.threshold} min={-50} max={0} step={0.5} aiValue={ai?.glue.threshold} color={DAW.master} display={m.glue.threshold.toFixed(1)} onChange={v => gl({ threshold: v })} />
+          <Knob label="Ratio" value={m.glue.ratio} min={1} max={10} step={0.1} log aiValue={ai?.glue.ratio} color={DAW.master} display={`${m.glue.ratio.toFixed(1)}:1`} onChange={v => gl({ ratio: v })} />
+          <Knob label="Attack" value={m.glue.attack} min={0.3} max={100} step={0.1} log aiValue={ai?.glue.attack} color={DAW.master} display={`${Math.round(m.glue.attack)}ms`} onChange={v => gl({ attack: v })} />
+          <Knob label="Release" value={m.glue.release} min={50} max={1200} step={5} log aiValue={ai?.glue.release} color={DAW.master} display={`${Math.round(m.glue.release)}ms`} onChange={v => gl({ release: v })} />
+          <Knob label="Makeup" value={m.glue.makeup} min={-6} max={6} step={0.1} bipolar aiValue={ai?.glue.makeup} color={DAW.master} display={fmtDb(m.glue.makeup)} onChange={v => gl({ makeup: v })} />
+        </div>
+        <GrMeter read={readGlueGr} max={6} />
+      </Card>
+
       <Card title="Gain" sub="into the chain" aiChanged={diff(["inputGain", "busTrimDb"])} onResetAi={() => back(["inputGain", "busTrimDb"])}>
         <div className="flex items-end gap-3">
           <Knob label="Input" value={m.inputGain} min={-12} max={24} step={0.1} bipolar aiValue={ai?.inputGain} color={DAW.master}
@@ -150,6 +166,15 @@ export default function MasterRack({ m, ai, onChange, onMatchTarget, matching, r
             </div>
             <div className="text-[10px] font-mono mt-1" style={{ color: DAW.master }}>0.0 dB</div>
           </div>
+        </div>
+      </Card>
+
+      <Card title="Space" sub="reverb & delay returns" aiChanged={fxChanged} onResetAi={() => aiFx && onFx({ ...aiFx })}>
+        <div className="flex items-end gap-3">
+          <Knob label="Reverb" value={fx.reverbSeconds} min={0.6} max={4} step={0.05} aiValue={aiFx?.reverbSeconds} color={DAW.send} display={`${fx.reverbSeconds.toFixed(1)} s`} onChange={v => onFx({ ...fx, reverbSeconds: v })} />
+          <Knob label="Delay" value={fx.delayMs} min={60} max={1500} step={1} log aiValue={aiFx?.delayMs} color={DAW.send} display={`${Math.round(fx.delayMs)} ms`} onChange={v => onFx({ ...fx, delayMs: Math.round(v) })} />
+          <Knob label="Feedback" value={fx.delayFeedback} min={0} max={0.85} step={0.01} aiValue={aiFx?.delayFeedback} color={DAW.send} display={`${Math.round(fx.delayFeedback * 100)}%`} onChange={v => onFx({ ...fx, delayFeedback: v })} />
+          <p className="text-[10px] leading-snug flex-1" style={{ color: "var(--text-muted)" }}>Delay is synced to the song&apos;s tempo by the AI. Send amounts are per channel.</p>
         </div>
       </Card>
     </section>

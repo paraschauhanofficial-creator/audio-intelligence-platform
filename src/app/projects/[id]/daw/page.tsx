@@ -11,7 +11,7 @@
  * (budget-checked + logged). Exported masters are cached on upload.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Download, Pause, Play, RotateCcw, SkipBack, Square, Upload, Sparkles, Check, CloudOff, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -22,6 +22,8 @@ import { SLOT_LABELS } from "@/intelligence/stems/stemsIdentifier";
 import { DawEngine } from "@/intelligence/daw/engine";
 import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, type MasterSettings } from "@/intelligence/daw/types";
 import { loadState, saveState, makeAiSnapshot, freshState, masterFromColumns, type SaveResult } from "@/intelligence/daw/session";
+import type { MixDecisionSnapshot, FxSettings } from "@/intelligence/daw/types";
+import { GENRES, genreById, resolveGenre } from "@/intelligence/genre/profiles";
 import { mixStemsWithDecisions, type MixerStemRecord } from "@/intelligence/mixer";
 import { planMaster, toStereo } from "@/intelligence/master/auraMaster";
 import { measureBufferLoudness, type LoudnessReport } from "@/intelligence/loudness/bs1770";
@@ -47,6 +49,26 @@ function useIsDesktop() {
     () => window.matchMedia(DESKTOP_MQ).matches,
     () => true,
   );
+}
+
+/**
+ * Run the AI for this session: Aura Mixer V5 (stems) + Aura Master V2.1, both
+ * driven by the genre profile. Returns the decisions the DAW loads.
+ */
+async function planAi(stems: boolean, tracks: Track[], bufs: Record<string, AudioBuffer>, genreText: string | null, tempo: number | null, ceiling?: number): Promise<MixDecisionSnapshot> {
+  const g = resolveGenre(genreText);
+  let channels: Record<string, ChannelSettings> = {}, busTrimDb = 0, premix: AudioBuffer;
+  let fx: FxSettings | undefined;
+  if (stems) {
+    const recs = tracks.map(t => ({ ...(t.record as MixerStemRecord), id: t.id }));
+    const mix = await mixStemsWithDecisions(tracks.map(t => bufs[t.id]), recs, bufs[tracks[0].id].sampleRate, { genre: genreText, tempo });
+    channels = mix.channels; busTrimDb = mix.busTrimDb; premix = mix.premix; fx = mix.fx;
+  } else {
+    channels = { [tracks[0].id]: defaultChannel() };
+    premix = toStereo(bufs[tracks[0].id]);
+  }
+  const plan = await planMaster(premix, { genre: genreText ?? "", ...(ceiling != null ? { limiterCeiling: ceiling } : {}) });
+  return makeAiSnapshot(channels, { ...plan.settings, busTrimDb }, g.id, fx);
 }
 
 function stemName(slot: string, index: number) {
@@ -76,6 +98,7 @@ export default function DAWPage() {
   const [exportResult, setExportResult] = useState<{ url: string; name: string; lufs: number | null; tp: number | null } | null>(null);
   const [matching, setMatching] = useState(false);
   const [measuring, setMeasuring] = useState(false);
+  const [remixing, setRemixing] = useState("");
   const [fullReport, setFullReport] = useState<(LoudnessReport & { at: number }) | null>(null);
 
   const engineRef = useRef<DawEngine | null>(null);
@@ -94,6 +117,7 @@ export default function DAWPage() {
   // ── engine ← state ───────────────────────────────────────────────────────
   useEffect(() => { if (state && phase === "ready") engineRef.current?.setChannels(state.channels); }, [state?.channels, phase]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (state && phase === "ready") engineRef.current?.setMaster(state.master); }, [state?.master, phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (state && phase === "ready") engineRef.current?.setFx(state.fx); }, [state?.fx, phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── autosave ─────────────────────────────────────────────────────────────
   const doSave = useCallback(async () => {
@@ -196,22 +220,18 @@ export default function DAWPage() {
 
         // Session — DB or newer browser copy; rebuild the AI decisions if missing.
         let st = loadState(projectId, proj.daw_state);
-        if (!st || !st.ai || (stems && Object.keys(st.ai.channels).length === 0)) {
-          setStatus("Rebuilding the AI mix and master for this project…");
-          const target = typeof proj.master_target_lufs === "number" ? proj.master_target_lufs : -14;
-          let channels: Record<string, ChannelSettings> = {}, busTrimDb = 0, premix: AudioBuffer;
-          if (stems) {
-            const recs = loaded.map(t => ({ ...(t.record as MixerStemRecord), id: t.id }));
-            const mix = await mixStemsWithDecisions(loaded.map(t => bufs[t.id]), recs, bufs[loaded[0].id].sampleRate);
-            channels = mix.channels; busTrimDb = mix.busTrimDb; premix = mix.premix;
-          } else {
-            channels = { [loaded[0].id]: defaultChannel() };
-            premix = toStereo(bufs[loaded[0].id]);
-          }
+        // Sessions saved before the genre engine (AI v4) are re-planned once with
+        // the project's genre. If nobody had edited them, the new mix replaces
+        // them; if they had, their edits stay and only "Reset to AI" changes.
+        const outdated = !!st?.ai && !/v5/.test(st.ai.engine);
+        const untouched = !!st?.ai && JSON.stringify({ c: st.channels, m: st.master }) === JSON.stringify({ c: st.ai.channels, m: st.ai.master });
+        if (!st || !st.ai || outdated || (stems && Object.keys(st.ai.channels).length === 0)) {
+          setStatus(`Rebuilding the AI mix and master for this project (${resolveGenre(proj.genre).label})…`);
           const legacy = masterFromColumns(proj);
-          const plan = await planMaster(premix, { targetLUFS: target, limiterCeiling: legacy.limiterCeiling });
-          const ai = makeAiSnapshot(channels, { ...plan.settings, busTrimDb });
-          st = st ? { ...st, ai } : freshState(ai);
+          const ai = await planAi(stems, loaded, bufs, proj.genre ?? null, proj.tempo ?? null, legacy.limiterCeiling);
+          st = !st ? freshState(ai)
+            : outdated && untouched ? { ...freshState(ai), lastExport: st.lastExport ?? null }
+            : { ...st, ai, genre: ai.genre };
           if (!st.channels || Object.keys(st.channels).length === 0) st.channels = structuredClone(ai.channels);
         }
         // every track gets a channel (AI default if it has one)
@@ -221,7 +241,7 @@ export default function DAWPage() {
         }
         if (cancelled) return;
         setStatus("Starting audio engine…");
-        await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id] })), st.channels, st.master);
+        await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id] })), st.channels, st.master, st.fx);
         if (cancelled) return;
         setDuration(engine.duration);
         lastSaved.current = proj.daw_state ? JSON.stringify({ c: proj.daw_state.channels, m: proj.daw_state.master }) : "";
@@ -241,6 +261,7 @@ export default function DAWPage() {
 
   const setChannel = (id: string, s: ChannelSettings) => update(st => ({ ...st, channels: { ...st.channels, [id]: s } }));
   const setMaster = (m: MasterSettings) => update(st => ({ ...st, master: m }));
+  const setFx = (fx: FxSettings) => update(st => ({ ...st, fx }));
 
   // ── transport ────────────────────────────────────────────────────────────
   const togglePlay = useCallback(async () => {
@@ -304,6 +325,23 @@ export default function DAWPage() {
     matchTarget(override);
   };
 
+  // Re-run the AI with a different genre (replaces the AI mix and your edits).
+  const remixWithGenre = async (genreId: string) => {
+    const g = genreById(genreId);
+    if (!project || remixing) return;
+    if (!window.confirm(`Re-mix and re-master as ${g.label}? This replaces the current AI mix and your changes.`)) return;
+    engineRef.current?.pause(); setPlaying(false);
+    setRemixing(g.label);
+    try {
+      const ai = await planAi(isStems, live, buffers, g.label, project.tempo ?? null);
+      update(s => ({ ...s, genre: ai.genre, ai, channels: structuredClone(ai.channels), master: structuredClone(ai.master), fx: { ...ai.fx } }));
+      setProject((p: any) => ({ ...p, genre: g.label }));
+      supabase.from("projects").update({ genre: g.label }).eq("id", projectId).then(({ error }: { error: any }) => { if (error) console.warn("[DAW] genre not saved:", error.message); });
+      setFullReport(null);
+    } catch (err) { console.error(err); window.alert("Couldn't re-mix — please try again."); }
+    finally { setRemixing(""); }
+  };
+
   const measureFull = async () => {
     const e = engineRef.current; if (!e) return;
     setMeasuring(true);
@@ -315,7 +353,7 @@ export default function DAWPage() {
     if (!state?.ai) return;
     if (!window.confirm("Reset every fader, pan, filter and the master chain to the AI's mix?")) return;
     const ai = state.ai;
-    update(s => ({ ...s, channels: structuredClone(ai.channels), master: structuredClone(ai.master) }));
+    update(s => ({ ...s, channels: structuredClone(ai.channels), master: structuredClone(ai.master), fx: { ...ai.fx } }));
   };
 
   // ── export ───────────────────────────────────────────────────────────────
@@ -361,12 +399,13 @@ export default function DAWPage() {
   };
 
   // ── derived ──────────────────────────────────────────────────────────────
-  const live = useMemo(() => tracks.filter(t => buffers[t.id] && state?.channels[t.id]), [tracks, buffers, state?.channels]);
-  const aiChanged = useMemo(() => {
+  // (React Compiler memoizes these — no manual useMemo needed)
+  const live = tracks.filter(t => buffers[t.id] && state?.channels[t.id]);
+  const aiChanged = (() => {
     if (!state?.ai) return false;
-    return JSON.stringify(state.ai.master) !== JSON.stringify(state.master) ||
+    return JSON.stringify(state.ai.master) !== JSON.stringify(state.master) || JSON.stringify(state.ai.fx) !== JSON.stringify(state.fx) ||
       live.some(t => JSON.stringify({ ...state.ai!.channels[t.id], mute: false, solo: false }) !== JSON.stringify({ ...state.channels[t.id], mute: false, solo: false }));
-  }, [state, live]);
+  })();
   const selTrack = live.find(t => t.id === selected) ?? null;
   const readMaster = () => engineRef.current?.masterLevel() ?? null;
   const readMasterMeter = () => { const m = engineRef.current?.masterLevel(); return m ? { l: m.tpL, r: m.tpR, rl: m.rmsL, rr: m.rmsR } : { l: -120, r: -120 }; };
@@ -446,7 +485,7 @@ export default function DAWPage() {
             <ChannelStrip key={t.id} id={t.id} name={t.name} color={t.color}
               s={state!.channels[t.id]} ai={state!.ai?.channels[t.id] ?? null}
               selected={selected === t.id} onSelect={() => selectTrack(t.id)}
-              onChange={s => setChannel(t.id, s)} faderHeight={faderH}
+              onChange={s => setChannel(t.id, s)} faderHeight={faderH} readGr={() => engineRef.current?.channelGr(t.id) ?? 0}
               read={() => { const l = engineRef.current?.channelLevel(t.id); return l ? { l: l.peakL, r: l.peakR, rl: l.rmsL, rr: l.rmsR } : { l: -120, r: -120 }; }} />
           ))}
         </div>
@@ -475,18 +514,20 @@ export default function DAWPage() {
   const Loudness = state && (
     <LoudnessPanel read={readMaster} history={() => engineRef.current?.loudnessHistory() ?? { st: [], m: [] }}
       target={state.master.targetLUFS} ceiling={state.master.limiterCeiling}
+      genreTarget={{ lufs: genreById(state.genre).master.genreLUFS, label: genreById(state.genre).label }}
       onTarget={onTarget} onReset={() => engineRef.current?.resetLoudness()}
       onMeasure={measureFull} measuring={measuring} fullReport={fullReport} />
   );
 
   const Rack = state && (
     <MasterRack m={state.master} ai={state.ai?.master ?? null} onChange={setMaster}
+      fx={state.fx} aiFx={state.ai?.fx ?? null} onFx={setFx} readGlueGr={() => engineRef.current?.glueGainReduction() ?? 0}
       onMatchTarget={() => matchTarget()} matching={matching} readGr={() => engineRef.current?.masterLevel().gainReduction ?? 0} />
   );
 
   const Inspector = state && selTrack && (
     <ChannelInspector name={selTrack.name} color={selTrack.color} s={state.channels[selTrack.id]} ai={state.ai?.channels[selTrack.id] ?? null}
-      onChange={s => setChannel(selTrack.id, s)} />
+      onChange={s => setChannel(selTrack.id, s)} readGr={() => engineRef.current?.channelGr(selTrack.id) ?? 0} />
   );
 
   const RightTabs = (
@@ -518,6 +559,18 @@ export default function DAWPage() {
         </button>
         {project && <DawProjectSwitcher currentId={projectId} currentName={project.name} accent={DAW.accent} />}
         {isStems && <span className="hidden md:inline text-[10px] font-bold uppercase px-2 py-0.5 rounded border" style={{ borderColor: `${DAW.accent}66`, color: DAW.accent }}>Stems</span>}
+        {state && (
+          <label className="flex items-center gap-1 text-[11px] font-semibold pl-2 pr-1 py-1 rounded-lg border min-w-0" style={{ borderColor: `${DAW.ai}88`, color: DAW.ai }}
+            title={`${genreById(state.genre).blurb} Change it to re-mix and re-master in that style.`}>
+            <Sparkles size={12} className="shrink-0" />
+            <span className="hidden sm:inline shrink-0">Genre</span>
+            <select value={state.genre} disabled={!!remixing || phase !== "ready"} onChange={e => remixWithGenre(e.target.value)}
+              aria-label="Genre — changes how the AI mixes and masters"
+              className="bg-transparent outline-none font-bold max-w-[9rem] sm:max-w-[12rem] truncate cursor-pointer" style={{ color: DAW.ai }}>
+              {GENRES.map(g => <option key={g.id} value={g.id} style={{ color: "#111" }}>{g.label}</option>)}
+            </select>
+          </label>
+        )}
 
         {/* transport */}
         <div className="flex items-center gap-1 rounded-lg border px-1 py-0.5 order-last sm:order-none w-full sm:w-auto justify-center" style={{ borderColor: "var(--border)", background: "#0b0e13" }}>
@@ -534,7 +587,7 @@ export default function DAWPage() {
           {state?.ai && (
             <span className="hidden lg:flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full border whitespace-nowrap"
               style={{ borderColor: `${DAW.ai}66`, color: DAW.ai }} title={`AI engine: ${state.ai.engine}`}>
-              <Sparkles size={11} />{aiChanged ? "AI mix · edited" : "AI mix loaded"}
+              <Sparkles size={11} />{aiChanged ? "AI mix · edited" : `AI ${genreById(state.genre).label} mix`}
             </span>
           )}
           {saveBadge}
@@ -550,6 +603,11 @@ export default function DAWPage() {
         </div>
       </header>
 
+      {remixing && (
+        <div className="shrink-0 px-3 py-1.5 flex items-center gap-2 text-[11px] border-b" style={{ borderColor: "var(--border)", background: `${DAW.ai}14`, color: DAW.ai }} role="status">
+          <Loader2 size={13} className="animate-spin" /> Re-mixing and re-mastering as {remixing}… (this runs in your browser — no uploads)
+        </div>
+      )}
       {exportResult && (
         <div className="shrink-0 px-3 py-1.5 flex items-center gap-3 text-[11px] border-b flex-wrap" style={{ borderColor: "var(--border)", background: `${DAW.ok}12` }}>
           <Check size={13} style={{ color: DAW.ok }} />
