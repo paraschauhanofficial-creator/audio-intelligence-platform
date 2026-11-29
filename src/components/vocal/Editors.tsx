@@ -38,6 +38,10 @@ const themeSub = (cb: () => void) => {
 };
 function useThemeKey() { return useSyncExternalStore(themeSub, () => document.documentElement.className, () => ""); }
 const narrowSub = (cb: () => void) => { window.addEventListener("resize", cb); return () => window.removeEventListener("resize", cb); };
+const vhSub = (cb: () => void) => { window.addEventListener("resize", cb); return () => window.removeEventListener("resize", cb); };
+function useViewportH() { return useSyncExternalStore(vhSub, () => window.innerHeight, () => 900); }
+/** Editor height: about half the screen, so the whole editor and the transport fit at once. */
+const editorH = (vh: number) => Math.round(Math.min(520, Math.max(340, vh * 0.5)));
 export function useNarrow() { return useSyncExternalStore(narrowSub, () => window.innerWidth < 640, () => false); }
 const cssVar = (n: string, fb: string) => (typeof document === "undefined" ? fb : getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb);
 
@@ -126,8 +130,15 @@ export function ViewBar({ view, duration, onView, color, follow, onFollow }: { v
   );
 }
 
-function drawWave(g: CanvasRenderingContext2D, data: Float32Array, sr: number, view: View, y0: number, h: number, w: number, color: string, alpha = 1) {
-  const mid = y0 + h / 2, scale = h * 0.46;
+const peaks = new WeakMap<Float32Array, number>();
+/** Display gain so a quiet take still fills its lane (capped at ×12). */
+export function displayGain(data: Float32Array) {
+  let pk = peaks.get(data);
+  if (pk == null) { pk = 0; for (let i = 0; i < data.length; i += 7) { const v = Math.abs(data[i]); if (v > pk) pk = v; } peaks.set(data, pk); }
+  return pk > 0 ? Math.min(12, 0.95 / pk) : 1;
+}
+function drawWave(g: CanvasRenderingContext2D, data: Float32Array, sr: number, view: View, y0: number, h: number, w: number, color: string, alpha = 1, gain = displayGain(data)) {
+  const mid = y0 + h / 2, scale = h * 0.46 * gain;
   g.fillStyle = color; g.globalAlpha = alpha;
   const spp = (view.span * sr) / w;
   for (let px = 0; px < w; px++) {
@@ -135,7 +146,7 @@ function drawWave(g: CanvasRenderingContext2D, data: Float32Array, sr: number, v
     let lo = 0, hi = 0;
     const step = Math.max(1, Math.floor((b - a) / 400));
     for (let i = Math.max(0, a); i < b; i += step) { const v = data[i]; if (v < lo) lo = v; else if (v > hi) hi = v; }
-    const top = mid - Math.min(1, hi) * scale, bot = mid - Math.max(-1, lo) * scale;
+    const top = Math.max(y0, mid - hi * scale), bot = Math.min(y0 + h, mid - lo * scale);
     g.fillRect(px, top, 1, Math.max(1, bot - top));
   }
   g.globalAlpha = 1;
@@ -162,8 +173,8 @@ export function TimingEditor(p: {
   moves?: { A: number; B: number; mode: "glued" | "detached" }[];
 }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), head = useRef<HTMLDivElement>(null);
-  const width = useWidth(wrap), theme = useThemeKey(), narrow = useNarrow();
-  const H = narrow ? 270 : 340;
+  const width = useWidth(wrap), theme = useThemeKey(), narrow = useNarrow(), vh = useViewportH();
+  const H = narrow ? 300 : editorH(vh);
   const RULER = 18;
   const rest = H - RULER, refH = p.refLane ? Math.round(rest * 0.3) : 0;
   const trackH = p.fixed ? (rest - refH) / 2 : rest - refH;
@@ -208,8 +219,9 @@ export function TimingEditor(p: {
       for (let t = Math.ceil(view.start / stepS) * stepS; t <= view.start + view.span; t += stepS) { g.fillRect(xx(t), RULER - 5, 1, 5); g.fillText(`${Math.floor(t / 60)}:${(t % 60).toFixed(stepS < 1 ? 1 : 0).padStart(stepS < 1 ? 4 : 2, "0")}`, xx(t) + 3, 11); }
     }
     if (p.refLane) drawWave(g, p.refLane.data, p.refLane.sr, view, lanes.ref.y + 2, lanes.ref.h - 4, width, p.refLane.color, 0.85);
-    drawWave(g, p.original, p.sr, view, lanes.orig.y, lanes.orig.h, width, ORIG, 0.7);
-    if (p.fixed) drawWave(g, p.fixed, p.sr, view, lanes.fixed.y, lanes.fixed.h, width, ROSE, 0.85);
+    const vg = displayGain(p.original); // same scale for both, so before/after stay comparable
+    drawWave(g, p.original, p.sr, view, lanes.orig.y, lanes.orig.h, width, ORIG, 0.7, vg);
+    if (p.fixed) drawWave(g, p.fixed, p.sr, view, lanes.fixed.y, lanes.fixed.h, width, ROSE, 0.85, vg);
     // anchors
     const vis = p.anchors.filter(a => Math.max(a.src, a.target) >= view.start - 0.1 && Math.min(a.src, a.target) <= view.start + view.span + 0.1);
     const dense = vis.length > width / 7;
@@ -331,11 +343,13 @@ export function TimingEditor(p: {
           const d = drag.current; if (d.timer) clearTimeout(d.timer);
           drag.current = { kind: "none", x0: 0, start0: 0, moved: false, touch: false };
           if (!d.moved && d.kind === "pan") { p.onSelect(null); p.onSeek(tAt(local(e))); }
-          if (!d.moved && d.kind === "sel") { p.onSection?.(null); p.onSeek(tAt(local(e))); }
+          if (!d.moved && (d.kind === "sel" || d.kind === "secmove")) p.onSeek(tAt(local(e)));
         }}
         onPointerCancel={() => { if (drag.current.timer) clearTimeout(drag.current.timer); drag.current = { kind: "none", x0: 0, start0: 0, moved: false, touch: false }; }}>
         <canvas ref={canvas} style={{ width: "100%", height: H, display: "block" }} role="img" aria-label="Timing editor. Reference on top, your take, then the fixed take. Drag a pink handle to move a word; double-click a word to hear it." />
-        <div ref={head} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ backgroundColor: "var(--text)", display: "none" }} />
+        <div ref={head} className="absolute top-0 bottom-0 pointer-events-none" style={{ display: "none", width: 2, marginLeft: -1, backgroundColor: "var(--text)", boxShadow: "0 0 0 1px rgba(0,0,0,0.35)" }}>
+          <div className="absolute -top-px left-1/2 -translate-x-1/2" style={{ width: 0, height: 0, borderLeft: "6px solid transparent", borderRight: "6px solid transparent", borderTop: "8px solid var(--text)" }} />
+        </div>
       </div>
       <ViewBar view={view} duration={p.duration} onView={p.onView} color={ROSE} follow={p.follow} onFollow={p.onFollow} />
     </div>
@@ -351,10 +365,10 @@ export function PitchEditor(p: {
   view: View; onView: (v: View) => void; getPos: () => number; playing: boolean; follow: boolean; onFollow: (f: boolean) => void;
 }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), head = useRef<HTMLDivElement>(null);
-  const width = useWidth(wrap), theme = useThemeKey(), narrow = useNarrow();
+  const width = useWidth(wrap), theme = useThemeKey(), narrow = useNarrow(), vh = useViewportH();
   const { view, track } = p;
   const REF_H = p.refLane ? (narrow ? 48 : 64) : 0;
-  const H = (narrow ? 300 : 380) + REF_H, ROLL = H - REF_H;
+  const H = (narrow ? 300 : editorH(vh) + 40) + REF_H, ROLL = H - REF_H;
   let lo = 127, hi = 0;
   for (let i = 0; i < track.midi.length; i++) { const m = track.midi[i]; if (Number.isFinite(m)) { if (m < lo) lo = m; if (m > hi) hi = m; } }
   for (const n of p.notes) { lo = Math.min(lo, n.target + n.shift); hi = Math.max(hi, n.target + n.shift); }
@@ -479,7 +493,9 @@ export function PitchEditor(p: {
         onPointerCancel={() => { drag.current = { id: null, y0: 0, shift0: 0, x0: 0, start0: 0, moved: false, pan: false, touch: false }; }}>
         <canvas ref={canvas} style={{ width: "100%", height: H, display: "block", cursor: "pointer" }} role="img"
           aria-label="Pitch editor: reference on top; grey is the sung pitch, pink the corrected pitch, dashed green the measured result, dotted blue the reference melody. Drag a note block up or down." />
-        <div ref={head} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ backgroundColor: "var(--text)", display: "none" }} />
+        <div ref={head} className="absolute top-0 bottom-0 pointer-events-none" style={{ display: "none", width: 2, marginLeft: -1, backgroundColor: "var(--text)", boxShadow: "0 0 0 1px rgba(0,0,0,0.35)" }}>
+          <div className="absolute -top-px left-1/2 -translate-x-1/2" style={{ width: 0, height: 0, borderLeft: "6px solid transparent", borderRight: "6px solid transparent", borderTop: "8px solid var(--text)" }} />
+        </div>
       </div>
       <ViewBar view={view} duration={track.duration} onView={p.onView} color={ROSE} follow={p.follow} onFollow={p.onFollow} />
     </div>

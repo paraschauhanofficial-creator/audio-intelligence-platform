@@ -165,18 +165,27 @@ export default function VocalSurgeonPage() {
   };
   const view = tab === "timing" ? tView : pView;
   const applyLoop = () => { const pl = getP(); pl.loop = loopOn ? { start: view.start, end: view.start + view.span } : null; };
+  // The cue is where playback starts and where it returns on pause, so a word or
+  // section can be heard again and again. Clicking the timeline sets it; picking
+  // a word or marking a section puts it a little before (pre-roll).
+  const cue = useRef(0);
+  const [, setCueTick] = useState(0);
+  const setCue = (t: number) => { cue.current = Math.max(0, t); if (!player.current?.playing) getP().seek(cue.current); setCueTick(n => n + 1); };
   const play = (which: "A" | "B" = listen, from?: number) => {
     const ls = layersFor(which); if (!ls.length) return;
-    const pl = getP(); applyLoop(); pl.onEnd = () => setPlaying(false); pl.play(ls, from); setPlaying(which); setListen(which);
+    const pl = getP(); applyLoop();
+    pl.onEnd = () => { setPlaying(false); getP().seek(cue.current); };
+    pl.play(ls, from ?? cue.current); setPlaying(which); setListen(which);
   };
-  const stop = () => { player.current?.pause(); setPlaying(false); };
-  const switchTo = (w: "A" | "B") => { setListen(w); if (playing) play(w); };
-  const seek = (t: number) => getP().seek(t, playing ? layersFor(playing) : undefined);
-  const audition = (t: number) => { getP().seek(t); play(listen, t); };
+  const stop = () => { player.current?.pause(); player.current?.seek(cue.current); setPlaying(false); };
+  const switchTo = (w: "A" | "B") => { setListen(w); if (playing) play(w, getPos()); };
+  const seek = (t: number) => { setCue(t); if (playing) play(playing, t); };
+  const audition = (t: number) => { setCue(t); play(listen, t); };
+  const PRE_WORD = 0.5, PRE_SECTION = 1;
   const getPos = () => player.current?.pos() ?? 0;
   const selKey = `${sel?.id ?? ""}|${tab}`;
   // switching take or tab always stops — no more two takes at once
-  useEffect(() => { player.current?.stop(); setPlaying(false); setSection(null); setPendingMs(0); }, [selKey]); // eslint-disable-line react-hooks/set-state-in-effect
+  useEffect(() => { player.current?.stop(); player.current?.seek(0); cue.current = 0; setPlaying(false); setSection(null); setPendingMs(0); }, [selKey]); // eslint-disable-line react-hooks/set-state-in-effect
   // a re-render swaps the audio under the playhead: hand over at the same position
   const handRef = useRef<{ bufs: unknown[]; ref: boolean }>({ bufs: [], ref: false });
   useEffect(() => {
@@ -498,14 +507,14 @@ export default function VocalSurgeonPage() {
     const m: SectionMove = { id: Math.random().toString(36).slice(2, 8), a: +outToSrc(sel, section.a).toFixed(4), b: +outToSrc(sel, section.b).toFixed(4), ms: pendingMs, mode: secKind };
     if (m.b - m.a < 0.02) return;
     await applyTiming([...sel.moves, m]);
-    setSection({ a: section.a + pendingMs / 1000, b: section.b + pendingMs / 1000 }); setPendingMs(0);
+    setSection({ a: section.a + pendingMs / 1000, b: section.b + pendingMs / 1000 }); setPendingMs(0); setCue(section.a + pendingMs / 1000 - PRE_SECTION);
   };
   const removeMove = (id: string) => { if (sel) void applyTiming(sel.moves.filter(m => m.id !== id)); };
   const tight = !!(sel?.timed && section && pendingMs && secKind === "detached") && landingLoad(sel!.timed!, section!.a, section!.b, pendingMs / 1000) > 0.02;
   const stepAnchor = (dir: 1 | -1) => {
     if (!sel?.anchors.length) return;
     const as = sel.anchors, i = tSel == null ? (dir > 0 ? 0 : as.length - 1) : Math.max(0, Math.min(as.length - 1, as.findIndex(a => a.id === tSel) + dir));
-    setTSel(as[i].id);
+    setTSel(as[i].id); setCue(Math.min(as[i].src, as[i].target) + sectionOffset(sel.moves, as[i].src) - PRE_WORD);
     if (as[i].target < tView.start || as[i].target > tView.start + tView.span) setTView(clampView({ ...tView, start: as[i].target - tView.span / 2 }, sel.buf.duration));
   };
 
@@ -888,12 +897,12 @@ export default function VocalSurgeonPage() {
                       </p>
                       <TimingEditor duration={sel.buf.duration} sr={sel.buf.sampleRate} original={sel.buf.getChannelData(0)} fixed={sel.timed.getChannelData(0)} refLane={refLane}
                         grid={sel.tplan.spec.kind === "grid" ? song?.grid ?? null : null} sub={sel.tset.sub}
-                        anchors={shownAnchors(sel)} selected={tSel} onSelect={setTSel} onMove={(id, t) => editAnchor(id, { target: t - offOf(id), enabled: true, manual: true })}
+                        anchors={shownAnchors(sel)} selected={tSel} onSelect={id => { setTSel(id); const a = id == null ? null : shownAnchors(sel)[id]; if (a) setCue((a.enabled ? Math.min(a.src, a.target) : a.src) - PRE_WORD); }} onMove={(id, t) => editAnchor(id, { target: t - offOf(id), enabled: true, manual: true })}
                         onNudge={(id, ms) => { const a = sel.anchors[id]; if (a) editAnchor(id, { target: a.target + ms / 1000, enabled: true, manual: true }); }}
                         onSnap={id => { const a = sel.anchors[id]; if (a) editAnchor(id, { target: a.ref - offOf(id), enabled: true, manual: true }); }}
                         onToggle={(id, en) => { const a = sel.anchors[id]; if (a) editAnchor(id, { enabled: en, manual: true, target: en ? a.target : a.src + sel.tset.slipMs / 1000 }); }}
                         onAudition={audition} onSeek={seek} view={tView} onView={setTView} getPos={getPos} playing={!!playing} follow={follow} onFollow={setFollow}
-                        sectionMode={secMode} section={section} pendingMs={pendingMs} onSection={r => { setSection(r); if (r) setSecMode(true); }} onPending={setPendingMs} onApplySection={applySection} moves={movesShown(sel)} />
+                        sectionMode={secMode} section={section} pendingMs={pendingMs} onSection={r => { setSection(r); if (r) { setSecMode(true); setCue(r.a - PRE_SECTION); } }} onPending={setPendingMs} onApplySection={applySection} moves={movesShown(sel)} />
                       {secMode && (
                         <div className="rounded-xl p-3 sm:p-4 mt-3 border" style={{ borderColor: `${SEL}66`, backgroundColor: `${SEL}0d` }}>
                           {!section ? (
@@ -902,7 +911,7 @@ export default function VocalSurgeonPage() {
                             <>
                               <div className="flex flex-wrap items-center gap-2 mb-3">
                                 <p className="text-sm font-bold mr-auto">Section <span className="font-mono text-xs font-normal" style={{ color: "var(--text-muted)" }}>A {fmtTime(section.a)} → B {fmtTime(section.b)} · {(section.b - section.a).toFixed(2)} s</span></p>
-                                <button onClick={() => audition(section.a)} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }}><Play size={12} />Hear it</button>
+                                <button onClick={() => audition(Math.max(0, section.a - PRE_SECTION))} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }}><Play size={12} />Hear it</button>
                                 <button onClick={() => { setSection(null); setPendingMs(0); }} className="h-8 w-8 rounded-lg border flex items-center justify-center" style={{ borderColor: "var(--border)" }} aria-label="Clear the section"><X size={14} /></button>
                               </div>
                               <div role="radiogroup" aria-label="How the section moves" className="grid sm:grid-cols-2 gap-2 mb-3">
@@ -1052,7 +1061,7 @@ export default function VocalSurgeonPage() {
                       <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>The top lane is the reference; the dotted blue line is the reference singer&rsquo;s melody. Pink blocks are the target notes, shaded rows are in the key. Drag a block up or down<span className="hidden sm:inline">, or select it and use ↑/↓, B to bypass, 0 to reset. Double-click to hear that spot</span>.</p>
                       <PitchEditor track={sel.pplan.track} planned={curve.out} after={sel.pDirty ? null : sel.afterTrack} refPitch={song?.refTrack ?? null} refLane={refLane}
                         notes={sel.notes} allowed={scaleNotes(keyNow?.tonic ?? 0, keyNow?.scale ?? "chromatic")}
-                        selected={pSel} onSelect={setPSel} onShift={(id, sh) => editNote(id, { shift: sh })}
+                        selected={pSel} onSelect={id => { setPSel(id); const n = id == null ? null : sel.notes[id]; if (n) setCue(sel.pplan!.track.times[n.start] - PRE_WORD); }} onShift={(id, sh) => editNote(id, { shift: sh })}
                         onBypass={id => { const n = sel.notes[id]; if (n) editNote(id, { bypass: !n.bypass }); }} onReset={id => editNote(id, { shift: 0, bypass: false, amount: null })}
                         onAudition={audition} onSeek={seek} view={pView} onView={setPView} getPos={getPos} playing={!!playing} follow={follow} onFollow={setFollow} />
                       <Legend items={[{ color: ORIG, label: "As sung" }, { color: ROSE, label: "Corrected (plan)" }, { color: GOOD, label: "Measured result", dashed: true }]} />
