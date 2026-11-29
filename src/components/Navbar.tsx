@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Settings, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Piano, SlidersVertical, FolderOpen, Lock, LayoutGrid, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Piano, SlidersVertical, FolderOpen, Lock, Menu, type LucideIcon } from "lucide-react";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -36,8 +36,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const unreadCount = notifications.filter(n => !n.read).length;
   const [clearingAll, setClearingAll] = useState(false);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsRef = useRef<HTMLDivElement>(null);
 
   const [helpOpen, setHelpOpen] = useState(false);
   const helpRef = useRef<HTMLDivElement>(null);
@@ -47,14 +45,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   // Main menu (every screen size)
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const menuBtnRef = useRef<HTMLDivElement>(null);      // tablet/desktop button
-  const menuBtnPhoneRef = useRef<HTMLDivElement>(null); // phone button
-  const [menuLeft, setMenuLeft] = useState(0);
-  const toggleMenu = () => {
-    // anchor under the desktop button (offsetLeft = layout px, safe under --ui-zoom)
-    if (menuBtnRef.current) setMenuLeft(menuBtnRef.current.offsetLeft);
-    setMenuOpen(v => !v);
-  };
+  const menuBtnRef = useRef<HTMLDivElement>(null);
+  const toggleMenu = () => setMenuOpen(v => !v);
 
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
@@ -155,10 +147,9 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) setDropdownOpen(false);
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
-      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) setSettingsOpen(false);
       if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
       const t = e.target as Node;
-      if (!(menuRef.current?.contains(t) || menuBtnRef.current?.contains(t) || menuBtnPhoneRef.current?.contains(t))) setMenuOpen(false);
+      if (!(menuRef.current?.contains(t) || menuBtnRef.current?.contains(t))) setMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
     document.addEventListener("mousedown", handleClickOutside);
@@ -186,8 +177,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     ] },
   ];
   const isActive = (it: MenuItem) => it.match ? it.match(pathname ?? "") : pathname === it.href || (it.href !== "/projects" && (pathname ?? "").startsWith(it.href + "/"));
-  const currentItem = menuSections.flatMap(sct => sct.items).find(isActive);
-  const currentLabel = currentItem?.label ?? (/^\/projects\/[^/]+$/.test(pathname ?? "") ? "Project" : null);
   const go = (it: MenuItem) => { setMenuOpen(false); router.push(it.locked ? "/projects/upgrade" : it.href); };
 
   const helpItems = [
@@ -214,20 +203,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             style={{ color: isDarkMode ? "#E8E4DC" : "#1A1714" }}>
             NOKASHI STUDIOS
           </span>
-        </div>
-
-        {/* Menu button (tablet / desktop) — sits next to the logo */}
-        <div ref={menuBtnRef} className="hidden md:flex items-center gap-2 ml-6 mr-auto min-w-0">
-          <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium transition-colors"
-            style={menuOpen
-              ? { borderColor: accentColor, color: accentColor, backgroundColor: `${accentColor}14` }
-              : { borderColor: "var(--border)", color: "var(--text)" }}>
-            <LayoutGrid size={15} />
-            Menu
-            <ChevronDown size={13} className="transition-transform" style={{ transform: menuOpen ? "rotate(180deg)" : "none" }} />
-          </button>
-          {currentLabel && <span className="text-sm truncate" style={{ color: "var(--text-muted)" }}>· {currentLabel}</span>}
         </div>
 
         {/* Right side icons */}
@@ -314,6 +289,15 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
+          {/* Menu — hamburger, between the bell and help */}
+          <div ref={menuBtnRef}>
+            <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
+              className={iconBtn}
+              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#a1a1aa" }}>
+              {menuOpen ? <X size={16} /> : <Menu size={16} />}
+            </button>
+          </div>
+
           {/* Help (in the menu on phones) */}
           <div className="relative hidden md:block" ref={helpRef}>
             <button onClick={() => setHelpOpen(v => !v)}
@@ -342,42 +326,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                     </button>
                   </div>
                 ))}
-              </div>
-            )}
-          </div>
-
-          {/* Settings (theme lives in the menu on phones) */}
-          <div className="relative hidden md:block" ref={settingsRef}>
-            <button onClick={() => setSettingsOpen(v => !v)}
-              className={iconBtn} style={{ borderColor: "var(--border)" }}>
-              <Settings size={15} className="text-zinc-400" />
-            </button>
-
-            {settingsOpen && (
-              <div className={`${dropdownBase} md:w-48`} style={dropdownStyle}>
-                <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-                  <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">Settings</p>
-                </div>
-                <button
-                  onClick={() => { toggleTheme(); setSettingsOpen(false); }}
-                  className="w-full flex items-center justify-between px-4 py-3 text-sm transition-colors"
-                  style={{ color: "var(--text)" }}
-                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
-                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
-                >
-                  <div className="flex items-center gap-3">
-                    {isDarkMode
-                      ? <Sun size={15} style={{ color: "var(--text-muted)" }} />
-                      : <Moon size={15} style={{ color: "var(--text-muted)" }} />
-                    }
-                    {isDarkMode ? "Light Mode" : "Dark Mode"}
-                  </div>
-                  <div className="w-8 h-4 rounded-full relative transition-colors flex-shrink-0"
-                    style={{ backgroundColor: isDarkMode ? "#1F2937" : accentColor }}>
-                    <div className="absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all"
-                      style={{ left: isDarkMode ? "2px" : "18px" }} />
-                  </div>
-                </button>
               </div>
             )}
           </div>
@@ -443,23 +391,14 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
-          {/* Menu button (phones) */}
-          <div ref={menuBtnPhoneRef} className="md:hidden">
-            <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
-              className="flex items-center justify-center w-8 h-8 rounded-lg border transition-colors ml-1"
-              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#a1a1aa" }}>
-              {menuOpen ? <X size={15} /> : <LayoutGrid size={15} />}
-            </button>
-          </div>
-
         </div>
       </div>
 
       {/* Main menu */}
       {menuOpen && (
         <div ref={menuRef} id="nokashi-main-menu" role="menu"
-          className="fixed left-3 right-3 top-16 md:absolute md:right-auto md:top-full md:mt-2 md:left-[var(--nk-menu-left)] md:w-80 rounded-xl overflow-hidden animate-fade-in z-50 flex flex-col"
-          style={{ ...dropdownStyle, maxHeight: "calc(100vh / var(--ui-zoom, 1) - 5rem)", ["--nk-menu-left" as string]: `${menuLeft}px` }}>
+          className="fixed left-3 right-3 top-16 md:absolute md:left-auto md:right-8 md:top-full md:mt-2 md:w-80 rounded-xl overflow-hidden animate-fade-in z-50 flex flex-col"
+          style={{ ...dropdownStyle, maxHeight: "calc(100vh / var(--ui-zoom, 1) - 5rem)" }}>
           <div className="overflow-y-auto py-1.5">
             {menuSections.map((sct, si) => (
               <div key={si}>
