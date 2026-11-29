@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Settings, Sun, Moon, Menu, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Settings, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Piano, SlidersVertical, FolderOpen, Lock, LayoutGrid, type LucideIcon } from "lucide-react";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -26,7 +26,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [userEmail, setUserEmail] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
-  const [dawAllowed, setDawAllowed] = useState(false); // Pro / Studio / admin / super_user
+  const [dawAllowed, setDawAllowed] = useState(false); // Pro / Studio / admin / super_user (also unlocks Decoder)
+  const [planLoaded, setPlanLoaded] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const [notifOpen, setNotifOpen] = useState(false);
@@ -43,8 +44,17 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
 
   const [isDarkMode, setIsDarkMode] = useState(true);
 
-  // Mobile menu
-  const [mobileOpen, setMobileOpen] = useState(false);
+  // Main menu (every screen size)
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLDivElement>(null);      // tablet/desktop button
+  const menuBtnPhoneRef = useRef<HTMLDivElement>(null); // phone button
+  const [menuLeft, setMenuLeft] = useState(0);
+  const toggleMenu = () => {
+    // anchor under the desktop button (offsetLeft = layout px, safe under --ui-zoom)
+    if (menuBtnRef.current) setMenuLeft(menuBtnRef.current.offsetLeft);
+    setMenuOpen(v => !v);
+  };
 
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
@@ -56,6 +66,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         const unrestricted = profile?.role === "admin" || profile?.role === "super_user";
         if (unrestricted || (profile?.plan ?? "free") !== "free") setDawAllowed(true);
       }
+      setPlanLoaded(true);
     });
     loadNotifications();
     if (!sessionStorage.getItem("nokashi-login-notified")) {
@@ -146,20 +157,38 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
       if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) setSettingsOpen(false);
       if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
+      const t = e.target as Node;
+      if (!(menuRef.current?.contains(t) || menuBtnRef.current?.contains(t) || menuBtnPhoneRef.current?.contains(t))) setMenuOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", handleClickOutside); document.removeEventListener("keydown", onKey); };
   }, []);
 
-  const navLinks = [
-    { href: "/projects", label: "Home" },
-    { href: "/projects/list", label: "My Projects" },
-    { href: "/projects/decoder", label: "Decoder" },
-    // DAW only for plans that include it
-    ...(dawAllowed ? [{ href: "/projects/daw", label: "DAW" }] : []),
+  // ── Main menu ── order agreed with the owner: Home · Create · Workspace.
+  // Locks follow the same rules as the pages: Decoder + DAW need Pro/Studio
+  // (admin & super_user always unlocked). Locked items open the Upgrade page.
+  type MenuItem = { href: string; label: string; desc: string; Icon: LucideIcon; color: string; locked?: boolean; match?: (p: string) => boolean };
+  const locked = planLoaded && !dawAllowed;
+  const menuSections: { title?: string; items: MenuItem[] }[] = [
+    { items: [{ href: "/projects", label: "Home", desc: "", Icon: Home, color: "#00B7FF" }] },
+    { title: "Create", items: [
+      { href: "/projects/create/ai", label: "You handle it", desc: "AI mixes and masters for you", Icon: Sparkles, color: "#00B7FF" },
+      { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4" },
+      { href: "/projects/decoder", label: "Decode a track", desc: "Split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked },
+      { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA" },
+    ] },
+    { title: "Workspace", items: [
+      { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#14D8C4", locked,
+        match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
+      { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#a1a1aa" },
+    ] },
   ];
-  const isActive = (href: string) =>
-    href === "/projects/daw" ? pathname === href || /^\/projects\/[^/]+\/daw$/.test(pathname ?? "") : pathname === href;
+  const isActive = (it: MenuItem) => it.match ? it.match(pathname ?? "") : pathname === it.href || (it.href !== "/projects" && (pathname ?? "").startsWith(it.href + "/"));
+  const currentItem = menuSections.flatMap(sct => sct.items).find(isActive);
+  const currentLabel = currentItem?.label ?? (/^\/projects\/[^/]+$/.test(pathname ?? "") ? "Project" : null);
+  const go = (it: MenuItem) => { setMenuOpen(false); router.push(it.locked ? "/projects/upgrade" : it.href); };
 
   const helpItems = [
     { href: "/projects/help/getting-started", label: "Getting started", Icon: Rocket },
@@ -187,23 +216,19 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
           </span>
         </div>
 
-        {/* Desktop nav links — centered */}
-        <nav className="hidden md:flex items-center gap-8 absolute left-1/2 -translate-x-1/2">
-          {navLinks.map(link => (
-            <button
-              key={link.href}
-              onClick={() => router.push(link.href)}
-              className="text-sm font-medium transition-colors relative pb-1"
-              style={{ color: isActive(link.href) ? accentColor : "var(--text-muted)" }}
-            >
-              {link.label}
-              {isActive(link.href) && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full"
-                  style={{ backgroundColor: accentColor }} />
-              )}
-            </button>
-          ))}
-        </nav>
+        {/* Menu button (tablet / desktop) — sits next to the logo */}
+        <div ref={menuBtnRef} className="hidden md:flex items-center gap-2 ml-6 mr-auto min-w-0">
+          <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-medium transition-colors"
+            style={menuOpen
+              ? { borderColor: accentColor, color: accentColor, backgroundColor: `${accentColor}14` }
+              : { borderColor: "var(--border)", color: "var(--text)" }}>
+            <LayoutGrid size={15} />
+            Menu
+            <ChevronDown size={13} className="transition-transform" style={{ transform: menuOpen ? "rotate(180deg)" : "none" }} />
+          </button>
+          {currentLabel && <span className="text-sm truncate" style={{ color: "var(--text-muted)" }}>· {currentLabel}</span>}
+        </div>
 
         {/* Right side icons */}
         <div className="flex items-center gap-1 md:gap-2">
@@ -289,8 +314,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
-          {/* Help */}
-          <div className="relative" ref={helpRef}>
+          {/* Help (in the menu on phones) */}
+          <div className="relative hidden md:block" ref={helpRef}>
             <button onClick={() => setHelpOpen(v => !v)}
               className={iconBtn} style={{ borderColor: "var(--border)" }}
               aria-label="Help and support">
@@ -321,8 +346,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
-          {/* Settings */}
-          <div className="relative" ref={settingsRef}>
+          {/* Settings (theme lives in the menu on phones) */}
+          <div className="relative hidden md:block" ref={settingsRef}>
             <button onClick={() => setSettingsOpen(v => !v)}
               className={iconBtn} style={{ borderColor: "var(--border)" }}>
               <Settings size={15} className="text-zinc-400" />
@@ -418,37 +443,91 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
-          {/* Mobile hamburger */}
-          <button
-            onClick={() => setMobileOpen(v => !v)}
-            className="md:hidden flex items-center justify-center w-8 h-8 rounded-lg border transition-colors ml-1"
-            style={{ borderColor: "var(--border)" }}
-          >
-            {mobileOpen ? <X size={15} className="text-zinc-400" /> : <Menu size={15} className="text-zinc-400" />}
-          </button>
+          {/* Menu button (phones) */}
+          <div ref={menuBtnPhoneRef} className="md:hidden">
+            <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
+              className="flex items-center justify-center w-8 h-8 rounded-lg border transition-colors ml-1"
+              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#a1a1aa" }}>
+              {menuOpen ? <X size={15} /> : <LayoutGrid size={15} />}
+            </button>
+          </div>
 
         </div>
       </div>
 
-      {/* Mobile nav menu */}
-      {mobileOpen && (
-        <div className="md:hidden border-t" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
-          {navLinks.map(link => (
-            <button
-              key={link.href}
-              onClick={() => { router.push(link.href); setMobileOpen(false); }}
-              className="w-full flex items-center px-6 py-4 text-sm font-medium transition-colors"
-              style={{ color: isActive(link.href) ? accentColor : "var(--text)" }}
-              onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
-              onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
-            >
-              {link.label}
-              {isActive(link.href) && (
-                <span className="ml-2 w-1.5 h-1.5 rounded-full flex-shrink-0"
-                  style={{ backgroundColor: accentColor }} />
-              )}
-            </button>
-          ))}
+      {/* Main menu */}
+      {menuOpen && (
+        <div ref={menuRef} id="nokashi-main-menu" role="menu"
+          className="fixed left-3 right-3 top-16 md:absolute md:right-auto md:top-full md:mt-2 md:left-[var(--nk-menu-left)] md:w-80 rounded-xl overflow-hidden animate-fade-in z-50 flex flex-col"
+          style={{ ...dropdownStyle, maxHeight: "calc(100vh / var(--ui-zoom, 1) - 5rem)", ["--nk-menu-left" as string]: `${menuLeft}px` }}>
+          <div className="overflow-y-auto py-1.5">
+            {menuSections.map((sct, si) => (
+              <div key={si}>
+                {si === 2 && <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />}
+                {sct.title && (
+                  <p className="px-4 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>{sct.title}</p>
+                )}
+                {sct.items.map(it => {
+                  const active = isActive(it);
+                  return (
+                    <button key={it.href} role="menuitem" onClick={() => go(it)}
+                      className="w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors"
+                      style={{
+                        backgroundColor: active ? `${accentColor}14` : "transparent",
+                        borderLeft: `2px solid ${active ? accentColor : "transparent"}`,
+                      }}
+                      onMouseEnter={e => { if (!active) e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"; }}
+                      onMouseLeave={e => { if (!active) e.currentTarget.style.backgroundColor = "transparent"; }}
+                      title={it.locked ? `${it.label} is part of Pro and Studio — tap to see plans` : undefined}>
+                      <it.Icon size={17} style={{ color: it.color }} className="flex-shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium" style={{ color: active ? accentColor : "var(--text)" }}>{it.label}</span>
+                        {it.desc && <span className="block text-[11px] truncate" style={{ color: "var(--text-muted)" }}>{it.desc}</span>}
+                      </span>
+                      {it.locked && (
+                        <span className="flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md flex-shrink-0"
+                          style={{ backgroundColor: "#A78BFA22", color: "#A78BFA" }}>
+                          <Lock size={10} />Pro
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+
+            {/* Phones: help lives here (the bar only keeps bell + profile) */}
+            <div className="md:hidden">
+              <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />
+              <p className="px-4 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>Help</p>
+              {helpItems.slice(0, 3).concat(helpItems.filter(h => h.label === "Contact support")).map(({ href, label, Icon }) => (
+                <button key={href} role="menuitem" onClick={() => { setMenuOpen(false); router.push(href); }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-left" style={{ color: "var(--text)" }}>
+                  <Icon size={16} style={{ color: "var(--text-muted)" }} className="flex-shrink-0" />{label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Appearance — dark / light switch */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3 flex-shrink-0" style={{ borderTop: "1px solid var(--border)" }}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>Appearance</span>
+            <div className="flex rounded-lg p-0.5" role="radiogroup" aria-label="Theme" style={{ backgroundColor: "var(--background)", border: "1px solid var(--border)" }}>
+              {([
+                { dark: false, label: "Light", Icon: Sun },
+                { dark: true, label: "Dark", Icon: Moon },
+              ] as const).map(opt => {
+                const on = isDarkMode === opt.dark;
+                return (
+                  <button key={opt.label} role="radio" aria-checked={on} onClick={() => { if (!on) toggleTheme(); }}
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors"
+                    style={on ? { backgroundColor: accentColor, color: "#0a0a0a" } : { color: "var(--text-muted)" }}>
+                    <opt.Icon size={13} />{opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>
