@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, type LucideIcon } from "lucide-react";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -158,7 +158,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   }, []);
 
   // ── Main menu ── order agreed with the owner: Home · Create · Workspace.
-  // Pro features (Take control, DeMixer, Generate instruments, DAW) need Pro or
+  // Pro features (Take control, DeMixer, Vocal Surgeon, Generate instruments, DAW) need Pro or
   // Studio (admin & super_user always unlocked). Locked items open Upgrade;
   // for Pro users they wear a gold "Pro" badge instead.
   type MenuItem = { href: string; label: string; desc: string; Icon: LucideIcon; color: string; locked?: boolean; pro?: boolean; match?: (p: string) => boolean };
@@ -170,6 +170,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4", locked, pro: true },
       { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked, pro: true },
       { href: "/projects/compare", label: "Mix Doctor", desc: "Rate and fix your mix against a reference", Icon: Stethoscope, color: "#FF6B4A" },
+      { href: "/projects/vocal-surgeon", label: "Vocal Surgeon", desc: "Fix vocal timing and pitch", Icon: MicVocal, color: "#F43F5E", locked, pro: true },
       { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA", locked, pro: true },
     ] },
     { title: "Workspace", items: [

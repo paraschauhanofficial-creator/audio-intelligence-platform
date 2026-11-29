@@ -10,23 +10,30 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { GitCompareArrows, Stethoscope, Upload, Loader2, RefreshCw, Music2, Disc3, ArrowUpRight, ArrowDownRight, Minus, Trash2, Lightbulb } from "lucide-react";
+import { GitCompareArrows, Stethoscope, BadgeCheck, History, Upload, Loader2, RefreshCw, Music2, Disc3, ArrowUpRight, ArrowDownRight, Minus, Trash2, Lightbulb } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { analyzeTrack, BANDS, WIDTH_BANDS, type TrackProfile } from "@/intelligence/compare/analyze";
 import { compareTracks, CATEGORY_LABEL, type Category, type Comparison } from "@/intelligence/compare/compare";
+import { industryCheck, INDUSTRY_LABEL, type IndustryCategory, type IndustryCheck } from "@/intelligence/compare/industry";
 
 const ACCENT = "#FF6B4A";
 const REF = "#14D8C4";
 const MINE = "#00B7FF";
 const STORE = "nokashi-compare-v1";
 
-interface Attempt { profile: TrackProfile; result: Comparison }
+interface Attempt { profile: TrackProfile; result: Comparison; /** stable version number (kept when old versions roll off) */ v?: number }
 interface Saved { ref: TrackProfile; attempts: Attempt[] }
 
 const fmt = (v: number | null | undefined, d = 1) => (v == null || !Number.isFinite(v) ? "—" : `${v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}`);
 const fmtDelta = (v: number, d = 1) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v).toFixed(d)}`;
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const scoreColor = (s: number) => (s >= 8 ? "#22C55E" : s >= 6 ? "#F59E0B" : "#EF4444");
+const IND = "#F0A500";
+const fmtWhen = (iso?: string) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(+d) ? "" : d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
 
 async function decode(file: File): Promise<AudioBuffer> {
   const ctx = new AudioContext();
@@ -64,10 +71,10 @@ function DropCard({ label, hint, color, file, profile, onPick, disabled }: {
   );
 }
 
-function Ring({ value }: { value: number }) {
+function Ring({ value, small = false }: { value: number; small?: boolean }) {
   const r = 52, c = 2 * Math.PI * r, col = scoreColor(value);
   return (
-    <svg viewBox="0 0 130 130" className="w-32 h-32 sm:w-36 sm:h-36 shrink-0" role="img" aria-label={`Rating ${value} out of 10`}>
+    <svg viewBox="0 0 130 130" className={small ? "w-20 h-20 shrink-0" : "w-32 h-32 sm:w-36 sm:h-36 shrink-0"} role="img" aria-label={`Rating ${value} out of 10`}>
       <circle cx="65" cy="65" r={r} fill="none" stroke="var(--border)" strokeWidth="10" />
       <circle cx="65" cy="65" r={r} fill="none" stroke={col} strokeWidth="10" strokeLinecap="round"
         strokeDasharray={`${(value / 10) * c} ${c}`} transform="rotate(-90 65 65)" />
@@ -125,6 +132,33 @@ function LoudnessCurves({ refTrack: ref, mine }: { refTrack: TrackProfile; mine:
   );
 }
 
+/** One industry measure: shaded commercial range, your marker, reference tick. */
+function Gauge({ c, refCheck }: { c: IndustryCheck; refCheck?: IndustryCheck }) {
+  const span = c.max - c.min, pos = (v: number) => `${Math.max(0, Math.min(100, ((v - c.min) / span) * 100))}%`;
+  const col = c.status === "in" ? "#22C55E" : c.status === "near" ? "#F59E0B" : "#EF4444";
+  const isBool = c.label.startsWith("Mono low end");
+  const show = (v: number) => (isBool ? (v ? "Yes" : "No") : `${fmt(v, c.unit === "" ? 2 : 1)}${c.unit ? ` ${c.unit}` : ""}`);
+  return (
+    <div className="rounded-xl p-3" style={{ backgroundColor: "var(--card)" }}>
+      <div className="flex items-baseline gap-2 mb-2">
+        <span className="text-sm font-semibold flex-1 min-w-0 truncate">{c.label}</span>
+        <span className="text-sm font-mono" style={{ color: col }}>{show(c.value)}</span>
+      </div>
+      {!isBool && (
+        <div className="relative h-2 rounded-full mb-1" style={{ backgroundColor: "var(--surface)" }}>
+          <div className="absolute top-0 bottom-0 rounded-full" style={{ left: pos(c.lo), width: `calc(${pos(c.hi)} - ${pos(c.lo)})`, backgroundColor: "#22C55E", opacity: 0.35 }} />
+          {refCheck && <div className="absolute -top-1 w-0.5 h-4 rounded" style={{ left: pos(refCheck.value), backgroundColor: REF }} title={`Reference: ${show(refCheck.value)}`} />}
+          <div className="absolute -top-1 w-3 h-4 rounded-sm -translate-x-1/2 border-2" style={{ left: pos(c.value), backgroundColor: col, borderColor: "var(--surface)" }} />
+        </div>
+      )}
+      {!isBool && <div className="flex justify-between text-[10px] font-mono mb-1.5" style={{ color: "var(--text-muted)" }}>
+        <span>{c.min}</span><span>standard {c.lo} … {c.hi}{c.unit ? ` ${c.unit}` : ""}</span><span>{c.max}</span>
+      </div>}
+      <p className="text-xs" style={{ color: "var(--text-muted)" }}>{c.note}</p>
+    </div>
+  );
+}
+
 export default function ComparePage() {
   const router = useRouter();
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -133,6 +167,8 @@ export default function ComparePage() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const reupload = useRef<HTMLInputElement>(null);
+  // which version is on screen (null = the newest)
+  const [viewIdx, setViewIdx] = useState<number | null>(null);
 
   useEffect(() => {
     try { const raw = localStorage.getItem(STORE); if (raw) setSaved(JSON.parse(raw)); } catch { /* ignore */ } // eslint-disable-line react-hooks/set-state-in-effect
@@ -144,8 +180,10 @@ export default function ComparePage() {
 
   const ref = saved?.ref ?? null;
   const attempts = saved?.attempts ?? [];
-  const latest = attempts[attempts.length - 1] ?? null;
-  const prev = attempts.length > 1 ? attempts[attempts.length - 2] : null;
+  const verOf = (a: Attempt, i: number) => a.v ?? i + 1;
+  const sel = viewIdx != null && viewIdx < attempts.length ? viewIdx : attempts.length - 1;
+  const latest = attempts[sel] ?? null;
+  const prev = sel > 0 ? attempts[sel - 1] : null;
 
   const analyse = async (file: File, label: string) => {
     setBusy(`Analysing ${label}…`);
@@ -165,19 +203,25 @@ export default function ComparePage() {
       setBusy("Comparing…");
       const result = compareTracks(r, mine);
       const sameRef = saved?.ref && saved.ref.name === r.name && saved.ref.duration === r.duration;
-      const list = sameRef ? [...attempts, { profile: mine, result }] : [{ profile: mine, result }];
+      const nextV = sameRef && attempts.length ? verOf(attempts[attempts.length - 1], attempts.length - 1) + 1 : 1;
+      const list = sameRef ? [...attempts, { profile: mine, result, v: nextV }] : [{ profile: mine, result, v: 1 }];
       persist({ ref: r, attempts: list.slice(-10) });
+      setViewIdx(null);
       setRefFile(null); setMixFile(null);
       setTimeout(() => document.getElementById("results")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error(e);
-      setError(`Couldn't read that file (${e?.message ?? "unknown error"}). Try WAV, MP3, FLAC or M4A.`);
+      setError(`Couldn't read that file (${e instanceof Error ? e.message : "unknown error"}). Try WAV, MP3, FLAC or M4A.`);
     } finally { setBusy(""); }
   };
 
   const canRun = !busy && (!!refFile || !!ref) && !!mixFile;
   const L = latest?.profile, R = ref, C = latest?.result;
   const trend = latest && prev ? latest.result.rating - prev.result.rating : null;
+  const ind = L ? industryCheck(L) : null, refInd = R ? industryCheck(R) : null;
+  const indPrev = prev ? industryCheck(prev.profile) : null;
+  const isNewest = sel === attempts.length - 1;
+  const selV = latest ? verOf(latest, sel) : 0, prevV = prev ? verOf(prev, sel - 1) : 0, totalV = attempts.length ? verOf(attempts[attempts.length - 1], attempts.length - 1) : 0;
 
   const rows: { label: string; r: string; m: string; d?: string; good?: boolean | null }[] = L && R ? [
     { label: "Integrated loudness", r: `${fmt(R.integrated)} LUFS`, m: `${fmt(L.integrated)} LUFS`, d: `${fmtDelta(L.integrated - R.integrated)} LU`, good: Math.abs(L.integrated - R.integrated) <= 0.5 },
@@ -216,7 +260,7 @@ export default function ComparePage() {
         <section className="grid md:grid-cols-2 gap-3 md:gap-4 mb-4">
           <DropCard label="Reference song" hint="A released track in the sound you want" color={REF}
             file={refFile} profile={refFile ? null : ref} onPick={f => setRefFile(f)} disabled={!!busy} />
-          <DropCard label="Your mix" hint="Your mix or master (WAV is best)" color={MINE}
+          <DropCard label="Your mix" hint={ref && attempts.length ? `Your next upload becomes version ${totalV + 1}` : "Your mix or master (WAV is best)"} color={MINE}
             file={mixFile} profile={null} onPick={f => setMixFile(f)} disabled={!!busy} />
         </section>
         <div className="flex flex-wrap items-center gap-3 mb-8">
@@ -239,16 +283,39 @@ export default function ComparePage() {
         {/* Results */}
         {L && R && C && (
           <div id="results" className="flex flex-col gap-4 md:gap-5 scroll-mt-4">
+            <section className="rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3" style={{ backgroundColor: `${ACCENT}10`, border: `1px solid ${ACCENT}55` }} aria-live="polite">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <History size={18} style={{ color: ACCENT }} className="shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: ACCENT }}>
+                    Now comparing · version {selV} of {totalV}{isNewest ? " (latest upload)" : ""}
+                  </p>
+                  <p className="text-sm font-semibold truncate"><span style={{ color: MINE }}>{L.name}</span><span style={{ color: "var(--text-muted)" }}> against </span><span style={{ color: REF }}>{R.name}</span></p>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>Uploaded {fmtWhen(L.analysedAt)}{!isNewest && <> · <button className="underline" onClick={() => setViewIdx(null)}>show the latest</button></>}</p>
+                </div>
+              </div>
+              {attempts.length > 1 && (
+                <div role="radiogroup" aria-label="Choose a version to view" className="flex flex-wrap gap-1.5">
+                  {attempts.map((a, i) => (
+                    <button key={i} role="radio" aria-checked={i === sel} onClick={() => setViewIdx(i)} title={a.profile.name}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border"
+                      style={i === sel ? { backgroundColor: ACCENT, borderColor: ACCENT, color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
+                      V{verOf(a, i)} · {a.result.rating.toFixed(1)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
             <section className="rounded-2xl p-4 sm:p-6 grid lg:grid-cols-[auto_1fr] gap-5 items-center" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
               <div className="flex items-center gap-4">
                 <Ring value={C.rating} />
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: ACCENT }}>Your mix · version {attempts.length}</p>
+                  <p className="text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: ACCENT }}>Match to reference · version {selV}</p>
                   <p className="text-base sm:text-lg font-semibold">{C.verdict}</p>
                   {trend != null && (
                     <p className="text-xs flex items-center gap-1 mt-1" style={{ color: trend > 0.05 ? "#22C55E" : trend < -0.05 ? "#EF4444" : "var(--text-muted)" }}>
                       {trend > 0.05 ? <ArrowUpRight size={14} /> : trend < -0.05 ? <ArrowDownRight size={14} /> : <Minus size={14} />}
-                      {fmtDelta(trend)} vs version {attempts.length - 1}
+                      {fmtDelta(trend)} vs version {prevV}
                     </p>
                   )}
                   <input ref={reupload} type="file" accept="audio/*,.wav,.mp3,.flac,.aiff,.aif,.m4a,.ogg" className="hidden"
@@ -273,6 +340,42 @@ export default function ComparePage() {
                 ))}
               </div>
             </section>
+
+            {ind && (
+              <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
+                <div className="grid lg:grid-cols-[auto_1fr] gap-5 items-center mb-5">
+                  <div className="flex items-center gap-4">
+                    <Ring value={ind.rating} />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: IND }}><BadgeCheck size={14} />Industry standard · version {selV}</p>
+                      <p className="text-base sm:text-lg font-semibold">{ind.verdict}</p>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Your track on its own against commercial release norms — no reference needed.</p>
+                      {indPrev && (() => { const d = ind.rating - indPrev.rating; return (
+                        <p className="text-xs flex items-center gap-1 mt-1" style={{ color: d > 0.05 ? "#22C55E" : d < -0.05 ? "#EF4444" : "var(--text-muted)" }}>
+                          {d > 0.05 ? <ArrowUpRight size={14} /> : d < -0.05 ? <ArrowDownRight size={14} /> : <Minus size={14} />}{fmtDelta(d)} vs version {prevV}
+                        </p>); })()}
+                      {refInd && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Reference scores <span className="font-mono font-semibold" style={{ color: REF }}>{refInd.rating.toFixed(1)}</span> on the same scale.</p>}
+                    </div>
+                  </div>
+                  <div className="grid gap-2.5">
+                    {(Object.keys(INDUSTRY_LABEL) as IndustryCategory[]).map(c => (
+                      <div key={c} className="grid grid-cols-[8.5rem_1fr_2.5rem] sm:grid-cols-[10rem_1fr_3rem] items-center gap-3">
+                        <span className="text-xs sm:text-sm" style={{ color: "var(--text-muted)" }}>{INDUSTRY_LABEL[c]}</span>
+                        <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
+                          <div className="h-full rounded-full" style={{ width: `${ind.scores[c] * 10}%`, backgroundColor: scoreColor(ind.scores[c]) }} />
+                        </div>
+                        <span className="text-sm font-mono text-right" style={{ color: scoreColor(ind.scores[c]) }}>{ind.scores[c].toFixed(1)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <h3 className="text-sm font-bold mb-1">Where your track lies</h3>
+                <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>Green band = where commercial releases sit (genre-neutral). Coloured marker = your mix; thin teal line = the reference.</p>
+                <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {ind.checks.map(c => <Gauge key={c.label} c={c} refCheck={refInd?.checks.find(k => k.label === c.label)} />)}
+                </div>
+              </section>
+            )}
 
             {/* Fixes */}
             <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
@@ -353,15 +456,20 @@ export default function ComparePage() {
               <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
                 <h2 className="text-lg font-bold mb-3">Your versions</h2>
                 <div className="flex flex-col gap-2">
+                  <div className="hidden sm:flex items-center gap-3 text-[10px] uppercase tracking-wider px-2" style={{ color: "var(--text-muted)" }}>
+                    <span className="w-20 shrink-0">Version</span><span className="flex-1">Match to reference</span><span className="w-10 text-right">/10</span><span className="w-16 text-right">Industry</span><span className="w-48">File</span>
+                  </div>
                   {attempts.map((a, i) => (
-                    <div key={i} className="flex items-center gap-3 text-sm">
-                      <span className="w-20 shrink-0" style={{ color: "var(--text-muted)" }}>Version {i + 1}</span>
+                    <button key={i} onClick={() => setViewIdx(i)} aria-current={i === sel}
+                      className="flex items-center gap-3 text-sm text-left rounded-lg px-2 py-1.5" style={{ backgroundColor: i === sel ? `${ACCENT}18` : "transparent", outline: i === sel ? `1px solid ${ACCENT}66` : "none" }}>
+                      <span className="w-20 shrink-0" style={{ color: i === sel ? ACCENT : "var(--text-muted)" }}>Version {verOf(a, i)}{i === sel ? " ●" : ""}</span>
                       <div className="flex-1 h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
                         <div className="h-full rounded-full" style={{ width: `${a.result.rating * 10}%`, backgroundColor: scoreColor(a.result.rating) }} />
                       </div>
                       <span className="font-mono w-10 text-right" style={{ color: scoreColor(a.result.rating) }}>{a.result.rating.toFixed(1)}</span>
+                      <span className="font-mono w-16 text-right text-xs" style={{ color: IND }}>{industryCheck(a.profile).rating.toFixed(1)}</span>
                       <span className="hidden sm:block text-xs truncate w-48" style={{ color: "var(--text-muted)" }}>{a.profile.name}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </section>

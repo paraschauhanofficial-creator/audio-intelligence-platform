@@ -6,16 +6,17 @@ import { useEffect, useState, useRef } from "react";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
 import { supabase } from "@/lib/supabase";
-import { Lock, Crown, Sparkles, SlidersHorizontal, AudioWaveform, Stethoscope, Piano, SlidersVertical, ArrowRight, type LucideIcon } from "lucide-react";
+import { Lock, Crown, Sparkles, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, ArrowRight, type LucideIcon } from "lucide-react";
 
 const CARD_ICONS: Record<string, LucideIcon> = {
-  ai: Sparkles, producer: SlidersHorizontal, decoder: AudioWaveform, compare: Stethoscope, instruments: Piano, daw: SlidersVertical,
+  ai: Sparkles, producer: SlidersHorizontal, decoder: AudioWaveform, compare: Stethoscope, vocal: MicVocal, instruments: Piano, daw: SlidersVertical,
 };
 const CARD_TAGS: Record<string, string[]> = {
   ai: ["Auto mix", "Auto master", "−14 LUFS"],
   producer: ["AI mix", "Full DAW", "Your edits"],
   decoder: ["6 stems", "MIDI", "ZIP"],
   compare: ["Rating /10", "Fix list", "Re-check"],
+  vocal: ["Timing", "Pitch", "A/B"],
   instruments: ["Piano", "Guitar", "Tabla"],
   daw: ["Faders", "Comp + EQ", "LUFS meter"],
 };
@@ -67,6 +68,16 @@ const CARDS: HomeCard[] = [
     color: "#FF6B4A",
     href: "/projects/compare",
     active: true,
+  },
+  {
+    id: "vocal",
+    title: "Vocal Surgeon",
+    subtitle: "Timing & Pitch",
+    description: "Lock a vocal to the beat or a guide take, then tune every note in key — check the before/after, adjust any word or note by hand, and export.",
+    color: "#F43F5E",
+    href: "/projects/vocal-surgeon",
+    active: true,
+    pro: true,
   },
   {
   id: "instruments",
