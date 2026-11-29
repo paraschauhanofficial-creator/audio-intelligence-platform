@@ -79,10 +79,12 @@ const TESTS: Record<EngineId, Test> = {
   },
   "stem-analysis": async () => {
     const { analyzeStem } = await import("@/intelligence/stems/stemsAnalyzer");
-    const s = sine(SR * 5, 997, 0.1);
-    const r = (await analyzeStem(wavFile([s, s], "selftest-sine.wav"), false)) as unknown as Record<string, number>;
+    // a drum loop (not a pure tone) so the stem's tempo detector has beats to find
+    const { integratedLufs } = await import("@/intelligence/loudness/bs1770");
+    const x = loop(120, 8), expect = integratedLufs([x, x], SR);
+    const r = (await analyzeStem(wavFile([x, x], "selftest-loop.wav"), false)) as unknown as Record<string, number>;
     const lufs = Number(r.integratedLufs ?? r.integrated_lufs ?? r.lufs ?? NaN);
-    return { ok: Number.isFinite(lufs) && Math.abs(lufs + 20) < 1, detail: `sine at −20 dBFS → ${Number.isFinite(lufs) ? lufs.toFixed(1) : "—"} LUFS` };
+    return { ok: Number.isFinite(lufs) && Math.abs(lufs - expect) < 1, detail: `drum loop → ${Number.isFinite(lufs) ? lufs.toFixed(1) : "—"} LUFS (expect ${expect.toFixed(1)})${r.tempo ? ` · ${r.tempo} BPM` : ""}` };
   },
   mixing: async () => {
     const { mixStemsWithDecisions } = await import("@/intelligence/mixer");

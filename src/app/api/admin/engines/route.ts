@@ -9,9 +9,18 @@ import { ENGINES, ENGINE_IDS, type EngineId } from "@/lib/engines";
 
 const supabaseAdmin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 
+// verified admin tokens, remembered for 60 s so each 5 s poll skips two round trips
+const verified = new Map<string, number>();
 async function verifyAdmin(req: Request) {
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
   if (!token) return null;
+  const until = verified.get(token);
+  if (until && until > Date.now()) return { id: "cached" };
+  const user = await checkAdmin(token);
+  if (user) { verified.set(token, Date.now() + 60_000); if (verified.size > 50) verified.clear(); }
+  return user;
+}
+async function checkAdmin(token: string) {
   const { data: { user }, error } = await supabaseAdmin.auth.getUser(token);
   if (error || !user) return null;
   const { data: profile } = await supabaseAdmin.from("profiles").select("role").eq("id", user.id).single();
@@ -29,14 +38,17 @@ export async function GET(req: Request) {
   if (!(await verifyAdmin(req))) return Response.json({ error: "Unauthorized" }, { status: 403 });
   const now = Date.now(), since = new Date(now - 24 * 3600_000).toISOString();
 
-  const runsQ = await supabaseAdmin.from("engine_runs")
-    .select("engine,status,user_id,started_at,heartbeat_at,ended_at,wall_ms,busy_ms,audio_sec,cores,threads,error")
-    .gte("started_at", since).order("started_at", { ascending: false }).limit(20000);
+  // both queries at once — the dashboard polls every 5 s
+  const [runsQ, settingsQ] = await Promise.all([
+    supabaseAdmin.from("engine_runs")
+      .select("engine,status,user_id,started_at,heartbeat_at,ended_at,wall_ms,busy_ms,audio_sec,cores,threads,error")
+      .gte("started_at", since).order("started_at", { ascending: false }).limit(20000),
+    supabaseAdmin.from("engine_settings").select("engine,capacity"),
+  ]);
   if (runsQ.error) {
     const missing = /relation|does not exist|schema cache/i.test(runsQ.error.message);
     return Response.json({ setupRequired: missing, error: runsQ.error.message }, { status: missing ? 200 : 500 });
   }
-  const settingsQ = await supabaseAdmin.from("engine_settings").select("engine,capacity");
   const capacity: Record<string, number> = {};
   for (const e of ENGINES) capacity[e.id] = e.defaultCapacity;
   for (const r of settingsQ.data ?? []) if (r.capacity > 0) capacity[r.engine] = r.capacity;
