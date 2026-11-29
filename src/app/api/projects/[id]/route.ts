@@ -7,7 +7,7 @@
 //   • stems                     (project_stems.file_path)
 //   • master + reference mix    (projects.master_file_path / reference_mix_path)
 //   • anything left in the project's folders, incl. older masters
-//     ({user}/stems/{id}/, {user}/decoder/{id}/, {user}/masters/{id}-*)
+//     ({user}/stems/{id}/, {user}/decoder/{id}/, {user}/vocal/{id}/, {user}/masters/{id}-*)
 // Then deletes the rows in project_stems, project_files and projects.
 // usage_events rows are KEPT but unlinked (project_id → null): they are this
 // month's egress history, so deleting a project can't reset the usage meter.
@@ -49,7 +49,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 
   // 2. Sweep the project's folders for anything not recorded in a table
   for (const bucket of BUCKETS) {
-    for (const folder of [`${userId}/stems/${id}`, `${userId}/decoder/${id}`]) {
+    for (const folder of [`${userId}/stems/${id}`, `${userId}/decoder/${id}`, `${userId}/vocal/${id}`]) {
       const { data: listed } = await admin.storage.from(bucket).list(folder, { limit: 1000 });
       for (const f of listed ?? []) if (f.name) paths.add(`${folder}/${f.name}`);
     }

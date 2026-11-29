@@ -75,7 +75,8 @@ function ProjectCard({
   const isStems = project.workflow === "ai_assisted_stems" || project.workflow === "producer_mode_stems";
   const isProducer = project.workflow === "producer_mode" || project.workflow === "producer_mode_stems";
   const isDecoder = project.workflow === "decoder";
-  const tagColor = isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
+  const isVocal = project.workflow === "vocal_surgeon";
+  const tagColor = isVocal ? "#F43F5E" : isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
 
   return (
     <div
@@ -119,7 +120,7 @@ function ProjectCard({
             border: `1px solid ${tagColor}40`,
           }}
         >
-          {isDecoder ? "DeMixed" : isStems ? "Stems" : "Mix"}
+          {isVocal ? "Vocals" : isDecoder ? "DeMixed" : isStems ? "Stems" : "Mix"}
         </span>
 
         {/* Stage badge */}
@@ -156,7 +157,7 @@ function ProjectCard({
 
         {/* Open Project — /projects/[id], except Decoder songs which open in the Decoder */}
         <button
-          onClick={() => router.push(isDecoder ? `/projects/decoder?project=${project.id}` : `/projects/${project.id}`)}
+          onClick={() => router.push(isVocal ? `/projects/vocal-surgeon?project=${project.id}` : isDecoder ? `/projects/decoder?project=${project.id}` : `/projects/${project.id}`)}
           className="w-full py-2 rounded-xl text-xs font-semibold transition-all duration-200"
           style={{
             backgroundColor: accentColor + "15",
@@ -371,6 +372,7 @@ export default function ProjectsListPage() {
     p => p.workflow === "producer_mode" || p.workflow === "producer_mode_stems"
   );
   const decoderProjects = projects.filter(p => p.workflow === "decoder");
+  const vocalProjects = projects.filter(p => p.workflow === "vocal_surgeon");
   const removeProject = (id: string) => setProjects(prev => prev.filter(p => p.id !== id));
 
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
@@ -549,6 +551,16 @@ export default function ProjectsListPage() {
               onDeleted={removeProject}
               emptyHref="/projects/decoder"
               emptyText="DeMix your first track into stems"
+            />
+            <ProjectRow
+              title="Vocal Surgeon"
+              subtitle="Timing + pitch"
+              accentColor="#F43F5E"
+              projects={vocalProjects}
+              isDarkMode={isDarkMode}
+              onDeleted={removeProject}
+              emptyHref="/projects/vocal-surgeon"
+              emptyText="Save a Vocal Surgeon session to see it here"
             />
           </>
         )}

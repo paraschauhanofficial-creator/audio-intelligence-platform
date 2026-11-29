@@ -54,6 +54,8 @@ export interface SongContext {
   gridSource: "reference" | "typed" | "vocals" | null;
   tempoConfidence: number;
   refVocal: AudioBuffer | null;
+  /** the separated singer as a file (saved with the project so it's never separated twice) */
+  refVocalBlob: Blob | null;
   refTrack: PitchTrack | null;
   refFeat: Features | null;
   refOnsets: number[];
@@ -78,11 +80,12 @@ async function decodeAt(blob: Blob, sr: number): Promise<AudioBuffer> {
 
 // ── reference vocal (DeMixer) ──
 const CACHE = "nokashi-vocal-ref-v1";
-const cacheKey = (f: File) => `/vocal-ref/${encodeURIComponent(f.name)}-${f.size}-${f.lastModified}`;
+/** Saved projects pass their storage path so the cache survives re-opening (a re-built File has a new lastModified). */
+const cacheKey = (f: File, key?: string) => (key ? `/vocal-ref/path/${encodeURIComponent(key)}` : `/vocal-ref/${encodeURIComponent(f.name)}-${f.size}-${f.lastModified}`);
 
 /** True when this reference's vocal is already separated on this device. */
-export async function referenceVocalCached(file: File): Promise<boolean> {
-  try { return !!(await (await caches.open(CACHE)).match(cacheKey(file))); } catch { return false; }
+export async function referenceVocalCached(file: File, key?: string): Promise<boolean> {
+  try { return !!(await (await caches.open(CACHE)).match(cacheKey(file, key))); } catch { return false; }
 }
 
 /**
@@ -90,49 +93,59 @@ export async function referenceVocalCached(file: File): Promise<boolean> {
  * model cached after the first use). Cached per file, so re-runs are instant.
  * Returns null when the reference has no vocal (an instrumental/beat).
  */
-export async function separateReferenceVocal(file: File, sr: number, progress: (done: number, total: number, stage: string) => void): Promise<AudioBuffer | null> {
+export async function separateReferenceVocal(file: File, sr: number, progress: (done: number, total: number, stage: string) => void, key?: string): Promise<{ buf: AudioBuffer; blob: Blob } | null> {
   let cache: Cache | null = null;
   try { cache = await caches.open(CACHE); } catch { /* private mode */ }
-  const hit = await cache?.match(cacheKey(file));
+  const hit = await cache?.match(cacheKey(file, key));
   if (hit) {
     if (hit.headers.get("x-none") === "1") return null;
-    return decodeAt(await hit.blob(), sr);
+    const blob = await hit.blob();
+    return { buf: await decodeAt(blob, sr), blob };
   }
   const { left, right } = await decodeForEngine(file);
   const stems = await separateInBrowser(left, right, "wav", p => progress(p.done, p.total, p.stage));
   const v = stems.find(s => s.key === "vocals");
   if (!v || v.silent || v.peak < 0.03) {
-    await cache?.put(cacheKey(file), new Response(new Blob([]), { headers: { "x-none": "1" } }));
+    await cache?.put(cacheKey(file, key), new Response(new Blob([]), { headers: { "x-none": "1" } }));
     return null;
   }
-  await cache?.put(cacheKey(file), new Response(v.blob, { headers: { "content-type": "audio/wav" } }));
-  return decodeAt(v.blob, sr);
+  await cache?.put(cacheKey(file, key), new Response(v.blob, { headers: { "content-type": "audio/wav" } }));
+  return { buf: await decodeAt(v.blob, sr), blob: v.blob };
 }
 
 // ── song analysis ──
 export async function analyseSong(o: {
   sr: number;
-  reference: { file: File; buf: AudioBuffer } | null;
+  reference: { file: File; buf: AudioBuffer; key?: string } | null;
   referenceHasSinger: boolean;
+  /** separated singer from a saved project (skips the DeMixer) */
+  savedRefVocal?: Blob | null;
   guide: AudioBuffer | null;
   takes: { buf: AudioBuffer; role: Role }[];
   bpm?: number;
   manualKey?: { tonic: number; scale: ScaleId } | null;
   progress: Progress;
 }): Promise<SongContext> {
-  const ctx: SongContext = { sr: o.sr, grid: null, gridSource: null, tempoConfidence: 0, refVocal: null, refTrack: null, refFeat: null, refOnsets: [], guideOnsets: [], guideFeat: null, key: { tonic: 0, scale: "major", source: "vocals", confidence: 0 } };
+  const ctx: SongContext = { sr: o.sr, grid: null, gridSource: null, tempoConfidence: 0, refVocal: null, refVocalBlob: null, refTrack: null, refFeat: null, refOnsets: [], guideOnsets: [], guideFeat: null, key: { tonic: 0, scale: "major", source: "vocals", confidence: 0 } };
   const lead = o.takes.find(t => t.role === "lead") ?? o.takes[0];
 
   // 1. reference singer
   if (o.reference && o.referenceHasSinger) {
-    const cached = await referenceVocalCached(o.reference.file);
-    o.progress(cached ? "Loading the reference singer…" : "Downloading the DeMixer model (once per device)…", 0.02);
-    try {
-      ctx.refVocal = await separateReferenceVocal(o.reference.file, o.sr, (done, total, stage) =>
-        o.progress(stage === "model" ? "Downloading the DeMixer model (once per device)…" : `Separating the reference singer… part ${Math.min(done + 1, total)} of ${total}`, 0.02 + (stage === "separate" && total ? (done / total) * 0.58 : 0)));
-    } catch (e) {
-      // carry on with tempo/key from the mix — the takes still get fixed
-      ctx.refVocalError = e instanceof Error ? e.message : String(e);
+    if (o.savedRefVocal && o.savedRefVocal.size > 0) {
+      o.progress("Loading the reference singer…", 0.05);
+      ctx.refVocalBlob = o.savedRefVocal;
+      ctx.refVocal = await decodeAt(o.savedRefVocal, o.sr);
+    } else {
+      const cached = await referenceVocalCached(o.reference.file, o.reference.key);
+      o.progress(cached ? "Loading the reference singer…" : "Downloading the DeMixer model (once per device)…", 0.02);
+      try {
+        const r = await separateReferenceVocal(o.reference.file, o.sr, (done, total, stage) =>
+          o.progress(stage === "model" ? "Downloading the DeMixer model (once per device)…" : `Separating the reference singer… part ${Math.min(done + 1, total)} of ${total}`, 0.02 + (stage === "separate" && total ? (done / total) * 0.58 : 0)), o.reference.key);
+        if (r) { ctx.refVocal = r.buf; ctx.refVocalBlob = r.blob; }
+      } catch (e) {
+        // carry on with tempo/key from the mix — the takes still get fixed
+        ctx.refVocalError = e instanceof Error ? e.message : String(e);
+      }
     }
     if (ctx.refVocal) {
       o.progress("Reading the reference singer's melody…", 0.62);

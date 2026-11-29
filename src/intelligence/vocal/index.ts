@@ -8,3 +8,4 @@ export * from "./timing";
 export * from "./analysis";
 export { monoOf } from "./fft";
 export * from "./session";
+export * from "./store";
