@@ -5,7 +5,19 @@ import { useEffect, useState, useRef } from "react";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
 import { supabase } from "@/lib/supabase";
-import { Lock, Crown } from "lucide-react";
+import { Lock, Crown, Sparkles, SlidersHorizontal, AudioWaveform, Stethoscope, Piano, SlidersVertical, ArrowRight, type LucideIcon } from "lucide-react";
+
+const CARD_ICONS: Record<string, LucideIcon> = {
+  ai: Sparkles, producer: SlidersHorizontal, decoder: AudioWaveform, compare: Stethoscope, instruments: Piano, daw: SlidersVertical,
+};
+const CARD_TAGS: Record<string, string[]> = {
+  ai: ["Auto mix", "Auto master", "−14 LUFS"],
+  producer: ["AI mix", "Full DAW", "Your edits"],
+  decoder: ["6 stems", "MIDI", "ZIP"],
+  compare: ["Rating /10", "Fix list", "Re-check"],
+  instruments: ["Piano", "Guitar", "Tabla"],
+  daw: ["Faders", "Comp + EQ", "LUFS meter"],
+};
 import { Swiper, SwiperSlide } from "swiper/react";
 import { EffectCoverflow, Navigation, Pagination } from "swiper/modules";
 import "swiper/css";
@@ -282,16 +294,16 @@ export default function ProjectsPage() {
 
         {/* Heading */}
         <div
-          className="text-center mb-8 px-4"
+          className="text-center mb-10 md:mb-12 px-4"
           style={{
             transform: `translate(${parallax.x * 0.3}px, ${parallax.y * 0.3}px)`,
             transition: "transform 0.2s ease-out",
           }}
         >
-          <h2 className="text-3xl font-bold mb-2" style={{ color: textColor }}>
+          <h2 className="text-3xl md:text-4xl xl:text-5xl font-bold mb-3 tracking-tight" style={{ color: textColor }}>
             Welcome Back
           </h2>
-          <p className="text-sm" style={{ color: mutedColor }}>
+          <p className="text-sm md:text-base" style={{ color: mutedColor }}>
             Choose how you want to create today.
           </p>
         </div>
@@ -302,23 +314,20 @@ export default function ProjectsPage() {
             .swiper-button-prev,
             .swiper-button-next {
               color: ${mutedColor};
-              background: ${isDarkMode ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)"};
-              border: 1px solid ${isDarkMode ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.1)"};
-              width: 32px;
-              height: 32px;
+              background: ${isDarkMode ? "rgba(17,24,39,0.7)" : "rgba(255,255,255,0.6)"};
+              border: 1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"};
+              backdrop-filter: blur(8px);
+              width: 44px;
+              height: 44px;
               border-radius: 50%;
               top: 50%;
               transform: translateY(-50%);
             }
-            .swiper-button-prev {
-              left: 8px;
-            }
-            .swiper-button-next {
-              right: 8px;
-            }
+            .swiper-button-prev { left: max(12px, 3vw); }
+            .swiper-button-next { right: max(12px, 3vw); }
             .swiper-button-prev::after,
             .swiper-button-next::after {
-              font-size: 11px;
+              font-size: 14px;
               font-weight: bold;
             }
             /* Phones: swipe instead — the arrows would cover the next card */
@@ -358,8 +367,8 @@ export default function ProjectsPage() {
             coverflowEffect={{
               rotate: 0,
               stretch: 0,
-              depth: 80,
-              modifier: 2.5,
+              depth: 110,
+              modifier: 1.6,
               slideShadows: false,
             }}
             navigation={true}
@@ -369,91 +378,99 @@ export default function ProjectsPage() {
             style={{ overflow: "visible" }}
           >
             {CARDS.map((c, i) => (
-              <SwiperSlide key={c.id} style={{ width: "min(420px, 75vw)" }}>
+              <SwiperSlide key={c.id} style={{ width: "min(560px, 86vw)" }}>
                 {({ isActive }: { isActive: boolean }) => {
                   const lockedCard = !!c.pro && isPro === false;
                   const proCard = !!c.pro && isPro === true;
+                  const Icon = CARD_ICONS[c.id] ?? Sparkles;
+                  const line = isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)";
                   return (
                   <div
-                    className="relative rounded-2xl p-8 cursor-pointer select-none"
+                    className="relative rounded-3xl p-7 sm:p-9 cursor-pointer select-none overflow-hidden flex flex-col h-[400px] sm:h-[420px]"
                     style={{
-                      height: 320,
-                      backgroundColor: isDarkMode
-                        ? "rgba(17,24,39,0.85)"
-                        : "rgba(234,228,216,0.90)",
-                      border: `1px solid ${proCard
-                        ? PRO_GOLD + (isActive ? "90" : "45")
-                        : isActive
-                        ? c.color + "60"
-                        : isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}`,
-                      backdropFilter: "blur(12px)",
+                      background: isDarkMode
+                        ? `radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? "1f" : "10"} 0%, rgba(14,19,31,0) 55%), rgb(14,19,31)`
+                        : `radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? "26" : "14"} 0%, rgba(240,235,226,0) 55%), rgb(240,235,226)`,
+                      // The outer glow and border always use the card's own colour
+                      border: `1px solid ${isActive ? c.color + "8c" : line}`,
+                      backdropFilter: "blur(14px)",
                       boxShadow: isActive
-                        ? `0 0 40px ${proCard ? PRO_GOLD + "26" : c.color + "20"}, 0 20px 60px rgba(0,0,0,0.3)`
-                        : "0 8px 32px rgba(0,0,0,0.15)",
-                      transition: "border 0.3s ease, box-shadow 0.3s ease",
+                        ? `0 0 0 1px ${c.color}26, 0 0 60px ${c.color}33, 0 28px 70px rgba(0,0,0,0.35)`
+                        : "0 10px 36px rgba(0,0,0,0.18)",
+                      transition: "border 0.35s ease, box-shadow 0.35s ease, background 0.35s ease",
                     }}
                     onClick={() => {
                       if (isActive && c.href) router.push(lockedCard ? "/projects/upgrade" : c.href);
                     }}
                   >
-                    {c.pro && isPro !== null && (
-                      <span
-                        className="absolute top-5 right-5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.14em] px-2 py-1 rounded-full"
-                        title={lockedCard ? "Pro feature — upgrade to unlock" : "Pro feature — unlocked on your plan"}
-                        style={lockedCard
-                          ? { backgroundColor: isDarkMode ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)", color: mutedColor, border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"}` }
-                          : { backgroundColor: PRO_GOLD + "1f", color: PRO_GOLD, border: `1px solid ${PRO_GOLD}66` }}>
-                        {lockedCard ? <Lock size={11} /> : <Crown size={11} />}
-                        Pro
-                      </span>
-                    )}
-                    <div className="w-8 h-[2px] rounded-full mb-5"
-                      style={{ backgroundColor: c.color }} />
-                    <p className="text-[10px] font-bold uppercase tracking-[0.2em] mb-2"
-                      style={{ color: c.color }}>
+                    {/* top accent line */}
+                    <div className="absolute top-0 left-8 right-8 h-[2px] rounded-full" style={{ background: `linear-gradient(90deg, transparent, ${c.color}, transparent)`, opacity: isActive ? 1 : 0.4 }} />
+
+                    <div className="flex flex-col h-full transition-opacity duration-300" style={{ opacity: isActive ? 1 : 0.55 }}>
+                    <div className="flex items-start justify-between gap-3 mb-6">
+                      <div className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: c.color + "1f", border: `1px solid ${c.color}40`, color: c.color }}>
+                        <Icon size={26} strokeWidth={1.75} />
+                      </div>
+                      {c.pro && isPro !== null && (
+                        <span
+                          className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] px-2.5 py-1 rounded-full"
+                          title={lockedCard ? "Pro feature — upgrade to unlock" : "Pro feature — unlocked on your plan"}
+                          style={lockedCard
+                            ? { backgroundColor: isDarkMode ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)", color: mutedColor, border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.14)"}` }
+                            : { backgroundColor: PRO_GOLD + "1f", color: PRO_GOLD, border: `1px solid ${PRO_GOLD}66` }}>
+                          {lockedCard ? <Lock size={12} /> : <Crown size={12} />}
+                          Pro
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] font-bold uppercase tracking-[0.22em] mb-2" style={{ color: c.color }}>
                       {c.subtitle}
                     </p>
-                    <h3 className="text-2xl font-bold mb-4"
+                    <h3 className="text-3xl sm:text-[2rem] font-bold mb-3 tracking-tight leading-tight"
                       style={{ color: isActive ? c.color : textColor }}>
                       {c.title}
                     </h3>
-                    <p className="text-sm leading-relaxed" style={{ color: mutedColor }}>
+                    <p className="text-sm sm:text-base leading-relaxed" style={{ color: mutedColor }}>
                       {c.description}
                     </p>
-                    {isActive && c.active && lockedCard && (
-                      <div className="mt-6 flex items-center gap-2 flex-wrap">
-                        <span className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full"
-                          style={{ backgroundColor: PRO_GOLD, color: "#111" }}>
-                          <Crown size={12} /> Upgrade to unlock →
-                        </span>
-                        <span className="text-[11px]" style={{ color: mutedColor }}>Included in Pro and Studio</span>
+
+                    <div className="mt-auto pt-5">
+                      <div className="flex flex-wrap gap-1.5 mb-5">
+                        {(CARD_TAGS[c.id] ?? []).map(t => (
+                          <span key={t} className="text-[11px] font-medium px-2.5 py-1 rounded-full"
+                            style={{ backgroundColor: isDarkMode ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.05)", color: mutedColor, border: `1px solid ${line}` }}>
+                            {t}
+                          </span>
+                        ))}
                       </div>
-                    )}
-                    {isActive && c.active && !lockedCard && (
-                      <div className="mt-6 flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-semibold px-3 py-1 rounded-full"
-                          style={{
-                            backgroundColor: c.color + "20",
-                            color: c.color,
-                            border: `1px solid ${c.color}40`,
-                          }}>
-                          Get Started →
-                        </span>
-                        {proCard && <span className="text-[11px] font-semibold" style={{ color: PRO_GOLD }}>Unlocked on your plan</span>}
-                      </div>
-                    )}
-                    {isActive && !c.active && (
-                      <div className="mt-6">
-                        <span className="text-xs font-semibold px-3 py-1 rounded-full"
-                          style={{
-                            backgroundColor: "rgba(128,128,128,0.15)",
-                            color: mutedColor,
-                            border: "1px solid rgba(128,128,128,0.2)",
-                          }}>
-                          Coming Soon
-                        </span>
-                      </div>
-                    )}
+                      {isActive && c.active && (
+                        <div className="flex items-center gap-3 flex-wrap">
+                          {lockedCard ? (
+                            <>
+                              <span className="flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-xl"
+                                style={{ backgroundColor: PRO_GOLD, color: "#111" }}>
+                                <Crown size={15} /> Upgrade to unlock <ArrowRight size={15} />
+                              </span>
+                              <span className="text-xs" style={{ color: mutedColor }}>Included in Pro and Studio</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-xl"
+                                style={{ backgroundColor: c.color, color: "#0a0a0a" }}>
+                                Get started <ArrowRight size={15} />
+                              </span>
+                              {proCard && <span className="flex items-center gap-1 text-xs font-semibold" style={{ color: PRO_GOLD }}><Crown size={12} />Unlocked on your plan</span>}
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {isActive && !c.active && (
+                        <span className="text-sm font-semibold px-4 py-2 rounded-xl" style={{ backgroundColor: "rgba(128,128,128,0.15)", color: mutedColor }}>Coming soon</span>
+                      )}
+                    </div>
+                    </div>
                   </div>
                   );
                 }}
