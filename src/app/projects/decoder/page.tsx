@@ -543,7 +543,7 @@ function DecoderInner() {
       setPhase("decoding");
       setProgress(0);
       setStatusMsg("Reading the track...");
-      await updateDecoderProject(pid, { status: "processing", processing_stage: "analysing", progress: 30, current_task: "Decoding stems..." });
+      await updateDecoderProject(pid, { status: "processing", processing_stage: "analysing", progress: 30, current_task: "DeMixing stems..." });
 
       const { left, right } = await decodeForEngine(source);
       if (cancelledRef.current) return;
@@ -594,7 +594,7 @@ function DecoderInner() {
 
       await updateDecoderProject(pid, {
         status: "completed", processing_stage: "completed", progress: 100,
-        stem_count: saved, current_task: `Decoded ${saved} stem${saved === 1 ? "" : "s"}`,
+        stem_count: saved, current_task: `DeMixed ${saved} stem${saved === 1 ? "" : "s"}`,
       });
 
       setSkipped(empty);
@@ -692,7 +692,7 @@ function DecoderInner() {
         <div className="mb-6 md:mb-8">
           <div className="flex items-center gap-2 mb-2">
             <AudioLines size={22} style={{ color: ACCENT }} />
-            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">Decoder</h1>
+            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">DeMixer</h1>
           </div>
           <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>
             Drop in a finished track and get every part back on its own: vocals, drums, bass, guitar, piano and the rest.
@@ -729,15 +729,15 @@ function DecoderInner() {
             <div className="py-16 flex justify-center"><Loader2 className="animate-spin" size={20} style={{ color: "var(--text-muted)" }} /></div>
           ) : notFound || !project ? (
             <div className="text-center py-16">
-              <p className="text-sm mb-4" style={{ color: "var(--text-muted)" }}>This decoded track couldn&apos;t be found.</p>
-              <button onClick={startNew} className="text-sm font-semibold" style={{ color: ACCENT }}>Decode a new track</button>
+              <p className="text-sm mb-4" style={{ color: "var(--text-muted)" }}>This DeMixed track couldn&apos;t be found.</p>
+              <button onClick={startNew} className="text-sm font-semibold" style={{ color: ACCENT }}>DeMix a new track</button>
             </div>
           ) : (
             <div>
               <div className="flex flex-wrap items-start sm:items-center justify-between gap-3 mb-4">
                 <div className="min-w-0 flex-1">
                   <button onClick={startNew} className="flex items-center gap-1 text-xs mb-2" style={{ color: "var(--text-muted)" }}>
-                    <ArrowLeft size={13} /> All decoded tracks
+                    <ArrowLeft size={13} /> All DeMixed tracks
                   </button>
                   <p className="text-lg md:text-xl xl:text-2xl font-semibold break-words">{project.name}</p>
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>
@@ -840,15 +840,15 @@ function DecoderInner() {
                 <div className="mt-6 rounded-xl px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
                   <div>
-                    <p className="text-sm font-semibold">This track hasn&apos;t been decoded yet</p>
+                    <p className="text-sm font-semibold">This track hasn&apos;t been DeMixed yet</p>
                     <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                      {project.stage === "error" && project.currentTask ? `${project.currentTask.replace(/[.\s]*$/, "")}.` : "The last decode didn't finish."}{" "}Your original is saved, so there&apos;s no need to upload it again.
+                      {project.stage === "error" && project.currentTask ? `${project.currentTask.replace(/[.\s]*$/, "")}.` : "The last DeMix didn't finish."}{" "}Your original is saved, so there&apos;s no need to upload it again.
                     </p>
                   </div>
                   <div className="flex items-center gap-3 flex-shrink-0">
                     <FormatPicker value={format} onChange={setFormat} />
                     <button onClick={handleRetry} className="button-text text-sm px-4 py-2 rounded-xl" style={{ backgroundColor: ACCENT, color: "#0A0A0A" }}>
-                      Decode
+                      DeMix
                     </button>
                   </div>
                 </div>
@@ -900,7 +900,7 @@ function DecoderInner() {
                   className="button-text text-sm px-6 py-3 sm:py-2.5 rounded-xl transition-opacity hover:opacity-90 w-full sm:w-auto"
                   style={{ backgroundColor: ACCENT, color: "#0A0A0A" }}
                 >
-                  Decode stems
+                  DeMix stems
                 </button>
               </div>
             )}
@@ -910,10 +910,10 @@ function DecoderInner() {
             {/* Library — beside the upload on large screens, below it on phones/tablets */}
             <div className="lg:col-span-2 lg:sticky lg:top-6">
               <h2 className="text-sm font-semibold mb-3" style={{ color: "var(--text-muted)" }}>
-                Your decoded tracks {library.length > 0 && `(${library.length})`}
+                Your DeMixed tracks {library.length > 0 && `(${library.length})`}
               </h2>
               {library.length === 0 ? (
-                <p className="text-xs" style={{ color: "var(--text-muted)" }}>Nothing decoded yet.</p>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>Nothing DeMixed yet.</p>
               ) : (
                 <div className="space-y-2 lg:max-h-[70vh] lg:overflow-y-auto lg:pr-1">
                   {library.map(p => {
@@ -938,7 +938,7 @@ function DecoderInner() {
                         </div>
                         <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full flex-shrink-0"
                           style={{ backgroundColor: `${badge}20`, color: badge, border: `1px solid ${badge}40` }}>
-                          {done ? "Decoded" : failed ? "Failed" : "Not finished"}
+                          {done ? "DeMixed" : failed ? "Failed" : "Not finished"}
                         </span>
                       </button>
                     );
@@ -951,7 +951,7 @@ function DecoderInner() {
 
         {projectId && !busy && project && (
           <button onClick={startNew} className="mt-10 flex items-center gap-1.5 text-xs font-semibold" style={{ color: ACCENT }}>
-            <Plus size={14} /> Decode another track
+            <Plus size={14} /> DeMix another track
           </button>
         )}
       </main>

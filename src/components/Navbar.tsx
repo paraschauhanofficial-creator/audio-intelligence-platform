@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Piano, SlidersVertical, FolderOpen, Lock, Menu, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, GitCompareArrows, Piano, SlidersVertical, FolderOpen, Lock, Menu, type LucideIcon } from "lucide-react";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -167,7 +167,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     { title: "Create", items: [
       { href: "/projects/create/ai", label: "You handle it", desc: "AI mixes and masters for you", Icon: Sparkles, color: "#00B7FF" },
       { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4" },
-      { href: "/projects/decoder", label: "Decode a track", desc: "Split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked },
+      { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked },
+      { href: "/projects/compare", label: "Match a reference", desc: "Rate your mix against a pro track", Icon: GitCompareArrows, color: "#FF6B4A" },
       { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA" },
     ] },
     { title: "Workspace", items: [

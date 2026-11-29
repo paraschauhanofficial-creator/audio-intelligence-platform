@@ -32,11 +32,20 @@ const CARDS = [
   },
   {
     id: "decoder",
-    title: "Decode a Track",
-    subtitle: "Decoder",
+    title: "DeMix a Track",
+    subtitle: "DeMixer",
     description: "Drop in any finished song and split it into vocals, drums, bass, guitar, piano and more — play, download and keep every stem.",
     color: "#F0A500",
     href: "/projects/decoder",
+    active: true,
+  },
+  {
+    id: "compare",
+    title: "Match a Reference",
+    subtitle: "Reference Match",
+    description: "Compare your mix and master with a track you love — get a rating out of 10, a side-by-side breakdown and exact fixes to get closer.",
+    color: "#FF6B4A",
+    href: "/projects/compare",
     active: true,
   },
   {

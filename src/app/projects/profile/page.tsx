@@ -220,7 +220,7 @@ export default function ProfilePage() {
   const planDisplay      = PLAN_DISPLAY[profile.plan];
   const planStorageBytes = STORAGE_BUDGET[profile.plan];
   const storageNote = decoderStorageBytes > 0
-    ? `Includes ${formatBytes(decoderStorageBytes)} of decoded tracks (original songs + stems).`
+    ? `Includes ${formatBytes(decoderStorageBytes)} of DeMixed tracks (original songs + stems).`
     : undefined;
   const egressBudget     = EGRESS_BUDGET[profile.plan];
   const initials         = (profile.full_name || profile.email).slice(0, 2).toUpperCase();
@@ -394,7 +394,7 @@ export default function ProfilePage() {
                 <AudioLines size={20} style={{ color: "var(--text-muted)" }} />
                 <div className="flex-1">
                   <p className="text-xl font-bold" style={{ color: "var(--text)" }}>{stats.decoderProjects}</p>
-                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>Decoded Tracks</p>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>DeMixed Tracks</p>
                 </div>
                 <span className="text-xs" style={{ color: "var(--text-muted)" }}>{formatBytes(decoderStorageBytes)}</span>
               </div>

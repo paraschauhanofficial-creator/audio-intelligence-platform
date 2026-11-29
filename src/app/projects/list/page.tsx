@@ -118,7 +118,7 @@ function ProjectCard({
             border: `1px solid ${tagColor}40`,
           }}
         >
-          {isDecoder ? "Decoded" : isStems ? "Stems" : "Mix"}
+          {isDecoder ? "DeMixed" : isStems ? "Stems" : "Mix"}
         </span>
 
         {/* Stage badge */}
@@ -549,14 +549,14 @@ export default function ProjectsListPage() {
               onDeleted={removeProject}
             />
             <ProjectRow
-              title="Decoded Tracks"
-              subtitle="Decoder"
+              title="DeMixed Tracks"
+              subtitle="DeMixer"
               accentColor="#F0A500"
               projects={decoderProjects}
               isDarkMode={isDarkMode}
               onDeleted={removeProject}
               emptyHref="/projects/decoder"
-              emptyText="Decode your first track into stems"
+              emptyText="DeMix your first track into stems"
             />
           </>
         )}
