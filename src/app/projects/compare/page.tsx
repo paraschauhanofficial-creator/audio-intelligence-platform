@@ -16,6 +16,7 @@ import { analyzeTrack, BANDS, WIDTH_BANDS, type TrackProfile } from "@/intellige
 import { compareTracks, CATEGORY_LABEL, type Category, type Comparison } from "@/intelligence/compare/compare";
 import { industryCheck, INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory, type IndustryCheck, type BandGap } from "@/intelligence/compare/industry";
 import type { Advice } from "@/intelligence/compare/compare";
+import TimelinePanel from "@/components/compare/TimelinePanel";
 
 const ACCENT = "#FF6B4A";
 const REF = "#14D8C4";
@@ -557,6 +558,8 @@ export default function ComparePage() {
               <LoudnessCurves refTrack={R} mine={L} />
               <Legend />
             </section>
+
+            <TimelinePanel key={`${selV}-${L.analysedAt}`} mine={L} reference={R} genre={genre} version={selV} mineColor={MINE} refColor={REF} />
 
             {attempts.length > 1 && (
               <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>

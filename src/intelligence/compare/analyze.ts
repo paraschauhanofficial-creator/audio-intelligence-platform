@@ -12,6 +12,7 @@
  */
 import { measureLoudness, LoudnessAccumulator, KWeighting } from "../loudness/bs1770";
 import { trackEngine } from "@/lib/engineTelemetry";
+import { computeTimeline, type Timeline } from "./timeline";
 
 export const BANDS = [
   { key: "sub", label: "Sub", lo: 20, hi: 40 },
@@ -62,6 +63,8 @@ export interface TrackProfile {
   tempo: number | null;
   key: string | null;
   analysedAt: string;
+  /** time-resolved analysis (missing on profiles saved before it existed) */
+  timeline?: Timeline;
 }
 
 // ── FFT (radix-2, in place) ────────────────────────────────────────────────
@@ -189,6 +192,9 @@ async function analyzeTrackImpl(buffer: AudioBuffer, name: string, file?: File):
     } catch { /* key optional */ }
   }
 
+  let timeline: Timeline | undefined;
+  try { timeline = await computeTimeline(buffer); } catch (e) { console.warn("[Mix Doctor] timeline failed", e); }
+
   const fin = (v: number | null) => (v != null && Number.isFinite(v) ? v : null);
   return {
     name, duration: buffer.duration, sampleRate: sr, channels: buffer.numberOfChannels,
@@ -199,6 +205,6 @@ async function analyzeTrackImpl(buffer: AudioBuffer, name: string, file?: File):
     bands, tilt, centroid: cs > 0 ? cw / cs : 0,
     correlation, width: buffer.numberOfChannels > 1 ? db(sideAll / Math.max(1e-20, total)) : -200,
     widthBands, lowMonoOk: buffer.numberOfChannels < 2 || lowSide < -12,
-    tempo, key, analysedAt: new Date().toISOString(),
+    tempo, key, analysedAt: new Date().toISOString(), timeline,
   };
 }
