@@ -36,7 +36,8 @@ export class VocalPlayer {
     if (!layers.length) return;
     const ctx = this.context();
     this.layers = layers;
-    this.dur = Math.max(...layers.map(l => l.buffer.duration));
+    // the take (first layer) sets the length; the reference song never outlives it
+    this.dur = layers[0].buffer.duration;
     if (this.loop && (from < this.loop.start || from >= this.loop.end - 0.02)) from = this.loop.start;
     if (from >= this.dur - 0.05) from = 0;
     this.offset = from;
@@ -48,10 +49,15 @@ export class VocalPlayer {
       node.buffer = l.buffer; gain.gain.value = l.gain;
       node.connect(gain).connect(ctx.destination);
       node.start(when, from);
+      if (this.srcs.length) node.stop(when + (this.dur - from)); // extra layers end with the take
       this.srcs.push({ node, gain, key: l.key });
     }
     const first = this.srcs[0]?.node;
-    if (first) first.onended = () => { if (this.srcs[0]?.node === first && this.playing) { this.offset = 0; this.playing = false; this.srcs = []; this.onEnd?.(); } };
+    if (first) first.onended = () => {
+      if (this.srcs[0]?.node !== first || !this.playing) return;
+      this.halt(); // stops every layer, the reference song included
+      this.offset = 0; this.playing = false; this.onEnd?.();
+    };
     this.playing = true;
     if (this.loop) {
       const ms = Math.max(50, (this.loop.end - from) * 1000);

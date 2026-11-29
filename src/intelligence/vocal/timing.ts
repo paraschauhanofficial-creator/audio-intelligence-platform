@@ -303,10 +303,35 @@ export function planAnchors(onsets: Onset[], ref: RefFn, s: TimingSettings, keep
  * slip so they don't move relative to their neighbours. Each segment keeps at
  * least 40 % and at most 250 % of its original length.
  */
-export function buildWarp(anchors: Anchor[], duration: number, slipMs: number): WarpMap {
+/**
+ * A section moved by hand (source seconds a–b of the original take).
+ *  • glued    — the section moves inside the warp; a short zone either side
+ *               stretches/squeezes so it stays joined (good in tight spots).
+ *  • detached — the rendered section is lifted and dropped δ later/earlier;
+ *               everything outside it is left exactly as it was.
+ */
+export interface SectionMove { id: string; a: number; b: number; ms: number; mode: "glued" | "detached" }
+/** How far a source moment is pushed by section moves (seconds). */
+export const sectionOffset = (moves: SectionMove[] | undefined, s: number) => (moves ?? []).reduce((o, m) => (s >= m.a && s <= m.b ? o + m.ms / 1000 : o), 0);
+
+const interp = (pts: { s: number; d: number }[], s: number) => {
+  if (s <= pts[0].s) return pts[0].d + (s - pts[0].s);
+  for (let i = 1; i < pts.length; i++) if (s <= pts[i].s) { const p0 = pts[i - 1], p1 = pts[i]; return p1.s > p0.s ? p0.d + ((s - p0.s) / (p1.s - p0.s)) * (p1.d - p0.d) : p1.d; }
+  const l = pts[pts.length - 1]; return l.d + (s - l.s);
+};
+
+export function buildWarp(anchors: Anchor[], duration: number, slipMs: number, moves: SectionMove[] = []): WarpMap {
   const slip = slipMs / 1000;
-  const pts = [{ s: 0, d: slip }, ...anchors.filter(a => a.enabled).map(a => ({ s: a.src, d: a.target })), { s: duration, d: duration + slip }]
+  let pts = [{ s: 0, d: slip }, ...anchors.filter(a => a.enabled).map(a => ({ s: a.src, d: a.target })), { s: duration, d: duration + slip }]
     .sort((a, b) => a.s - b.s);
+  for (const m of moves) {
+    if (m.mode !== "glued" || !m.ms || m.b <= m.a) continue;
+    const dl = m.ms / 1000, zone = Math.min(0.6, Math.max(0.15, Math.abs(dl) * 6));
+    const pin = (s: number, shift: number) => ({ s, d: interp(pts, s) + shift });
+    const extra = [pin(Math.max(0, m.a - zone), 0), pin(m.a, dl), pin(m.b, dl), pin(Math.min(duration, m.b + zone), 0)];
+    pts = [...pts.filter(p => p.s < m.a - zone || p.s > m.b + zone), ...pts.filter(p => p.s > m.a && p.s < m.b).map(p => ({ s: p.s, d: p.d + dl })), ...extra]
+      .sort((x, y) => x.s - y.s).filter((p, i, arr) => i === 0 || p.s - arr[i - 1].s > 1e-4);
+  }
   for (let i = 1; i < pts.length; i++) {
     const ds = pts[i].s - pts[i - 1].s;
     pts[i].d = Math.min(pts[i - 1].d + 2.5 * ds, Math.max(pts[i].d, pts[i - 1].d + 0.4 * ds));

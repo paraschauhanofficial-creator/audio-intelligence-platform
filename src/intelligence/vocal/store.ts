@@ -23,6 +23,7 @@ import type { Role, TimingRefKind, PitchMode } from "./session";
 import type { TimingSettings } from "./timing";
 import type { TuneSettings, ScaleId } from "./tune";
 
+import type { SectionMove } from "./timing";
 export const VOCAL_WORKFLOW = "vocal_surgeon";
 const BUCKET = "project-files";
 
@@ -52,6 +53,8 @@ export interface SavedTake {
   anchorEdits: { src: number; target: number; enabled: boolean }[];
   /** note edits, keyed by the note's start time */
   noteEdits: { time: number; shift: number; amount: number | null; bypass: boolean }[];
+  /** sections moved by hand (Timing Surgeon section tool) */
+  moves?: SectionMove[];
   fixed: boolean;
 }
 export interface VocalSessionState {

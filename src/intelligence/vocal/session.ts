@@ -15,8 +15,9 @@ import { trackPitch, type PitchTrack } from "./pitch";
 import { detectKey, scaleNotes, segmentNotes, melodyTargets, correctionCurve, type Note, type ScaleId, type TuneSettings } from "./tune";
 import { psolaShift } from "./psola";
 import { detectOnsets, type Onset } from "./onsets";
-import { wsolaWarp } from "./wsola";
+import { wsolaWarp, outputTime } from "./wsola";
 import {
+  type SectionMove,
   gridFromBacking, estimateTempo, phaseFromOnsets, dtwFeatures, dtwMap, estimateOffset, mapAt, gridRef, guideRef,
   medianOffsetMs, planAnchors, buildWarp, type Grid, type Features, type Anchor, type TimingSettings, type RefFn,
 } from "./timing";
@@ -81,11 +82,37 @@ async function decodeAt(blob: Blob, sr: number): Promise<AudioBuffer> {
 // ── reference vocal (DeMixer) ──
 const CACHE = "nokashi-vocal-ref-v1";
 /** Saved projects pass their storage path so the cache survives re-opening (a re-built File has a new lastModified). */
-const cacheKey = (f: File, key?: string) => (key ? `/vocal-ref/path/${encodeURIComponent(key)}` : `/vocal-ref/${encodeURIComponent(f.name)}-${f.size}-${f.lastModified}`);
+const legacyKeys = (f: File, key?: string) => [...(key ? [`/vocal-ref/path/${encodeURIComponent(key)}`] : []), `/vocal-ref/${encodeURIComponent(f.name)}-${f.size}-${f.lastModified}`];
+/** Keyed by the song's content, so a fresh upload, a restored project or a renamed copy all hit the same entry. */
+const hashed = new WeakMap<File, string>();
+async function contentKey(f: File): Promise<string | null> {
+  if (hashed.has(f)) return hashed.get(f)!;
+  try {
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
+    const k = `/vocal-ref/sha256/${Array.from(d, b => b.toString(16).padStart(2, "0")).join("")}`;
+    hashed.set(f, k); return k;
+  } catch { return null; }
+}
+async function findCached(cache: Cache | null, f: File, key?: string): Promise<{ hit: Response; at: string } | null> {
+  if (!cache) return null;
+  const ck = await contentKey(f);
+  for (const k of [...(ck ? [ck] : []), ...legacyKeys(f, key)]) { const hit = await cache.match(k); if (hit) return { hit, at: k }; }
+  return null;
+}
+async function putCached(cache: Cache | null, f: File, key: string | undefined, r: () => Response) {
+  if (!cache) return;
+  const ck = await contentKey(f);
+  await cache.put(ck ?? legacyKeys(f, key)[0], r());
+}
 
 /** True when this reference's vocal is already separated on this device. */
 export async function referenceVocalCached(file: File, key?: string): Promise<boolean> {
-  try { return !!(await (await caches.open(CACHE)).match(cacheKey(file, key))); } catch { return false; }
+  try { return !!(await findCached(await caches.open(CACHE), file, key)); } catch { return false; }
+}
+
+/** Put a separated singer (e.g. downloaded with a saved project) in this device's cache. */
+export async function rememberReferenceVocal(file: File, blob: Blob) {
+  try { await putCached(await caches.open(CACHE), file, undefined, () => new Response(blob, { headers: { "content-type": "audio/wav" } })); } catch { /* private mode */ }
 }
 
 /**
@@ -96,20 +123,22 @@ export async function referenceVocalCached(file: File, key?: string): Promise<bo
 export async function separateReferenceVocal(file: File, sr: number, progress: (done: number, total: number, stage: string) => void, key?: string): Promise<{ buf: AudioBuffer; blob: Blob } | null> {
   let cache: Cache | null = null;
   try { cache = await caches.open(CACHE); } catch { /* private mode */ }
-  const hit = await cache?.match(cacheKey(file, key));
+  const found = await findCached(cache, file, key);
+  const hit = found?.hit;
   if (hit) {
     if (hit.headers.get("x-none") === "1") return null;
     const blob = await hit.blob();
+    if (!found!.at.includes("/sha256/")) await putCached(cache, file, key, () => new Response(blob, { headers: { "content-type": "audio/wav" } })); // move old entries to the content key
     return { buf: await decodeAt(blob, sr), blob };
   }
   const { left, right } = await decodeForEngine(file);
   const stems = await separateInBrowser(left, right, "wav", p => progress(p.done, p.total, p.stage));
   const v = stems.find(s => s.key === "vocals");
   if (!v || v.silent || v.peak < 0.03) {
-    await cache?.put(cacheKey(file, key), new Response(new Blob([]), { headers: { "x-none": "1" } }));
+    await putCached(cache, file, key, () => new Response(new Blob([]), { headers: { "x-none": "1" } }));
     return null;
   }
-  await cache?.put(cacheKey(file, key), new Response(v.blob, { headers: { "content-type": "audio/wav" } }));
+  await putCached(cache, file, key, () => new Response(v.blob, { headers: { "content-type": "audio/wav" } }));
   return { buf: await decodeAt(v.blob, sr), blob: v.blob };
 }
 
@@ -224,9 +253,11 @@ export async function planTiming(buf: AudioBuffer, kind: TimingRefKind, ctx: Son
   return { onsets, spec, anchors: planAnchors(onsets, ref, tset), tset, tBefore: timingStats(onsets, ref) };
 }
 
-export async function renderTiming(buf: AudioBuffer, anchors: Anchor[], tset: TimingSettings, spec: RefSpec, grid: Grid | null, progress: Progress): Promise<{ timed: AudioBuffer; tAfter: TimingStats }> {
+export async function renderTiming(buf: AudioBuffer, anchors: Anchor[], tset: TimingSettings, spec: RefSpec, grid: Grid | null, progress: Progress, moves: SectionMove[] = []): Promise<{ timed: AudioBuffer; tAfter: TimingStats }> {
   const sr = buf.sampleRate;
-  const out = await wsolaWarp(chans(buf), sr, buildWarp(anchors, buf.duration, tset.slipMs), p => progress("Moving words into place…", 0.4 + p * 0.35), anchors.filter(a => a.enabled).map(a => a.src));
+  const warp = buildWarp(anchors, buf.duration, tset.slipMs, moves);
+  const out = await wsolaWarp(chans(buf), sr, warp, p => progress("Moving words into place…", 0.4 + p * 0.35), anchors.filter(a => a.enabled).map(a => a.src));
+  for (const m of moves) if (m.mode === "detached" && m.ms) spliceSection(out, sr, outputTime(warp, m.a), outputTime(warp, m.b), m.ms / 1000);
   progress("Checking the result…", 0.8);
   const ons2 = await detectOnsets(out, sr);
   let after = refFnOf(spec, grid, tset.sub)!;
@@ -235,6 +266,38 @@ export async function renderTiming(buf: AudioBuffer, anchors: Anchor[], tset: Ti
     after = guideRef(await dtwMap(of, spec.target, 1.5, estimateOffset(of, spec.target)), of.hop, spec.targetOnsets);
   }
   return { timed: toBuffer(out, sr), tAfter: timingStats(ons2, after) };
+}
+
+/**
+ * Detached move: lift output A–B and drop it δ away. Outside A–B nothing is
+ * touched except where the section lands (5 ms crossfades at its edges).
+ */
+export function spliceSection(out: Float32Array[], sr: number, A: number, B: number, d: number) {
+  const a = Math.max(0, Math.round(A * sr)), b = Math.min(out[0].length, Math.round(B * sr)), n = b - a, f = Math.min(Math.round(sr * 0.005), n >> 2);
+  if (n <= 2 * f || !d) return;
+  const shift = Math.round(d * sr);
+  for (const ch of out) {
+    const seg = ch.slice(a, b);
+    for (let i = 0; i < n; i++) { // vacate (tiny fades at the cut points)
+      const g = i < f ? 1 - i / f : i >= n - f ? (i - (n - f)) / f : 0;
+      ch[a + i] *= g;
+    }
+    for (let i = 0; i < n; i++) { // drop it in place
+      const j = a + shift + i; if (j < 0 || j >= ch.length) continue;
+      const w = i < f ? i / f : i >= n - f ? (n - 1 - i) / f : 1;
+      ch[j] = ch[j] * (1 - w) + seg[i] * w;
+    }
+  }
+}
+
+/** How much singing sits where a detached section would land (0–1, RMS of the overlap). */
+export function landingLoad(fixed: AudioBuffer, A: number, B: number, d: number) {
+  const x = fixed.getChannelData(0), sr = fixed.sampleRate;
+  const [s, e] = d > 0 ? [B, B + d] : [A + d, A];
+  const i0 = Math.max(0, Math.round(s * sr)), i1 = Math.min(x.length, Math.round(e * sr));
+  if (i1 <= i0) return 0;
+  let sum = 0; for (let i = i0; i < i1; i++) sum += x[i] * x[i];
+  return Math.sqrt(sum / (i1 - i0));
 }
 
 // ── pitch ──

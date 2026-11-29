@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   MicVocal, Clock3, Music4, Loader2, Play, Pause, Download, Wand2, RotateCcw, Check, Disc3, Users, ChevronLeft, ChevronRight,
-  Magnet, Power, Info, Trash2, FileArchive, Pencil, AlertTriangle, Plus, Save, FolderOpen, Repeat, Keyboard, Copy, CloudCheck, Volume2,
+  Magnet, Power, Info, Trash2, FileArchive, Pencil, AlertTriangle, Plus, Save, FolderOpen, Repeat, Keyboard, Copy, CloudCheck, Volume2, MousePointer2, BetweenHorizontalStart, Link2, Unlink2, X,
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { supabase } from "@/lib/supabase";
@@ -30,10 +30,10 @@ import {
   planTiming, renderTiming, planPitch, renderPitch, refFnOf,
   type Note, type ScaleId, type TuneSettings, type Anchor, type TimingSettings, type TimingStats, type PitchStats, type PitchTrack,
   type Role, type TimingRefKind, type PitchMode, type SongContext, type TimingPlan, type PitchPlan,
-  saveVocalProject, loadVocalProject, listVocalProjects, fetchSavedAudio, removeSavedFiles, WORKFLOW_SQL, WorkflowNotAllowedError,
+  saveVocalProject, loadVocalProject, rememberReferenceVocal, buildWarp, sourceTime, outputTime, sectionOffset, landingLoad, type SectionMove, listVocalProjects, fetchSavedAudio, removeSavedFiles, WORKFLOW_SQL, WorkflowNotAllowedError,
   type SavedFile, type VocalProjectSummary, type SavedTake,
 } from "@/intelligence/vocal";
-import { TimingEditor, PitchEditor, clampView, ROSE, GOOD, WARN, BAD, ORIG, GUIDE, REFC as REF_COLOR, type View, type RefLane } from "@/components/vocal/Editors";
+import { TimingEditor, PitchEditor, clampView, ROSE, GOOD, WARN, BAD, ORIG, GUIDE, SEL, REFC as REF_COLOR, type View, type RefLane } from "@/components/vocal/Editors";
 import { DropCard, Slider, Chips, Card, Stepper, BeforeAfter, OffsetHistogram, Legend, fmtTime, fmtMs, pct, scoreCol, type Loaded } from "@/components/vocal/parts";
 import { VocalPlayer, type Layer } from "@/components/vocal/player";
 import { trackEngine } from "@/lib/engineTelemetry";
@@ -55,6 +55,8 @@ interface Take {
   status: "waiting" | "working" | "done" | "error"; error?: string;
   /** edits from a saved session, applied after the next engine pass */
   savedEdits?: { anchors: SavedTake["anchorEdits"]; notes: SavedTake["noteEdits"] };
+  /** sections moved by hand (source seconds) */
+  moves: SectionMove[];
 }
 type LaneKind = "song" | "refvocal" | "guide" | "lead" | "none";
 const LANE_LABEL: Record<LaneKind, string> = { song: "Reference song / beat", refvocal: "Reference singer", guide: "Guide vocal", lead: "Fixed lead take", none: "Off" };
@@ -106,6 +108,11 @@ export default function VocalSurgeonPage() {
   const [savedRefVocal, setSavedRefVocal] = useState<Blob | null>(null);
   const [stale, setStale] = useState<string[]>([]); // saved files replaced or removed since the last save
   const pendingFix = useRef(false);
+  const [restoring, setRestoring] = useState(false);
+  const [secMode, setSecMode] = useState(false);
+  const [section, setSection] = useState<{ a: number; b: number } | null>(null);
+  const [pendingMs, setPendingMs] = useState(0);
+  const [secKind, setSecKind] = useState<"detached" | "glued">("detached");
   const [tSel, setTSel] = useState<number | null>(null);
   const [pSel, setPSel] = useState<number | null>(null);
   const [tView, setTView] = useState<View>({ start: 0, span: 8 });
@@ -169,7 +176,7 @@ export default function VocalSurgeonPage() {
   const getPos = () => player.current?.pos() ?? 0;
   const selKey = `${sel?.id ?? ""}|${tab}`;
   // switching take or tab always stops — no more two takes at once
-  useEffect(() => { player.current?.stop(); setPlaying(false); }, [selKey]); // eslint-disable-line react-hooks/set-state-in-effect
+  useEffect(() => { player.current?.stop(); setPlaying(false); setSection(null); setPendingMs(0); }, [selKey]); // eslint-disable-line react-hooks/set-state-in-effect
   // a re-render swaps the audio under the playhead: hand over at the same position
   const handRef = useRef<{ bufs: unknown[]; ref: boolean }>({ bufs: [], ref: false });
   useEffect(() => {
@@ -221,7 +228,7 @@ export default function VocalSurgeonPage() {
         return {
           id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, name: file.name, file, buf, role, timingRef: null, pitchMode: null,
           tset: defaults.tset, autoSlip: defaults.autoSlip, tplan: null, anchors: [], timed: null, tAfter: null, tDirty: false, pFromTimed: true,
-          pplan: null, notes: [], tune: defaults.tune, pSrc: null, tuned: null, afterTrack: null, pAfter: null, pDirty: false, status: "waiting",
+          pplan: null, notes: [], tune: defaults.tune, pSrc: null, tuned: null, afterTrack: null, pAfter: null, pDirty: false, status: "waiting", moves: [],
         };
       });
       setTakes(ts => [...ts, ...fresh].sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]));
@@ -258,7 +265,7 @@ export default function VocalSurgeonPage() {
       id: t.id, name: t.name, role: t.role, timingRef: t.timingRef, pitchMode: t.pitchMode, tset: t.tset, autoSlip: t.autoSlip, tune: t.tune, pFromTimed: t.pFromTimed,
       anchorEdits: t.savedEdits && !t.tplan ? t.savedEdits.anchors : t.anchors.filter(a => a.manual).map(a => ({ src: +a.src.toFixed(4), target: +a.target.toFixed(4), enabled: a.enabled })),
       noteEdits: t.savedEdits && !t.pplan ? t.savedEdits.notes : t.pplan ? t.notes.filter(n => n.shift || n.bypass || n.amount != null).map(n => ({ time: +t.pplan!.track.times[n.start].toFixed(3), shift: n.shift, amount: n.amount, bypass: n.bypass })) : [],
-      fixed: !!finalOf(t) || !!t.savedEdits,
+      fixed: !!finalOf(t) || !!t.savedEdits, moves: t.moves,
     })),
   });
   const blobList = () => [
@@ -313,7 +320,7 @@ export default function VocalSurgeonPage() {
           id: t.id, name: t.name, file, buf, role: t.role, timingRef: t.timingRef, pitchMode: t.pitchMode,
           tset: { ...TIMING_DEFAULT, ...t.tset }, autoSlip: t.autoSlip, tplan: null, anchors: [], timed: null, tAfter: null, tDirty: false, pFromTimed: t.pFromTimed,
           pplan: null, notes: [], tune: { ...TUNE_DEFAULT, ...t.tune }, pSrc: null, tuned: null, afterTrack: null, pAfter: null, pDirty: false,
-          status: "waiting", savedEdits: t.fixed ? { anchors: t.anchorEdits, notes: t.noteEdits } : undefined,
+          status: "waiting", savedEdits: t.fixed ? { anchors: t.anchorEdits, notes: t.noteEdits } : undefined, moves: t.moves ?? [],
         });
       }
       const ld = async (f: SavedFile | null): Promise<Loaded | null> => { if (!f) return null; const file = asFile(f); return { name: f.name, file, buf: await decode(file, rate) }; };
@@ -326,12 +333,14 @@ export default function VocalSurgeonPage() {
       setTakes(restored.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])); setSelId(restored[0]?.id ?? null);
       setReference(ref); setGuide(gd); setRefHasSinger(st.refHasSinger); setBpmText(st.bpmText); setManualKey(st.manualKey);
       setLane(st.refLane && st.refLane !== "auto" ? (st.refLane as LaneKind) : null);
-      setSavedRefVocal(st.refVocal ? blobs[st.refVocal.path] : null); setSong(null); setWithRef(!!ref);
+      setSavedRefVocal(st.refVocal ? blobs[st.refVocal.path] : null);
+      if (ref && st.refVocal) void rememberReferenceVocal(ref.file, blobs[st.refVocal.path]); setSong(null); setWithRef(!!ref);
       setProjectId(id); setProjectName(p.name); setSavedFiles(files); setStale([]); setSavedSig(null);
       const span = Math.min(window.innerWidth < 640 ? 5 : 10, restored[0]?.buf.duration ?? 8); setTView({ start: 0, span }); setPView({ start: 0, span });
       if (new URLSearchParams(window.location.search).get("project") !== id) window.history.replaceState(null, "", `?project=${id}`);
-      pendingFix.current = restored.some(t => t.savedEdits);
-      if (!pendingFix.current) setSavedSig("restore");
+      // always re-make the corrected takes on open (the fixed audio isn't stored), with the hand edits re-applied
+      pendingFix.current = restored.length > 0; setRestoring(restored.length > 0);
+      if (!restored.length) setSavedSig("restore");
     } catch (e) { setError(`Couldn't open the project: ${errMsg(e)}`); } finally { setBusy(null); }
   };
   const showSaved = async () => { setOpenMenu(o => !o); if (!savedList) setSavedList(await listVocalProjects()); };
@@ -368,7 +377,7 @@ export default function VocalSurgeonPage() {
           // restore hand-moved words (matched by their onset time)
           plan.anchors = plan.anchors.map(a => { const e = t.savedEdits!.anchors.find(q => Math.abs(q.src - a.src) < 0.004); return e ? { ...a, target: e.target, enabled: e.enabled, manual: true } : a; });
         }
-        const r = await renderTiming(t.buf, plan.anchors, plan.tset, plan.spec, s.grid, (l, p) => prog(l, p * (which === "both" ? 0.5 : 1)));
+        const r = await renderTiming(t.buf, plan.anchors, plan.tset, plan.spec, s.grid, (l, p) => prog(l, p * (which === "both" ? 0.5 : 1)), t.moves);
         return { plan, r };
       }, { audioSec: t.buf.duration });
       Object.assign(out, { tplan: plan, anchors: plan.anchors, tset: plan.tset, timed: r.timed, tAfter: r.tAfter, tDirty: false });
@@ -411,8 +420,17 @@ export default function VocalSurgeonPage() {
   useEffect(() => {
     if (!pendingFix.current || !takes.length || busy) return;
     pendingFix.current = false;
-    void fixAll().then(() => setSavedSig("restore"));
+    void fixAll().then(() => { setSavedSig("restore"); setRestoring(false); });
   });
+  // a saved project keeps itself saved: edits and settings auto-save (a small database update, no uploads)
+  // the separated reference singer is uploaded automatically too, so it never has to be separated again
+  const onlyDerivedMissing = blobList().every(b => savedFiles[b.id] || b.id === "refvocal");
+  const canAutoSave = !!projectId && unsaved && !busy && !saving && !restoring && !needSql && onlyDerivedMissing && takes.every(t => t.status !== "working");
+  useEffect(() => {
+    if (!canAutoSave) return;
+    const id = setTimeout(() => { void save(); }, 2000);
+    return () => clearTimeout(id);
+  }, [canAutoSave, sigNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // the first full render after a restore is the saved baseline
   useEffect(() => { if (savedSig === "restore" && sigNow && !busy) setSavedSig(sigNow); }, [savedSig, sigNow, busy]); // eslint-disable-line react-hooks/set-state-in-effect
   // ?project=<id> opens a saved session
@@ -432,13 +450,13 @@ export default function VocalSurgeonPage() {
   };
 
   // manual re-renders on the selected take
-  const applyTiming = async () => {
+  const applyTiming = async (movesNow?: SectionMove[]) => {
     if (!sel?.tplan || !song) return;
     stop();
     try {
-      const plan = sel.tplan;
-      const r = await trackEngine("vocal-timing", () => renderTiming(sel.buf, sel.anchors, sel.tset, plan.spec, song.grid, (label, p) => setBusy({ label, pct: p, take: sel.name })), { audioSec: sel.buf.duration });
-      patch(sel.id, { timed: r.timed, tAfter: r.tAfter, tDirty: false, ...(sel.tuned && sel.pFromTimed ? { tuned: null, pplan: null, notes: [], afterTrack: null, pAfter: null } : {}) });
+      const plan = sel.tplan, moves = movesNow ?? sel.moves;
+      const r = await trackEngine("vocal-timing", () => renderTiming(sel.buf, sel.anchors, sel.tset, plan.spec, song.grid, (label, p) => setBusy({ label, pct: p, take: sel.name }), moves), { audioSec: sel.buf.duration });
+      patch(sel.id, { moves, timed: r.timed, tAfter: r.tAfter, tDirty: false, ...(sel.tuned && sel.pFromTimed ? { tuned: null, pplan: null, notes: [], afterTrack: null, pAfter: null } : {}) });
     } catch (e) { setError(errMsg(e)); } finally { setBusy(null); }
   };
   const applyPitch = async () => {
@@ -463,6 +481,27 @@ export default function VocalSurgeonPage() {
   const editAnchor = (id: number, p: Partial<Anchor>) => sel && patch(sel.id, t => ({ anchors: t.anchors.map(a => (a.id === id ? { ...a, ...p } : a)), tDirty: true }));
   const resetAnchor = (id: number) => { if (!sel?.tplan || !tRef) return; const [f] = planAnchors([sel.tplan.onsets[id]], tRef, sel.tset); editAnchor(id, { ...f, id }); };
   const selA = sel?.anchors.find(a => a.id === tSel) ?? null;
+
+  // ── section tool: mark A–B on the fixed take, move it detached or glued ──
+  const warpOf = (t: Take) => buildWarp(t.anchors, t.buf.duration, t.tset.slipMs, t.moves.filter(m => m.mode === "glued"));
+  /** a moment as heard in the fixed take → the same moment in the original */
+  const outToSrc = (t: Take, T: number) => {
+    const w = warpOf(t);
+    for (const m of t.moves) if (m.mode === "detached") { const d = m.ms / 1000, A = outputTime(w, m.a) + d, B = outputTime(w, m.b) + d; if (T >= A - 0.01 && T <= B + 0.01) { T = Math.min(Math.max(T, A), B) - d; break; } }
+    return sourceTime(w, T);
+  };
+  const movesShown = (t: Take) => { const w = warpOf(t); return t.moves.map(m => { const d = m.mode === "detached" ? m.ms / 1000 : 0; return { A: outputTime(w, m.a) + d, B: outputTime(w, m.b) + d, mode: m.mode }; }); };
+  const shownAnchors = (t: Take) => (t.moves.length ? t.anchors.map(a => ({ ...a, target: a.target + sectionOffset(t.moves, a.src) })) : t.anchors);
+  const offOf = (id: number) => (sel ? sectionOffset(sel.moves, sel.anchors[id]?.src ?? 0) : 0);
+  const applySection = async () => {
+    if (!sel?.timed || !section || !pendingMs || working) return;
+    const m: SectionMove = { id: Math.random().toString(36).slice(2, 8), a: +outToSrc(sel, section.a).toFixed(4), b: +outToSrc(sel, section.b).toFixed(4), ms: pendingMs, mode: secKind };
+    if (m.b - m.a < 0.02) return;
+    await applyTiming([...sel.moves, m]);
+    setSection({ a: section.a + pendingMs / 1000, b: section.b + pendingMs / 1000 }); setPendingMs(0);
+  };
+  const removeMove = (id: string) => { if (sel) void applyTiming(sel.moves.filter(m => m.id !== id)); };
+  const tight = !!(sel?.timed && section && pendingMs && secKind === "detached") && landingLoad(sel!.timed!, section!.a, section!.b, pendingMs / 1000) > 0.02;
   const stepAnchor = (dir: 1 | -1) => {
     if (!sel?.anchors.length) return;
     const as = sel.anchors, i = tSel == null ? (dir > 0 ? 0 : as.length - 1) : Math.max(0, Math.min(as.length - 1, as.findIndex(a => a.id === tSel) + dir));
@@ -608,7 +647,7 @@ export default function VocalSurgeonPage() {
             <FolderOpen size={15} /><span className="hidden sm:inline">Open</span>
           </button>
           <p className="w-full text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {projectId ? (unsaved ? "Unsaved changes — the takes, reference and your hand edits are kept; fixed audio is re-made when you open it." : "Saved to your projects.") : "Saving keeps the takes, the reference and every hand edit in your projects so you can come back to it."}
+            {projectId ? (saving ? "Saving…" : unsaved ? (onlyDerivedMissing ? "Changes save automatically…" : "New files added — press Save changes to upload them.") : "Saved to your projects — edits save automatically. Fixed audio is re-made when you open it.") : "Saving keeps the takes, the reference and every hand edit in your projects so you can come back to it."}
           </p>
           {openMenu && (
             <div className="absolute right-3 top-14 z-40 w-[min(22rem,calc(100%-1.5rem))] rounded-xl border shadow-xl p-2 max-h-80 overflow-auto" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
@@ -743,6 +782,11 @@ export default function VocalSurgeonPage() {
             </div>
           </div>
         )}
+        {restoring && (
+          <p className="mb-4 text-xs rounded-xl px-3 py-2" style={{ backgroundColor: `${ROSE}14`, color: "var(--text)" }}>
+            Restoring your saved session — the engines are re-making the corrected takes with your hand edits. This takes a few seconds per take.
+          </p>
+        )}
         {error && <p className="mb-4 text-sm" style={{ color: BAD }} role="alert">{error}</p>}
 
         {/* 3 · editor for the selected take */}
@@ -828,19 +872,80 @@ export default function VocalSurgeonPage() {
                     <Card>
                       <div className="flex flex-wrap items-center gap-2 mb-3">
                         <h3 className="text-base font-bold mr-auto">Fine-tune by hand</h3>
+                        <div role="radiogroup" aria-label="Edit mode" className="flex rounded-lg overflow-hidden border" style={{ borderColor: "var(--border)" }}>
+                          {([[false, MousePointer2, "Words"], [true, BetweenHorizontalStart, "Section"]] as const).map(([v, Icon, label]) => (
+                            <button key={label} role="radio" aria-checked={secMode === v} onClick={() => { setSecMode(v); if (!v) { setSection(null); setPendingMs(0); } }}
+                              className="h-8 px-2.5 text-xs font-semibold flex items-center gap-1.5" style={secMode === v ? { backgroundColor: `${v ? SEL : ROSE}22`, color: v ? SEL : ROSE } : { color: "var(--text-muted)" }}>
+                              <Icon size={13} />{label}
+                            </button>
+                          ))}
+                        </div>
                         {laneSelect}
-                        <button onClick={applyTiming} disabled={!sel.tDirty || working} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-40" style={{ backgroundColor: ROSE, color: "#fff" }}><Wand2 size={15} />Apply changes</button>
+                        <button onClick={() => applyTiming()} disabled={!sel.tDirty || working} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-40" style={{ backgroundColor: ROSE, color: "#fff" }}><Wand2 size={15} />Apply changes</button>
                       </div>
                       <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
                         Each line is a word, coloured by how far off it was (<span style={{ color: GOOD }}>≤20 ms</span>, <span style={{ color: WARN }}>≤40</span>, <span style={{ color: BAD }}>more</span>). The top lane is what you line up to; below it the take as sung, then the fixed take. Drag a pink handle to move a word<span className="sm:hidden">; long-press to hear that spot.</span><span className="hidden sm:inline">, or select it and use ←/→ (Shift ±1 ms, Alt ±10 ms), S to snap, Delete to leave as sung. Double-click to hear that spot.</span>
                       </p>
                       <TimingEditor duration={sel.buf.duration} sr={sel.buf.sampleRate} original={sel.buf.getChannelData(0)} fixed={sel.timed.getChannelData(0)} refLane={refLane}
                         grid={sel.tplan.spec.kind === "grid" ? song?.grid ?? null : null} sub={sel.tset.sub}
-                        anchors={sel.anchors} selected={tSel} onSelect={setTSel} onMove={(id, t) => editAnchor(id, { target: t, enabled: true, manual: true })}
+                        anchors={shownAnchors(sel)} selected={tSel} onSelect={setTSel} onMove={(id, t) => editAnchor(id, { target: t - offOf(id), enabled: true, manual: true })}
                         onNudge={(id, ms) => { const a = sel.anchors[id]; if (a) editAnchor(id, { target: a.target + ms / 1000, enabled: true, manual: true }); }}
-                        onSnap={id => { const a = sel.anchors[id]; if (a) editAnchor(id, { target: a.ref, enabled: true, manual: true }); }}
+                        onSnap={id => { const a = sel.anchors[id]; if (a) editAnchor(id, { target: a.ref - offOf(id), enabled: true, manual: true }); }}
                         onToggle={(id, en) => { const a = sel.anchors[id]; if (a) editAnchor(id, { enabled: en, manual: true, target: en ? a.target : a.src + sel.tset.slipMs / 1000 }); }}
-                        onAudition={audition} onSeek={seek} view={tView} onView={setTView} getPos={getPos} playing={!!playing} follow={follow} onFollow={setFollow} />
+                        onAudition={audition} onSeek={seek} view={tView} onView={setTView} getPos={getPos} playing={!!playing} follow={follow} onFollow={setFollow}
+                        sectionMode={secMode} section={section} pendingMs={pendingMs} onSection={r => { setSection(r); if (r) setSecMode(true); }} onPending={setPendingMs} onApplySection={applySection} moves={movesShown(sel)} />
+                      {secMode && (
+                        <div className="rounded-xl p-3 sm:p-4 mt-3 border" style={{ borderColor: `${SEL}66`, backgroundColor: `${SEL}0d` }}>
+                          {!section ? (
+                            <p className="text-xs" style={{ color: "var(--text-muted)" }}>Drag across the take to mark a section from A to B (on a computer, Shift + drag works in Words mode too).</p>
+                          ) : (
+                            <>
+                              <div className="flex flex-wrap items-center gap-2 mb-3">
+                                <p className="text-sm font-bold mr-auto">Section <span className="font-mono text-xs font-normal" style={{ color: "var(--text-muted)" }}>A {fmtTime(section.a)} → B {fmtTime(section.b)} · {(section.b - section.a).toFixed(2)} s</span></p>
+                                <button onClick={() => audition(section.a)} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }}><Play size={12} />Hear it</button>
+                                <button onClick={() => { setSection(null); setPendingMs(0); }} className="h-8 w-8 rounded-lg border flex items-center justify-center" style={{ borderColor: "var(--border)" }} aria-label="Clear the section"><X size={14} /></button>
+                              </div>
+                              <div role="radiogroup" aria-label="How the section moves" className="grid sm:grid-cols-2 gap-2 mb-3">
+                                {([["detached", Unlink2, "Move detached", "Only the section moves. Left and right stay exactly the same; the gap it leaves is silent."], ["glued", Link2, "Move glued", "The section moves and a short stretch either side bends with it. Best in tight spots."]] as const).map(([k, Icon, label, hint]) => (
+                                  <button key={k} role="radio" aria-checked={secKind === k} onClick={() => setSecKind(k)} className="text-left rounded-lg border p-2.5"
+                                    style={{ borderColor: secKind === k ? SEL : "var(--border)", backgroundColor: secKind === k ? `${SEL}1a` : undefined }}>
+                                    <span className="flex items-center gap-1.5 text-xs font-bold" style={{ color: secKind === k ? SEL : undefined }}><Icon size={13} />{label}</span>
+                                    <span className="block text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>{hint}</span>
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs mr-1" style={{ color: "var(--text-muted)" }}>Move by</span>
+                                {[-10, -1].map(d => <button key={d} onClick={() => setPendingMs(v => v + d)} className="h-9 px-2.5 rounded-lg text-xs font-mono border" style={{ borderColor: "var(--border)" }}>{d} ms</button>)}
+                                <input type="number" value={pendingMs} onChange={e => setPendingMs(Math.max(-2000, Math.min(2000, Math.round(+e.target.value || 0))))} aria-label="Move by (ms)"
+                                  className="h-9 w-20 rounded-lg border px-2 text-sm font-mono text-center" style={{ borderColor: SEL, backgroundColor: "var(--card)", color: "var(--text)" }} />
+                                {[1, 10].map(d => <button key={d} onClick={() => setPendingMs(v => v + d)} className="h-9 px-2.5 rounded-lg text-xs font-mono border" style={{ borderColor: "var(--border)" }}>+{d} ms</button>)}
+                                <button onClick={applySection} disabled={!pendingMs || working} className="h-9 px-4 rounded-lg text-sm font-semibold flex items-center gap-1.5 disabled:opacity-40 sm:ml-auto" style={{ backgroundColor: SEL, color: "#fff" }}>
+                                  <BetweenHorizontalStart size={14} />Move section
+                                </button>
+                              </div>
+                              <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>Drag inside the marked section, or use ←/→ (Shift ±10 ms), then Enter to move it. Esc clears.</p>
+                              {tight && (
+                                <p className="text-xs mt-2 flex flex-wrap items-center gap-2" style={{ color: WARN }}>
+                                  <AlertTriangle size={13} />It would land on top of singing next to it.
+                                  <button onClick={() => setSecKind("glued")} className="underline font-semibold">Use glued instead</button>
+                                </p>
+                              )}
+                            </>
+                          )}
+                          {sel.moves.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-3 border-t" style={{ borderColor: "var(--border)" }}>
+                              <span className="text-xs mr-1" style={{ color: "var(--text-muted)" }}>Moved sections</span>
+                              {sel.moves.map(m => (
+                                <span key={m.id} className="flex items-center gap-1 pl-2 pr-1 py-1 rounded-md text-[11px] font-mono" style={{ backgroundColor: `${m.mode === "glued" ? ROSE : WARN}1f`, color: m.mode === "glued" ? ROSE : WARN }}>
+                                  {fmtTime(m.a)}–{fmtTime(m.b)} {m.ms > 0 ? "+" : ""}{m.ms} ms · {m.mode}
+                                  <button onClick={() => removeMove(m.id)} disabled={working} className="w-5 h-5 rounded flex items-center justify-center" aria-label="Undo this section move"><X size={11} /></button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       
                       <div className="grid lg:grid-cols-2 gap-4 mt-5">
                         <div className="rounded-xl p-3 sm:p-4" style={{ backgroundColor: "var(--card)" }}>

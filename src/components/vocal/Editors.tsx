@@ -25,6 +25,7 @@ import type { Note } from "@/intelligence/vocal/tune";
 import { noteName } from "@/intelligence/vocal/tune";
 
 export const ROSE = "#F43F5E";
+export const SEL = "#A78BFA";
 export const GOOD = "#22C55E", WARN = "#F59E0B", BAD = "#EF4444", ORIG = "#94A3B8", GUIDE = "#14D8C4", REFC = "#00B7FF";
 export interface View { start: number; span: number }
 export interface RefLane { data: Float32Array; sr: number; label: string; color: string }
@@ -155,6 +156,10 @@ export function TimingEditor(p: {
   onSelect: (id: number | null) => void; onMove: (id: number, target: number) => void; onSeek: (t: number) => void;
   onNudge: (id: number, ms: number) => void; onSnap: (id: number) => void; onToggle: (id: number, enabled: boolean) => void; onAudition: (t: number) => void;
   view: View; onView: (v: View) => void; getPos: () => number; playing: boolean; follow: boolean; onFollow: (f: boolean) => void;
+  /** section tool (times are as heard in the fixed take) */
+  sectionMode?: boolean; section?: { a: number; b: number } | null; pendingMs?: number;
+  onSection?: (r: { a: number; b: number } | null) => void; onPending?: (ms: number) => void; onApplySection?: () => void;
+  moves?: { A: number; B: number; mode: "glued" | "detached" }[];
 }) {
   const wrap = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), head = useRef<HTMLDivElement>(null);
   const width = useWidth(wrap), theme = useThemeKey(), narrow = useNarrow();
@@ -230,12 +235,37 @@ export function TimingEditor(p: {
       }
     }
     g.globalAlpha = 1;
+    // sections already moved (where they sit now)
+    for (const m of p.moves ?? []) {
+      const c = m.mode === "glued" ? ROSE : WARN, y0 = p.fixed ? lanes.fixed.y : lanes.orig.y, h = p.fixed ? lanes.fixed.h : lanes.orig.h;
+      g.fillStyle = c; g.globalAlpha = 0.13; g.fillRect(xx(m.A), y0, xx(m.B) - xx(m.A), h);
+      g.globalAlpha = 0.9; g.fillRect(xx(m.A), y0 + h - 3, xx(m.B) - xx(m.A), 3);
+    }
+    // the selected section A–B, and where it will go
+    if (p.section) {
+      const xa = xx(p.section.a), xb = xx(p.section.b);
+      g.fillStyle = SEL; g.globalAlpha = 0.12; g.fillRect(xa, RULER, xb - xa, H - RULER);
+      g.globalAlpha = 1; g.strokeStyle = SEL; g.lineWidth = 1.5;
+      for (const xv of [xa, xb]) { g.beginPath(); g.moveTo(xv, 0); g.lineTo(xv, H); g.stroke(); }
+      g.font = "700 10px system-ui, sans-serif"; g.fillStyle = SEL;
+      g.fillRect(xa - 1, 0, 13, 14); g.fillRect(xb - 12, 0, 13, 14);
+      g.fillStyle = "#fff"; g.fillText("A", xa + 2, 11); g.fillText("B", xb - 9, 11);
+      if (p.pendingMs) {
+        const d = p.pendingMs / 1000, y0 = p.fixed ? lanes.fixed.y : lanes.orig.y, h = p.fixed ? lanes.fixed.h : lanes.orig.h;
+        g.strokeStyle = SEL; g.setLineDash([4, 3]); g.lineWidth = 1.5; g.strokeRect(xx(p.section.a + d), y0 + 2, xb - xa, h - 4); g.setLineDash([]);
+        const ym = y0 + h / 2, x0 = p.pendingMs > 0 ? xb : xa, x1 = x0 + (xx(p.section.a + d) - xa);
+        g.beginPath(); g.moveTo(x0, ym); g.lineTo(x1, ym); g.stroke();
+        g.fillStyle = SEL; g.font = "700 11px ui-monospace, monospace";
+        g.fillText(`${p.pendingMs > 0 ? "+" : ""}${p.pendingMs} ms`, Math.min(xa, xx(p.section.a + d)) + 4, y0 + 14);
+      }
+    }
+    g.globalAlpha = 1;
     if (p.refLane) laneLabel(g, p.refLane.label.toUpperCase(), 6, lanes.ref.y + 13, p.refLane.color);
     laneLabel(g, "ORIGINAL TAKE", 6, lanes.orig.y + lanes.orig.h - 6, ORIG);
     if (p.fixed) laneLabel(g, "FIXED", 6, lanes.fixed.y + 13, ROSE);
-  }, [width, H, view, p.original, p.fixed, p.refLane, p.grid, p.sub, p.anchors, p.selected, p.sr, theme, narrow, lanes.ref.y, lanes.ref.h, lanes.orig.y, lanes.orig.h, lanes.fixed.y, lanes.fixed.h]);
+  }, [width, H, view, p.original, p.fixed, p.refLane, p.grid, p.sub, p.anchors, p.selected, p.sr, theme, narrow, lanes.ref.y, lanes.ref.h, lanes.orig.y, lanes.orig.h, lanes.fixed.y, lanes.fixed.h, p.section, p.pendingMs, p.moves]);
 
-  const drag = useRef<{ kind: "anchor" | "pan" | "none"; id?: number; x0: number; start0: number; moved: boolean; touch: boolean; timer?: ReturnType<typeof setTimeout> }>({ kind: "none", x0: 0, start0: 0, moved: false, touch: false });
+  const drag = useRef<{ kind: "anchor" | "pan" | "sel" | "secmove" | "none"; id?: number; x0: number; start0: number; moved: boolean; touch: boolean; t0?: number; base?: number; timer?: ReturnType<typeof setTimeout> }>({ kind: "none", x0: 0, start0: 0, moved: false, touch: false });
   const hit = (px: number, touch: boolean) => {
     let best: Anchor | null = null, bd = touch ? 18 : 9;
     for (const a of p.anchors) { const d = Math.abs(x(a.enabled ? a.target : a.src) - px); if (d < bd) { bd = d; best = a; } }
@@ -253,9 +283,14 @@ export function TimingEditor(p: {
   };
   return (
     <div>
-      <div ref={wrap} tabIndex={0} className="relative w-full rounded-xl overflow-hidden select-none outline-none focus-visible:ring-2" style={{ height: H, backgroundColor: "var(--card)", cursor: "crosshair", touchAction: "pan-y" }}
+      <div ref={wrap} tabIndex={0} className="relative w-full rounded-xl overflow-hidden select-none outline-none focus-visible:ring-2" style={{ height: H, backgroundColor: "var(--card)", cursor: p.sectionMode ? "col-resize" : "crosshair", touchAction: p.sectionMode ? "none" : "pan-y" }}
         onKeyDown={e => {
           if (isTyping(e)) return;
+          if (p.sectionMode && p.section) {
+            if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); p.onPending?.((p.pendingMs ?? 0) + (e.key === "ArrowRight" ? 1 : -1) * (e.altKey || e.shiftKey ? 10 : 1)); return; }
+            if (e.key === "Enter") { e.preventDefault(); p.onApplySection?.(); return; }
+            if (e.key === "Escape") { p.onSection?.(null); return; }
+          }
           if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
             e.preventDefault();
             const dir = e.key === "ArrowRight" ? 1 : -1;
@@ -267,9 +302,15 @@ export function TimingEditor(p: {
         }}
         onDoubleClick={e => { const a = hit(local(e), false); p.onAudition(Math.max(0, (a ? Math.min(a.src, a.target) : tAt(local(e))) - 0.4)); }}
         onPointerDown={e => {
-          const touch = e.pointerType === "touch", px = local(e), a = hit(px, touch);
+          const touch = e.pointerType === "touch", px = local(e);
           wrap.current?.focus({ preventScroll: true });
           (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+          if ((p.sectionMode || e.shiftKey) && p.onSection) {
+            const t = tAt(px), inside = p.section && t >= p.section.a && t <= p.section.b;
+            drag.current = inside ? { kind: "secmove", x0: px, start0: view.start, moved: false, touch, base: p.pendingMs ?? 0 } : { kind: "sel", x0: px, start0: view.start, moved: false, touch, t0: t };
+            return;
+          }
+          const a = hit(px, touch);
           drag.current = a ? { kind: "anchor", id: a.id, x0: px, start0: view.start, moved: false, touch } : { kind: "pan", x0: px, start0: view.start, moved: false, touch };
           if (a) {
             p.onSelect(a.id);
@@ -281,13 +322,16 @@ export function TimingEditor(p: {
           const px = local(e);
           if (Math.abs(px - d.x0) > (d.touch ? 6 : 3)) { d.moved = true; if (d.timer) clearTimeout(d.timer); }
           if (!d.moved) return;
-          if (d.kind === "anchor" && d.id != null) p.onMove(d.id, tAt(px));
+          if (d.kind === "sel" && d.t0 != null) { const t = Math.max(0, Math.min(p.duration, tAt(px))); p.onSection?.({ a: Math.min(d.t0, t), b: Math.max(d.t0, t) }); p.onPending?.(0); }
+          else if (d.kind === "secmove") p.onPending?.(Math.round((d.base ?? 0) + ((px - d.x0) / width) * view.span * 1000));
+          else if (d.kind === "anchor" && d.id != null) p.onMove(d.id, tAt(px));
           else if (d.kind === "pan") p.onView(clampView({ ...view, start: d.start0 - ((px - d.x0) / width) * view.span }, p.duration));
         }}
         onPointerUp={e => {
           const d = drag.current; if (d.timer) clearTimeout(d.timer);
           drag.current = { kind: "none", x0: 0, start0: 0, moved: false, touch: false };
           if (!d.moved && d.kind === "pan") { p.onSelect(null); p.onSeek(tAt(local(e))); }
+          if (!d.moved && d.kind === "sel") { p.onSection?.(null); p.onSeek(tAt(local(e))); }
         }}
         onPointerCancel={() => { if (drag.current.timer) clearTimeout(drag.current.timer); drag.current = { kind: "none", x0: 0, start0: 0, moved: false, touch: false }; }}>
         <canvas ref={canvas} style={{ width: "100%", height: H, display: "block" }} role="img" aria-label="Timing editor. Reference on top, your take, then the fixed take. Drag a pink handle to move a word; double-click a word to hear it." />
