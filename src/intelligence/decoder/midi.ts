@@ -15,6 +15,7 @@
 import { detectTempo } from "@/intelligence/ears/tempoDetector";
 import { detectKey } from "@/intelligence/ears/keyDetector";
 import type { StemKey } from "./types";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 export interface MidiNote { pitch: number; start: number; duration: number; velocity: number }
 export interface StemNotes { notes: MidiNote[]; drums: boolean; duration: number }
@@ -97,11 +98,15 @@ async function toMono22k(audio: Blob): Promise<{ samples: Float32Array; duration
   return { samples: out, duration: buf.duration };
 }
 
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "midi"). */
+export function getStemNotes(...args: Parameters<typeof getStemNotesImpl>) {
+  return trackEngine("midi", () => getStemNotesImpl(...args), { audioSec: undefined });
+}
 /**
  * Notes for one stem. `path` is the stem's storage path (cache key).
  * Uses memory → browser cache → transcribes (once per device).
  */
-export async function getStemNotes(
+async function getStemNotesImpl(
   key: StemKey,
   path: string,
   audio: () => Promise<Blob>,

@@ -7,8 +7,13 @@ import { analyzeDynamics } from "./dynamicAnalyzer";
 import { analyzeFrequency } from "./frequencyAnalyzer";
 import { analyzeStereo } from "./stereoAnalyzer";
 import type { AudioAnalysis } from "./types";
+import { trackEngine } from "@/lib/engineTelemetry";
 
-export async function analyzeAudio(
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "ears"). */
+export function analyzeAudio(...args: Parameters<typeof analyzeAudioImpl>) {
+  return trackEngine("ears", () => analyzeAudioImpl(...args), { audioSec: undefined });
+}
+async function analyzeAudioImpl(
   file: File
 ): Promise<AudioAnalysis> {
   try {

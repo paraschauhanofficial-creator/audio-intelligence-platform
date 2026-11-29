@@ -7,3 +7,4 @@ export * from "./wsola";
 export * from "./timing";
 export * from "./analysis";
 export { monoOf } from "./fft";
+export * from "./session";

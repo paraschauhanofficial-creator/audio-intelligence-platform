@@ -93,6 +93,30 @@ export async function gridFromBacking(buffer: AudioBuffer, bpm?: number): Promis
   return { bpm: Math.round(best.bpm * 100) / 100, offset: best.phase };
 }
 
+/**
+ * Tempo from onsets alone (no backing): autocorrelation of a smoothed onset
+ * train, scored at the beat, half-beat and double-beat lags with a prior
+ * around 110 BPM, then refined on a 0.02 BPM comb. Vocals give a usable but
+ * less certain answer — the UI says so.
+ */
+export function estimateTempo(onsets: Onset[], duration: number): { bpm: number; confidence: number } | null {
+  if (onsets.length < 12) return null;
+  const hop = 0.01, n = Math.ceil(duration / hop) + 1, x = new Float64Array(n);
+  for (const o of onsets) { const c = Math.round(o.time / hop); for (let k = -3; k <= 3; k++) if (c + k >= 0 && c + k < n) x[c + k] += o.strength * Math.exp(-(k * k) / 4); }
+  const ac = (lagSec: number) => { const L = Math.round(lagSec / hop); let s = 0; for (let i = 0; i + L < n; i++) s += x[i] * x[i + L]; return s / Math.max(1, n - L); };
+  const zero = ac(0) || 1;
+  let best = { bpm: 0, s: -Infinity }, second = -Infinity;
+  for (let bpm = 60; bpm <= 180; bpm += 0.5) {
+    const T = 60 / bpm, prior = Math.exp(-0.5 * (Math.log2(bpm / 110) / 0.6) ** 2);
+    const s = (ac(T) + 0.5 * ac(T / 2) + 0.25 * ac(2 * T)) / zero * (0.6 + 0.4 * prior);
+    if (s > best.s) { if (Math.abs(bpm - best.bpm) > 4) second = best.s; best = { bpm, s }; } else if (Math.abs(bpm - best.bpm) > 4 && s > second) second = s;
+  }
+  let fine = best.bpm, fv = -1;
+  for (let b = best.bpm - 1; b <= best.bpm + 1; b += 0.02) { const f = circularFit(onsets, 30 / b); if (f.coherence > fv) { fv = f.coherence; fine = b; } }
+  if (Math.abs(fine - Math.round(fine)) < 0.1) fine = Math.round(fine);
+  return { bpm: Math.round(fine * 100) / 100, confidence: Math.max(0, Math.min(1, (best.s - Math.max(0, second)) / best.s * 2 + fv * 0.5)) };
+}
+
 /** Grid phase from the vocal itself (on the 1/8 grid — vocals rarely sit only on beats). */
 export function phaseFromOnsets(onsets: Onset[], bpm: number): number {
   return circularFit(onsets, 30 / bpm).phase;
@@ -101,7 +125,11 @@ export function phaseFromOnsets(onsets: Onset[], bpm: number): number {
 // ─────────────────────────── guide alignment (DTW) ───────────────────────────
 export interface Features { hop: number; n: number; dim: number; data: Float32Array }
 
-export async function dtwFeatures(channels: Float32Array[], sr: number): Promise<Features> {
+/**
+ * `rhythm` mode keeps mostly loudness and attacks (little spectral shape), so a
+ * harmony or ad-lib can be lined up with a lead singing different notes.
+ */
+export async function dtwFeatures(channels: Float32Array[], sr: number, mode: "full" | "rhythm" = "full"): Promise<Features> {
   const x = monoOf(channels), N = 1024, hop = Math.round(sr * 0.01), dim = 21;
   const n = Math.max(1, Math.floor((x.length - N) / hop) + 1), w = hann(N);
   const re = new Float64Array(N), im = new Float64Array(N), data = new Float32Array(n * dim);
@@ -130,18 +158,44 @@ export async function dtwFeatures(channels: Float32Array[], sr: number): Promise
     m /= 20;
     const loud = (data[f * dim + 20] - mu) / sd;
     const silent = loud < -1.2;
-    for (let b = 0; b < 20; b++) data[f * dim + b] = silent ? 0 : (data[f * dim + b] - m) * 0.6;
-    data[f * dim + 20] = loud * 2;
+    for (let b = 0; b < 20; b++) data[f * dim + b] = silent ? 0 : (data[f * dim + b] - m) * (mode === "rhythm" ? 0.12 : 0.6);
+    data[f * dim + 20] = loud * (mode === "rhythm" ? 3 : 2);
   }
   return { hop: hop / sr, n, dim, data };
 }
 
-/** Banded DTW; returns, for each frame of `a`, the matching time in `b` (s). */
-export async function dtwMap(a: Features, b: Features, radiusSec = 1.5): Promise<Float32Array> {
-  const n = a.n, m = b.n, R = Math.round(radiusSec / a.hop), W = 2 * R + 1, dim = a.dim;
+/**
+ * Global offset (s) of `a` inside `b` from their loudness envelopes: how much
+ * later the same material appears in `b`. Small offsets are preferred (most
+ * takes are exported from bar 1), so repeated choruses don't fool it.
+ */
+export function estimateOffset(a: Features, b: Features, maxSec = 30): number {
+  const dec = 5, la: number[] = [], lb: number[] = [], k = a.dim - 1;
+  for (let i = 0; i < a.n; i += dec) la.push(Math.max(-1.5, a.data[i * a.dim + k]));
+  for (let i = 0; i < b.n; i += dec) lb.push(Math.max(-1.5, b.data[i * b.dim + k]));
+  const hop = a.hop * dec, maxLag = Math.round(maxSec / hop);
+  const score = (lag: number) => {
+    let s = 0, c = 0;
+    for (let i = 0; i < la.length; i++) { const j = i + lag; if (j < 0 || j >= lb.length) continue; s += la[i] * lb[j]; c++; }
+    return c > la.length * 0.3 ? s / c : -Infinity;
+  };
+  let best = 0, bv = score(0);
+  for (let lag = -maxLag; lag <= maxLag; lag++) {
+    const v = score(lag) - 0.04 * Math.abs(lag * hop); // prior: stay near 0
+    if (v > bv * 1.15 + 0.02 && v > bv) { bv = v; best = lag; }
+  }
+  return best * hop;
+}
+
+/**
+ * Banded DTW (slope-1 band around `offsetSec`, free start and end so partial
+ * takes work); returns, for each frame of `a`, the matching time in `b` (s).
+ */
+export async function dtwMap(a: Features, b: Features, radiusSec = 1.5, offsetSec = 0): Promise<Float32Array> {
+  const n = a.n, m = b.n, R = Math.round(radiusSec / a.hop), W = 2 * R + 1, dim = a.dim, off = Math.round(offsetSec / a.hop);
   const D = new Float32Array(n * W).fill(Infinity), back = new Uint8Array(n * W);
-  const centre = (i: number) => Math.round((i * (m - 1)) / Math.max(1, n - 1));
-  const cell = (i: number, j: number) => { const c = j - centre(i) + R; return c >= 0 && c < W ? i * W + c : -1; };
+  const centre = (i: number) => i + off;
+  const cell = (i: number, j: number) => { const c = j - centre(i) + R; return i >= 0 && c >= 0 && c < W && j >= 0 && j < m ? i * W + c : -1; };
   for (let i = 0; i < n; i++) {
     if (i % 2000 === 0 && i) await tick();
     const ci = centre(i);
@@ -150,9 +204,9 @@ export async function dtwMap(a: Features, b: Features, radiusSec = 1.5): Promise
       for (let k = 0; k < dim; k++) { const v = a.data[i * dim + k] - b.data[j * dim + k]; d += v * v; }
       d = Math.sqrt(d);
       const id = i * W + (j - ci + R);
-      if (i === 0 && j === 0) { D[id] = d; continue; }
+      if (i === 0) { D[id] = d; continue; } // free start
       let best = Infinity, dir = 0;
-      const p1 = i > 0 && j > 0 ? cell(i - 1, j - 1) : -1, p2 = i > 0 ? cell(i - 1, j) : -1, p3 = j > 0 ? cell(i, j - 1) : -1;
+      const p1 = cell(i - 1, j - 1), p2 = cell(i - 1, j), p3 = cell(i, j - 1);
       if (p1 >= 0 && D[p1] < best) { best = D[p1]; dir = 1; }
       if (p2 >= 0 && D[p2] + d * 0.5 < best) { best = D[p2] + d * 0.5; dir = 2; }
       if (p3 >= 0 && D[p3] + d * 0.5 < best) { best = D[p3] + d * 0.5; dir = 3; }
@@ -160,22 +214,21 @@ export async function dtwMap(a: Features, b: Features, radiusSec = 1.5): Promise
       D[id] = best + d; back[id] = dir;
     }
   }
-  // backtrack
+  // free end: cheapest cell in the last row
+  let i = n - 1, j = -1, bv = Infinity;
+  for (let q = Math.max(0, centre(i) - R); q <= Math.min(m - 1, centre(i) + R); q++) { const id = cell(i, q); if (id >= 0 && D[id] < bv) { bv = D[id]; j = q; } }
+  const out = new Float32Array(n);
+  if (j < 0) { for (let k = 0; k < n; k++) out[k] = (k + off) * b.hop; return out; }
   const sumJ = new Float64Array(n), cnt = new Float64Array(n);
-  let i = n - 1, j = m - 1;
-  if (cell(i, j) < 0 || D[cell(i, j)] === Infinity) { // band missed the corner → straight diagonal
-    const out = new Float32Array(n); for (let k = 0; k < n; k++) out[k] = (centre(k) * b.hop); return out;
-  }
   while (i >= 0 && j >= 0) {
     sumJ[i] += j; cnt[i]++;
+    if (i === 0) break;
     const id = cell(i, j), dir = id >= 0 ? back[id] : 1;
-    if (i === 0 && j === 0) break;
-    if (dir === 1) { i--; j--; } else if (dir === 2) i--; else if (dir === 3) j--; else { i--; j--; }
+    if (dir === 2) i--; else if (dir === 3) j--; else { i--; j--; }
   }
   const raw = new Float32Array(n);
-  for (let k = 0; k < n; k++) raw[k] = cnt[k] ? sumJ[k] / cnt[k] : centre(k);
-  // median-smooth (9 frames) and keep monotonic
-  const out = new Float32Array(n), tmp: number[] = [];
+  for (let k = 0; k < n; k++) raw[k] = cnt[k] ? sumJ[k] / cnt[k] : k + off;
+  const tmp: number[] = [];
   for (let k = 0; k < n; k++) {
     tmp.length = 0;
     for (let q = Math.max(0, k - 4); q <= Math.min(n - 1, k + 4); q++) tmp.push(raw[q]);
@@ -213,7 +266,19 @@ export const TIMING_DEFAULT: TimingSettings = { sub: "1/16", strength: 0.85, win
 
 export type RefFn = (t: number) => number;
 export const gridRef = (g: Grid, sub: Subdivision): RefFn => t => nearestGrid(t, g, sub);
-export const guideRef = (map: Float32Array, hop: number): RefFn => t => mapAt(map, hop, t);
+/**
+ * Guide reference: DTW gives the matching moment to ~10 ms; when the guide has
+ * an attack within ±70 ms of it, snap to that attack (our onset detector is
+ * accurate to ~2 ms) so words land on the guide's consonants, not on a frame.
+ */
+export const guideRef = (map: Float32Array, hop: number, targetOnsets?: number[]): RefFn => t => {
+  const m = mapAt(map, hop, t);
+  if (!targetOnsets?.length) return m;
+  let lo = 0, hi = targetOnsets.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (targetOnsets[mid] <= m) lo = mid; else hi = mid; }
+  const best = Math.abs(targetOnsets[lo] - m) <= Math.abs(targetOnsets[hi] - m) ? targetOnsets[lo] : targetOnsets[hi];
+  return Math.abs(best - m) <= 0.07 ? best : m;
+};
 
 /** Overall placement: median signed offset (ms) between onsets and their reference. */
 export function medianOffsetMs(onsets: Onset[], ref: RefFn, windowMs: number) {

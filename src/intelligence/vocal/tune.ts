@@ -79,6 +79,8 @@ export interface Note {
   shift: number;      // semitones added to target
   amount: number | null; // per-note override 0..1 (null = global)
   bypass: boolean;
+  /** where the target came from: the song key, or the reference singer's melody */
+  source?: "key" | "melody";
 }
 
 /**
@@ -179,4 +181,25 @@ export function correctionCurve(track: PitchTrack, notes: Note[], s: TuneSetting
     prevEnd = note.end;
   }
   return { out, ratio, targetOf };
+}
+
+/**
+ * Melody mode: each note's target becomes the pitch the reference singer holds
+ * at the same moment (mapped through `refTime`), folded to the take's octave.
+ * Notes the reference doesn't sing (or sings far away — harmony, ad-lib) keep
+ * their key target.
+ */
+export function melodyTargets(notes: Note[], track: PitchTrack, ref: PitchTrack, refTime: (t: number) => number): Note[] {
+  return notes.map(n => {
+    const a = refTime(track.times[n.start]), b = refTime(track.times[Math.max(n.start, n.end - 1)]);
+    const i0 = Math.max(0, Math.floor((a - ref.times[0]) / ref.hop)), i1 = Math.min(ref.midi.length - 1, Math.ceil((b - ref.times[0]) / ref.hop));
+    const vals: number[] = [];
+    for (let i = i0; i <= i1; i++) if (Number.isFinite(ref.midi[i])) vals.push(ref.midi[i]);
+    if (i1 < i0 || vals.length < Math.max(3, (i1 - i0 + 1) * 0.4)) return { ...n, source: "key" as const };
+    vals.sort((p, q) => p - q);
+    let R = vals[vals.length >> 1];
+    R += 12 * Math.round((n.sung - R) / 12);
+    if (Math.abs(R - n.sung) > 2.5) return { ...n, source: "key" as const };
+    return { ...n, target: Math.round(R), source: "melody" as const };
+  });
 }

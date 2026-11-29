@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
-import { Shield, Crown, User as UserIcon, Plus, Mail, X, Check, Trash2 } from "lucide-react";
+import { Shield, Crown, User as UserIcon, Plus, Mail, X, Check, Trash2, Users, Cpu } from "lucide-react";
+import EnginesPanel from "@/components/admin/EnginesPanel";
 
 interface Profile {
   id: string;
@@ -25,6 +26,7 @@ function formatBytes(bytes: number) {
 export default function AdminPage() {
   const router = useRouter();
   const [authorized, setAuthorized] = useState<boolean | null>(null);
+  const [tab, setTab]               = useState<"users" | "engines">("users");
   const [users, setUsers]           = useState<Profile[]>([]);
   const [loading, setLoading]       = useState(true);
   const [search, setSearch]         = useState("");
@@ -220,15 +222,29 @@ export default function AdminPage() {
               <Shield size={28} style={{ color: "#FF6B4A" }} />
               Admin Panel
             </h2>
-            <p className="mt-1" style={{ color: "var(--text-muted)" }}>Manage users, roles, and plans.</p>
+            <p className="mt-1" style={{ color: "var(--text-muted)" }}>{tab === "users" ? "Manage users, roles, and plans." : "Engine health, live load and usage."}</p>
           </div>
-          <button onClick={() => setShowAddModal(true)}
+          {tab === "users" && <button onClick={() => setShowAddModal(true)}
             className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm"
             style={{ backgroundColor: "#00B7FF", color: "#000" }}>
             <Plus size={16} />
             Add User
-          </button>
+          </button>}
         </div>
+
+        <div role="tablist" aria-label="Admin sections" className="flex gap-1 p-1 rounded-xl mb-6 w-fit border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
+          {([["users", "Users", Users], ["engines", "Engines", Cpu]] as const).map(([id, label, Icon]) => (
+            <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition"
+              style={tab === id ? { backgroundColor: "#00B7FF", color: "#000" } : { color: "var(--text-muted)" }}>
+              <Icon size={15} />{label}{id === "users" && users.length ? <span className="text-[11px] font-mono opacity-80">{users.length}</span> : null}
+            </button>
+          ))}
+        </div>
+
+        {tab === "engines" && <EnginesPanel getAuthHeader={getAuthHeader} />}
+
+        {tab === "users" && <>
 
         <input
           type="text" placeholder="Search by name or email..."
@@ -351,6 +367,7 @@ export default function AdminPage() {
             </table>
           </div>
         )}
+        </>}
       </div>
 
       {/* Add User Modal */}

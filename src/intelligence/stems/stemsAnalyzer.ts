@@ -12,6 +12,7 @@ import { analyzeDynamics }  from "@/intelligence/ears/dynamicAnalyzer";
 import { analyzeFrequency } from "@/intelligence/ears/frequencyAnalyzer";
 import { analyzeStereo }    from "@/intelligence/ears/stereoAnalyzer";
 import type { AudioFingerprint } from "./stemsIdentifier";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -89,6 +90,10 @@ export async function quickFingerprint(file: File): Promise<AudioFingerprint> {
   };
 }
 
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "stem-analysis"). */
+export function analyzeStem(...args: Parameters<typeof analyzeStemImpl>) {
+  return trackEngine("stem-analysis", () => analyzeStemImpl(...args), { audioSec: undefined });
+}
 // ─────────────────────────────────────────────────────────────────────────────
 // ANALYZE SINGLE STEM — full Aura Ears suite
 // Detectors confirmed return shapes:
@@ -101,7 +106,7 @@ export async function quickFingerprint(file: File): Promise<AudioFingerprint> {
 //   analyzeFrequency  → { sub, bass, lowMid, mid, highMid, air }
 //   analyzeStereo     → { correlation, stereoWidth }
 // ─────────────────────────────────────────────────────────────────────────────
-export async function analyzeStem(
+async function analyzeStemImpl(
   file:            File,
   runKeyDetection: boolean,
   onProgress:      (p: StemAnalysisProgress) => void = () => {},

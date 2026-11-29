@@ -16,6 +16,7 @@ import {
 import type { ChannelSettings, FxSettings, MasterSettings } from "./types";
 import { defaultFx } from "./types";
 import { masterBuffer, type MasterResult } from "../master/auraMaster";
+import { startRun, type RunHandle } from "@/lib/engineTelemetry";
 
 export interface EngineTrack { id: string; buffer: AudioBuffer }
 export interface ChannelLevel { peakL: number; peakR: number; rmsL: number; rmsR: number } // dBFS
@@ -56,11 +57,16 @@ export class DawEngine {
   private fast = { pk: [0, 0], tp: [0, 0], ms: [0, 0] };
   private gr = 0;
 
+  private run: RunHandle | null = null;
+
   constructor() {
     this.ctx = new AudioContext({ latencyHint: "interactive" });
   }
 
   async init(tracks: EngineTrack[], channels: Record<string, ChannelSettings>, master: MasterSettings, fx: FxSettings = defaultFx()) {
+    // telemetry: one "daw" run per open session (ends on dispose)
+    this.run?.end("ok");
+    this.run = startRun("daw", { audioSec: tracks[0]?.buffer.duration });
     this.fxSettings = fx;
     this.tracks = tracks;
     this.channels = { ...channels };
@@ -246,6 +252,7 @@ export class DawEngine {
   }
 
   async dispose() {
+    this.run?.end("ok"); this.run = null;
     this.stopSources();
     try { await this.ctx.close(); } catch { /* */ }
   }

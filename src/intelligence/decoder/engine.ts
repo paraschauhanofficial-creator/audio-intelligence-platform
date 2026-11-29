@@ -12,6 +12,7 @@
 
 import type { DecodeFormat, StemKey } from "./types";
 import { isStemKey } from "./types";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 // A stem whose loudest sample is below this is treated as "not in the track".
 const SILENCE_THRESHOLD = Math.pow(10, -45 / 20); // -45 dBFS
@@ -118,8 +119,17 @@ function runOnce(
   });
 }
 
-/** Split a track into stems inside the browser. */
-export async function separateInBrowser(
+/** Split a track into stems inside the browser (telemetry: engine "demixer"). */
+export function separateInBrowser(
+  left: Float32Array,
+  right: Float32Array,
+  format: DecodeFormat,
+  onProgress: (p: EngineProgress) => void,
+): Promise<EngineStem[]> {
+  return trackEngine("demixer", run => separateImpl(left, right, format, p => { if (p.threads) run.setThreads(p.threads); onProgress(p); }), { audioSec: left.length / SAMPLE_RATE });
+}
+
+async function separateImpl(
   left: Float32Array,
   right: Float32Array,
   format: DecodeFormat,

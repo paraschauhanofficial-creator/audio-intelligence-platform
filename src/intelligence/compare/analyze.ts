@@ -11,6 +11,7 @@
  *   • tempo (web-audio-beat-detector, already in the app) and key (ears/keyDetector)
  */
 import { measureLoudness, LoudnessAccumulator, KWeighting } from "../loudness/bs1770";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 export const BANDS = [
   { key: "sub", label: "Sub", lo: 20, hi: 40 },
@@ -121,7 +122,11 @@ function bandPower(spec: Float64Array, binHz: number, lo: number, hi: number) {
   return p;
 }
 
-export async function analyzeTrack(buffer: AudioBuffer, name: string, file?: File): Promise<TrackProfile> {
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "mix-doctor"). */
+export function analyzeTrack(...args: Parameters<typeof analyzeTrackImpl>) {
+  return trackEngine("mix-doctor", () => analyzeTrackImpl(...args), { audioSec: args[0].duration });
+}
+async function analyzeTrackImpl(buffer: AudioBuffer, name: string, file?: File): Promise<TrackProfile> {
   const sr = buffer.sampleRate;
   const L = buffer.getChannelData(0), R = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : L;
   const chans = buffer.numberOfChannels > 1 ? [L, R] : [L];

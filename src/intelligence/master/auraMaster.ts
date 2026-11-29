@@ -26,6 +26,7 @@ import { renderMaster } from "../daw/graph";
 import { defaultMaster, type MasterSettings } from "../daw/types";
 import { planThreshold } from "../dsp/compressor";
 import { resolveGenre, type GenreProfile } from "../genre/profiles";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 export interface MasterParams {
   inputGain?: number;
@@ -109,11 +110,15 @@ export function planTonalBalance(premix: AudioBuffer, genre?: GenreProfile): { l
 
 export interface MasterPlan { settings: MasterSettings; mastered: AudioBuffer; lufs: number; passes: number }
 
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "mastering"). */
+export function planMaster(...args: Parameters<typeof planMasterImpl>) {
+  return trackEngine("mastering", () => planMasterImpl(...args), { audioSec: args[0].duration });
+}
 /**
  * Plan + render a master for a stereo premix. Iterates input gain on the real
  * chain (secant method) until integrated loudness hits the target.
  */
-export async function planMaster(premixIn: AudioBuffer, opts: Partial<MasterSettings> & { autoEq?: boolean; genre?: string | null } = {}): Promise<MasterPlan> {
+async function planMasterImpl(premixIn: AudioBuffer, opts: Partial<MasterSettings> & { autoEq?: boolean; genre?: string | null } = {}): Promise<MasterPlan> {
   const premix = toStereo(premixIn);
   const { genre: genreText, autoEq, ...rest } = opts;
   const g = genreText !== undefined ? resolveGenre(genreText) : null;

@@ -68,6 +68,7 @@ import { simulateStrip } from "../dsp/stripSim";
 import { defaultChannel, type ChannelSettings, type FxSettings } from "../daw/types";
 import { planThreshold } from "../dsp/compressor";
 import { resolveGenre, genreById, styleFor, delayMs, isBassSlot, isKickSlot, type GenreProfile } from "../genre/profiles";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -721,12 +722,16 @@ export interface MixDecisions {
   premixLufs: number;
 }
 
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "mixing"). */
+export function mixStemsWithDecisions(...args: Parameters<typeof mixStemsWithDecisionsImpl>) {
+  return trackEngine("mixing", () => mixStemsWithDecisionsImpl(...args), { audioSec: args[0][0]?.duration });
+}
 /**
  * mixStemsWithDecisions — Aura Mixer V4. Plans every channel, renders through
  * the shared DAW graph, trims the bus to the pre-master target and returns
  * both the audio and the settings the DAW needs to reproduce it.
  */
-export async function mixStemsWithDecisions(
+async function mixStemsWithDecisionsImpl(
   buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100, opts: MixOptions = {},
 ): Promise<MixDecisions> {
   if (buffers.length === 0) throw new Error("[AuraMixer] No buffers provided.");

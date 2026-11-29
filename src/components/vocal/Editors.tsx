@@ -124,7 +124,7 @@ const offColor = (ms: number) => (Math.abs(ms) <= 20 ? GOOD : Math.abs(ms) <= 40
 
 // ───────────────────────────── Timing editor ─────────────────────────────
 export function TimingEditor(p: {
-  duration: number; sr: number; original: Float32Array; fixed: Float32Array | null; guide: Float32Array | null;
+  duration: number; sr: number; original: Float32Array; fixed: Float32Array | null; guide: Float32Array | null; guideLabel?: string;
   grid: Grid | null; sub: Subdivision; anchors: Anchor[]; selected: number | null;
   onSelect: (id: number | null) => void; onMove: (id: number, target: number) => void; onSeek: (t: number) => void;
   view: View; onView: (v: View) => void; getPos: () => number; playing: boolean;
@@ -199,10 +199,10 @@ export function TimingEditor(p: {
     g.globalAlpha = 1;
     // lane labels
     g.font = "600 10px system-ui, sans-serif"; g.fillStyle = muted;
-    if (p.guide) g.fillText("GUIDE", 6, lanes.guide.y + 12);
+    if (p.guide) g.fillText((p.guideLabel ?? "Guide").toUpperCase(), 6, lanes.guide.y + 12);
     g.fillText("ORIGINAL", 6, lanes.orig.y + lanes.orig.h - 4);
     if (p.fixed) { g.fillStyle = ROSE; g.fillText("FIXED", 6, lanes.fixed.y + 12); }
-  }, [width, view, p.original, p.fixed, p.guide, p.grid, p.sub, p.anchors, p.selected, p.sr, theme, lanes.guide.y, lanes.guide.h, lanes.orig.y, lanes.orig.h, lanes.fixed.y, lanes.fixed.h, lanes.top]);
+  }, [width, view, p.original, p.fixed, p.guide, p.grid, p.sub, p.anchors, p.selected, p.sr, p.guideLabel, theme, lanes.guide.y, lanes.guide.h, lanes.orig.y, lanes.orig.h, lanes.fixed.y, lanes.fixed.h, lanes.top]);
 
   const drag = useRef<{ kind: "anchor" | "pan" | "none"; id?: number; x0: number; start0: number; moved: boolean }>({ kind: "none", x0: 0, start0: 0, moved: false });
   const hit = (px: number) => {

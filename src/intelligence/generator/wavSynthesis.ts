@@ -24,6 +24,7 @@ import { renderGrandPiano, renderGrandPianoChord } from "./instruments/piano/gra
 
 import { articulationGate } from "./patternGenerator";
 import type { RhythmEvent, MelodyNote, PianoType } from "./patternGenerator";
+import { trackEngine } from "@/lib/engineTelemetry";
 
 const NOTE_FREQ: Record<string, number> = {
   "C":261.63,"C#":277.18,"D":293.66,"D#":311.13,"E":329.63,
@@ -368,7 +369,11 @@ function audioBufferToWav(buffer: AudioBuffer): Blob {
 // PUBLIC API
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function synthMelodyToWav(
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "generator"). */
+export function synthMelodyToWav(...args: Parameters<typeof synthMelodyToWavImpl>) {
+  return trackEngine("generator", () => synthMelodyToWavImpl(...args), { audioSec: undefined });
+}
+async function synthMelodyToWavImpl(
   notes: MelodyNote[],
   tempo: number,
   instrument: string,
@@ -432,7 +437,11 @@ export async function synthMelodyToWav(
   return audioBufferToWav(renderedBuffer);
 }
 
-export async function synthRhythmToWav(events: RhythmEvent[], tempo: number, instrument: string): Promise<Blob> {
+/** Telemetry wrapper — see lib/engineTelemetry.ts (engine "generator"). */
+export function synthRhythmToWav(...args: Parameters<typeof synthRhythmToWavImpl>) {
+  return trackEngine("generator", () => synthRhythmToWavImpl(...args), { audioSec: undefined });
+}
+async function synthRhythmToWavImpl(events: RhythmEvent[], tempo: number, instrument: string): Promise<Blob> {
   const profile  = DRUM_PROFILES[instrument] ?? DRUM_PROFILES["Kick+Snare+Hat"];
   const secPerBeat = 60 / tempo;
   const maxBeat  = Math.max(...events.map(e => e.beat + e.duration));
