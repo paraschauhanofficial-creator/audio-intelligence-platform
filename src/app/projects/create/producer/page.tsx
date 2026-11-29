@@ -68,6 +68,11 @@ export default function ProducerProjectPage() {
     })();
   }, []);
 
+  // Take control is a Pro feature — Free accounts go to the upgrade page.
+  useEffect(() => {
+    if (planLoaded && userPlan === "free") router.replace("/projects/upgrade");
+  }, [planLoaded, userPlan, router]);
+
   const goToStemsFlow = () => {
     const params = new URLSearchParams();
     if (projectName) params.set("name", projectName);

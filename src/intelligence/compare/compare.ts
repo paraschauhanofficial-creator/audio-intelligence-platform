@@ -1,5 +1,5 @@
 /**
- * Reference Match — comparison model — src/intelligence/compare/compare.ts
+ * Mix Doctor — comparison model — src/intelligence/compare/compare.ts
  *
  * Compares "your mix" to a reference on five axes, scores each 0–10, rolls
  * them into an overall rating out of 10, and writes prioritised, concrete

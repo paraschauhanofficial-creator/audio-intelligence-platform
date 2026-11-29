@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useRef } from "react";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
+import { supabase } from "@/lib/supabase";
+import { Lock, Crown } from "lucide-react";
 import { Swiper, SwiperSlide } from "swiper/react";
 import { EffectCoverflow, Navigation, Pagination } from "swiper/modules";
 import "swiper/css";
@@ -11,7 +13,10 @@ import "swiper/css/effect-coverflow";
 import "swiper/css/navigation";
 import "swiper/css/pagination";
 
-const CARDS = [
+type HomeCard = { id: string; title: string; subtitle: string; description: string; color: string; href: string; active: boolean; pro?: boolean };
+const PRO_GOLD = "#F0A500";
+
+const CARDS: HomeCard[] = [
   {
     id: "ai",
     title: "You Handle It",
@@ -29,6 +34,7 @@ const CARDS = [
     color: "#14D8C4",
     href: "/projects/create/producer",
     active: true,
+    pro: true,
   },
   {
     id: "decoder",
@@ -38,11 +44,12 @@ const CARDS = [
     color: "#F0A500",
     href: "/projects/decoder",
     active: true,
+    pro: true,
   },
   {
     id: "compare",
-    title: "Match a Reference",
-    subtitle: "Reference Match",
+    title: "Mix Doctor",
+    subtitle: "Reference Check",
     description: "Compare your mix and master with a track you love — get a rating out of 10, a side-by-side breakdown and exact fixes to get closer.",
     color: "#FF6B4A",
     href: "/projects/compare",
@@ -56,7 +63,18 @@ const CARDS = [
   color: "#A78BFA",
   href: "/projects/generate",
   active: true,
+  pro: true,
 },
+  {
+    id: "daw",
+    title: "Open the DAW",
+    subtitle: "DAW",
+    description: "Your AI mix loads straight onto real faders, EQ, compressors and a true-peak master. Tweak anything — it saves itself — and export when it sounds right.",
+    color: "#E879F9",
+    href: "/projects/daw",
+    active: true,
+    pro: true,
+  },
 ];
 
 export default function ProjectsPage() {
@@ -64,6 +82,18 @@ export default function ProjectsPage() {
   const [current, setCurrent] = useState(0);
   const [parallax, setParallax] = useState({ x: 0, y: 0 });
   const [isDarkMode, setIsDarkMode] = useState(true);
+  // null = still loading (no lock flash); true = Pro/Studio/admin/super_user
+  const [isPro, setIsPro] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setIsPro(false); return; }
+      const { data: profile } = await supabase.from("profiles").select("plan, role").eq("id", user.id).single();
+      const unrestricted = profile?.role === "admin" || profile?.role === "super_user";
+      setIsPro(unrestricted || (profile?.plan ?? "free") !== "free");
+    })();
+  }, []);
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -340,27 +370,43 @@ export default function ProjectsPage() {
           >
             {CARDS.map((c, i) => (
               <SwiperSlide key={c.id} style={{ width: "min(420px, 75vw)" }}>
-                {({ isActive }: { isActive: boolean }) => (
+                {({ isActive }: { isActive: boolean }) => {
+                  const lockedCard = !!c.pro && isPro === false;
+                  const proCard = !!c.pro && isPro === true;
+                  return (
                   <div
-                    className="rounded-2xl p-8 cursor-pointer select-none"
+                    className="relative rounded-2xl p-8 cursor-pointer select-none"
                     style={{
                       height: 320,
                       backgroundColor: isDarkMode
                         ? "rgba(17,24,39,0.85)"
                         : "rgba(234,228,216,0.90)",
-                      border: `1px solid ${isActive
+                      border: `1px solid ${proCard
+                        ? PRO_GOLD + (isActive ? "90" : "45")
+                        : isActive
                         ? c.color + "60"
                         : isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}`,
                       backdropFilter: "blur(12px)",
                       boxShadow: isActive
-                        ? `0 0 40px ${c.color}20, 0 20px 60px rgba(0,0,0,0.3)`
+                        ? `0 0 40px ${proCard ? PRO_GOLD + "26" : c.color + "20"}, 0 20px 60px rgba(0,0,0,0.3)`
                         : "0 8px 32px rgba(0,0,0,0.15)",
                       transition: "border 0.3s ease, box-shadow 0.3s ease",
                     }}
                     onClick={() => {
-                      if (isActive && c.href) router.push(c.href);
+                      if (isActive && c.href) router.push(lockedCard ? "/projects/upgrade" : c.href);
                     }}
                   >
+                    {c.pro && isPro !== null && (
+                      <span
+                        className="absolute top-5 right-5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.14em] px-2 py-1 rounded-full"
+                        title={lockedCard ? "Pro feature — upgrade to unlock" : "Pro feature — unlocked on your plan"}
+                        style={lockedCard
+                          ? { backgroundColor: isDarkMode ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)", color: mutedColor, border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"}` }
+                          : { backgroundColor: PRO_GOLD + "1f", color: PRO_GOLD, border: `1px solid ${PRO_GOLD}66` }}>
+                        {lockedCard ? <Lock size={11} /> : <Crown size={11} />}
+                        Pro
+                      </span>
+                    )}
                     <div className="w-8 h-[2px] rounded-full mb-5"
                       style={{ backgroundColor: c.color }} />
                     <p className="text-[10px] font-bold uppercase tracking-[0.2em] mb-2"
@@ -374,8 +420,17 @@ export default function ProjectsPage() {
                     <p className="text-sm leading-relaxed" style={{ color: mutedColor }}>
                       {c.description}
                     </p>
-                    {isActive && c.active && (
-                      <div className="mt-6">
+                    {isActive && c.active && lockedCard && (
+                      <div className="mt-6 flex items-center gap-2 flex-wrap">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full"
+                          style={{ backgroundColor: PRO_GOLD, color: "#111" }}>
+                          <Crown size={12} /> Upgrade to unlock →
+                        </span>
+                        <span className="text-[11px]" style={{ color: mutedColor }}>Included in Pro and Studio</span>
+                      </div>
+                    )}
+                    {isActive && c.active && !lockedCard && (
+                      <div className="mt-6 flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-semibold px-3 py-1 rounded-full"
                           style={{
                             backgroundColor: c.color + "20",
@@ -384,6 +439,7 @@ export default function ProjectsPage() {
                           }}>
                           Get Started →
                         </span>
+                        {proCard && <span className="text-[11px] font-semibold" style={{ color: PRO_GOLD }}>Unlocked on your plan</span>}
                       </div>
                     )}
                     {isActive && !c.active && (
@@ -399,7 +455,8 @@ export default function ProjectsPage() {
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                }}
               </SwiperSlide>
             ))}
           </Swiper>

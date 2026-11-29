@@ -1,6 +1,6 @@
 "use client";
 /**
- * Match a Reference — src/app/projects/compare/page.tsx
+ * Mix Doctor — src/app/projects/compare/page.tsx
  *
  * Upload a reference song and your mix; our engines profile both (loudness,
  * true peak, dynamics, tonal balance, stereo image, tempo, key) and the
@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { GitCompareArrows, Upload, Loader2, RefreshCw, Music2, Disc3, ArrowUpRight, ArrowDownRight, Minus, Trash2, Lightbulb } from "lucide-react";
+import { GitCompareArrows, Stethoscope, Upload, Loader2, RefreshCw, Music2, Disc3, ArrowUpRight, ArrowDownRight, Minus, Trash2, Lightbulb } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { analyzeTrack, BANDS, WIDTH_BANDS, type TrackProfile } from "@/intelligence/compare/analyze";
 import { compareTracks, CATEGORY_LABEL, type Category, type Comparison } from "@/intelligence/compare/compare";
@@ -203,8 +203,8 @@ export default function ComparePage() {
       <main className="relative z-10 w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 md:py-12">
         <div className="mb-6 md:mb-8">
           <div className="flex items-center gap-2 mb-2">
-            <GitCompareArrows size={22} style={{ color: ACCENT }} />
-            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">Match a Reference</h1>
+            <Stethoscope size={22} style={{ color: ACCENT }} />
+            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">Mix Doctor</h1>
           </div>
           <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>
             Compare your mix and master with a track you love. You get a rating out of 10, a side-by-side of loudness, dynamics,

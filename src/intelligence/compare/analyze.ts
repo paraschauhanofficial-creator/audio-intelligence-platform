@@ -1,5 +1,5 @@
 /**
- * Reference Match — track profiling — src/intelligence/compare/analyze.ts
+ * Mix Doctor — track profiling — src/intelligence/compare/analyze.ts
  *
  * Builds a "mix fingerprint" from audio, entirely in the browser with our own
  * engines (priority rule: our engines first):

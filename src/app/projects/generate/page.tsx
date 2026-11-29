@@ -144,7 +144,10 @@ export default function GenerateInstrumentsPage() {
       if (!user) { router.push("/login"); return; }
       const { data: profile } = await supabase.from("profiles").select("plan,role").eq("id", user.id).single();
       const isUnlimited = profile?.role === "admin" || profile?.role === "super_user";
-      setUserPlan(isUnlimited ? "studio" : profile?.plan ?? "free");
+      const plan = isUnlimited ? "studio" : profile?.plan ?? "free";
+      // Generate instruments is a Pro feature — Free accounts go to the upgrade page.
+      if (plan === "free") { router.replace("/projects/upgrade"); return; }
+      setUserPlan(plan);
     })();
 
     return () => { observer.disconnect(); window.removeEventListener("mousemove", mm); };

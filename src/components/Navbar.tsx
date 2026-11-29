@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, GitCompareArrows, Piano, SlidersVertical, FolderOpen, Lock, Menu, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, type LucideIcon } from "lucide-react";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -158,21 +158,22 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   }, []);
 
   // ── Main menu ── order agreed with the owner: Home · Create · Workspace.
-  // Locks follow the same rules as the pages: Decoder + DAW need Pro/Studio
-  // (admin & super_user always unlocked). Locked items open the Upgrade page.
-  type MenuItem = { href: string; label: string; desc: string; Icon: LucideIcon; color: string; locked?: boolean; match?: (p: string) => boolean };
+  // Pro features (Take control, DeMixer, Generate instruments, DAW) need Pro or
+  // Studio (admin & super_user always unlocked). Locked items open Upgrade;
+  // for Pro users they wear a gold "Pro" badge instead.
+  type MenuItem = { href: string; label: string; desc: string; Icon: LucideIcon; color: string; locked?: boolean; pro?: boolean; match?: (p: string) => boolean };
   const locked = planLoaded && !dawAllowed;
   const menuSections: { title?: string; items: MenuItem[] }[] = [
     { items: [{ href: "/projects", label: "Home", desc: "", Icon: Home, color: "#00B7FF" }] },
     { title: "Create", items: [
       { href: "/projects/create/ai", label: "You handle it", desc: "AI mixes and masters for you", Icon: Sparkles, color: "#00B7FF" },
-      { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4" },
-      { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked },
-      { href: "/projects/compare", label: "Match a reference", desc: "Rate your mix against a pro track", Icon: GitCompareArrows, color: "#FF6B4A" },
-      { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA" },
+      { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4", locked, pro: true },
+      { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500", locked, pro: true },
+      { href: "/projects/compare", label: "Mix Doctor", desc: "Rate and fix your mix against a reference", Icon: Stethoscope, color: "#FF6B4A" },
+      { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA", locked, pro: true },
     ] },
     { title: "Workspace", items: [
-      { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#14D8C4", locked,
+      { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#E879F9", locked, pro: true,
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#a1a1aa" },
     ] },
@@ -424,10 +425,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                         <span className="block text-sm font-medium" style={{ color: active ? accentColor : "var(--text)" }}>{it.label}</span>
                         {it.desc && <span className="block text-[11px] truncate" style={{ color: "var(--text-muted)" }}>{it.desc}</span>}
                       </span>
-                      {it.locked && (
+                      {it.pro && planLoaded && (
                         <span className="flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md flex-shrink-0"
-                          style={{ backgroundColor: "#A78BFA22", color: "#A78BFA" }}>
-                          <Lock size={10} />Pro
+                          style={it.locked
+                            ? { backgroundColor: "rgba(128,128,128,0.15)", color: "var(--text-muted)" }
+                            : { backgroundColor: "#F0A5001f", color: "#F0A500", border: "1px solid #F0A50055" }}>
+                          {it.locked ? <Lock size={10} /> : <Crown size={10} />}Pro
                         </span>
                       )}
                     </button>
