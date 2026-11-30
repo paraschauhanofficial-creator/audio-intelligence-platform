@@ -8,11 +8,11 @@
  *     change log, the step-by-step progress and the instrument captures.
  *     Numbers only — a few tens of kB.
  *   • project_files — the whole-song map (per-second numbers, gzip), uploaded
- *     when it changed, at most once a minute (overwrites the same file, so the
- *     storage used doesn't grow). Cached in the browser like every other file.
+ *     when it changed, at most once a minute (a new file, then the previous
+ *     one is removed, so the storage used doesn't grow). Cached in the browser.
  */
 import { supabase } from "@/lib/supabase";
-import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
+import { deleteCachedAudio, getCachedAudio, setCachedAudio } from "@/lib/audioCache";
 import { checkEgressBudget, checkUsageSlabsAndNotify, fetchAndLogAudio, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
 import { BANDS, type BandKey } from "./analyze";
 import type { CycleReading, LiveChange, LiveScores } from "./live";
@@ -115,6 +115,22 @@ export function emptyState(): LiveProjectState {
   return { kind: "mix-live", version: 1, savedAt: "", meta: { daw: "Pro Tools", session: "", artist: "", tempo: "", key: "", notes: "" }, genre: "other", first: null, latest: null, history: [], changes: [], workflow: null, captures: [], songMap: null };
 }
 
+// ── working copy in this browser ────────────────────────────────────────────
+// Written on every change (instant, works offline); Supabase is the synced
+// backup. On open, whichever copy is newer wins.
+const LOCAL = (id: string) => `nokashi-live-project:${id}`;
+export interface LocalProject { name: string; state: LiveProjectState; synced: boolean }
+export function saveLocalProject(id: string, lp: LocalProject) {
+  try { localStorage.setItem(LOCAL(id), JSON.stringify({ ...lp, state: { ...lp.state, history: thin(lp.state.history), changes: lp.state.changes.slice(0, 100) } })); } catch { /* quota — Supabase still has it */ }
+}
+export function loadLocalProject(id: string): LocalProject | null {
+  try { const raw = localStorage.getItem(LOCAL(id)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+export function markLocalSynced(id: string) {
+  const lp = loadLocalProject(id);
+  if (lp && !lp.synced) saveLocalProject(id, { ...lp, synced: true });
+}
+
 // ── the song map file ───────────────────────────────────────────────────────
 // [u32 header length][header JSON][rows Float32][fingerprint Float32], gzipped
 async function gzip(buf: ArrayBuffer): Promise<Blob> {
@@ -156,20 +172,26 @@ export async function decodeSongMap<B>(b: Blob): Promise<SavedSong<B> | null> {
   } catch { return null; }
 }
 
-/** Upload (or overwrite) the project's song map. Returns its path. */
+/**
+ * Upload the project's song map as a new file, then remove the previous one —
+ * the same create-then-delete pattern as every other saved file (storage rules
+ * allow creating and deleting your own files, not overwriting them), so the
+ * storage used never grows. Returns the new path.
+ */
 export async function uploadSongMap(projectId: string, blob: Blob, prevPath: string | null): Promise<string> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error("Sign in to save projects.");
-  const path = prevPath ?? `${user.id}/mixlive/${projectId}/songmap.bin`;
-  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: "application/gzip", upsert: true });
-  if (error) { if (isRls(error.message)) notifyStorageBlocked(); throw new Error(`Song map upload failed: ${error.message}`); }
-  if (!prevPath) {
-    const { error: rowErr } = await supabase.from("project_files").insert({ project_id: projectId, user_id: user.id, file_name: "songmap.bin", file_path: path, file_type: "application/gzip", file_size: blob.size });
-    if (rowErr) console.warn("[MixLive] project_files row:", rowErr.message);
-  } else {
-    await supabase.from("project_files").update({ file_size: blob.size }).eq("file_path", path);
-  }
+  const path = `${user.id}/mixlive/${projectId}/songmap-${Date.now()}.bin`;
+  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: "application/gzip" });
+  if (error) { if (/quota|exceeded/i.test(error.message)) notifyStorageBlocked(); throw new Error(`Song map upload failed: ${error.message}`); }
+  const { error: rowErr } = await supabase.from("project_files").insert({ project_id: projectId, user_id: user.id, file_name: "songmap.bin", file_path: path, file_type: "application/gzip", file_size: blob.size });
+  if (rowErr) console.warn("[MixLive] project_files row:", rowErr.message);
   await setCachedAudio(path, blob); // re-opening on this device downloads nothing
+  if (prevPath && prevPath !== path) {
+    await supabase.storage.from(BUCKET).remove([prevPath]);
+    await supabase.from("project_files").delete().eq("file_path", prevPath);
+    void deleteCachedAudio(prevPath);
+  }
   return path;
 }
 

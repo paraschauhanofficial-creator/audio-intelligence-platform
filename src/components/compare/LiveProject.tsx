@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Save, CheckCircle2, Loader2, AlertTriangle, Copy, FolderOpen, X, TrendingUp } from "lucide-react";
 import type { LiveAnalyser } from "@/intelligence/compare/live";
-import { LIVE_WORKFLOW_SQL, LiveWorkflowNotAllowedError, createLiveProject, decodeSongMap, downloadSongMap, encodeSongMap, loadLiveProject, saveLiveProject, summarise, uploadSongMap, type LiveProjectMeta, type ReadingSummary } from "@/intelligence/compare/liveProject";
+import { LIVE_WORKFLOW_SQL, LiveWorkflowNotAllowedError, createLiveProject, decodeSongMap, downloadSongMap, encodeSongMap, loadLiveProject, saveLiveProject, summarise, uploadSongMap, loadLocalProject, saveLocalProject, markLocalSynced, type LiveProjectMeta, type LiveProjectState, type ReadingSummary } from "@/intelligence/compare/liveProject";
+import { loadSongMap } from "@/intelligence/compare/songmap";
 import { STEPS, loadWorkflow, saveWorkflow } from "@/intelligence/compare/improve";
 import { loadCaptures, saveCaptures } from "@/intelligence/compare/instruments";
 import { ENVIRONMENTS } from "@/intelligence/compare/environments";
@@ -24,7 +25,7 @@ const SAVE_EVERY = 10_000, MAP_EVERY = 60_000;
 
 export interface LiveProjectApi {
   id: string | null; session: string; name: string; setName: (n: string) => void;
-  status: "idle" | "loading" | "saving" | "saved" | "error"; error: string | null; needSql: boolean; savedAt: string | null;
+  status: "idle" | "loading" | "saving" | "saved" | "local" | "error"; error: string | null; needSql: boolean; savedAt: string | null;
   first: ReadingSummary | null; latest: ReadingSummary | null; genre: string;
   create: () => Promise<void>; close: () => void;
 }
@@ -43,7 +44,7 @@ export function useLiveProject(o: {
   const [first, setFirst] = useState<ReadingSummary | null>(null);
   const [latest, setLatest] = useState<ReadingSummary | null>(null);
   const [genre, setGenre] = useState("other");
-  const live = useRef({ lastJson: "", mapV: -2, mapAt: 0, mapPath: null as string | null, busy: false });
+  const live = useRef({ lastJson: "", mapV: -2, mapAt: 0, mapPath: null as string | null, mapSavedAt: "", busy: false, flush: null as null | ((force: boolean) => Promise<void>) });
   const cur = useRef(o);
   useEffect(() => { cur.current = o; });
   // steps and captures are kept per project (or per DAW session when no project is open)
@@ -56,22 +57,35 @@ export function useLiveProject(o: {
     let off = false;
     (async () => {
       setStatus("loading");
-      const p = await loadLiveProject(pid);
+      const key = `project:${pid}`;
+      // this browser's working copy first (instant), then Supabase; the newer one wins
+      const local = loadLocalProject(pid);
+      const server = await loadLiveProject(pid).catch(() => null);
       if (off) return;
-      if (!p) { setStatus("error"); setError("Couldn't open that project — it may have been deleted."); return; }
-      const s = p.state, key = `project:${pid}`;
-      live.current.mapPath = s.songMap?.path ?? null;
+      if (!server && !local) { setStatus("error"); setError("Couldn't open that project — it may have been deleted."); return; }
+      const t = (x: { state: LiveProjectState } | null) => (x?.state.savedAt ? Date.parse(x.state.savedAt) : 0);
+      const useLocal = !!local && (!server || t(local) > t(server));
+      const p = useLocal ? local! : server!;
+      const s = p.state;
+      live.current.mapPath = server?.state.songMap?.path ?? s.songMap?.path ?? null;
+      live.current.mapSavedAt = server?.state.songMap?.savedAt ?? "";
+      if (useLocal && !local!.synced) live.current.lastJson = "__push__"; // newer here than in Supabase: sync it
       if (s.workflow) saveWorkflow(key, s.workflow);
       saveCaptures(key, s.captures ?? []);
       setId(pid); setName(p.name); setFirst(s.first); setLatest(s.latest); setSavedAt(s.savedAt || null); setGenre(s.genre);
       o.onMeta({ ...cur.current.meta, ...s.meta });
       o.onGenre(s.genre);
       o.an!.restoreLog(s.history ?? [], s.changes ?? []);
-      let saved = null;
-      if (s.songMap) { const b = await downloadSongMap(s.songMap.path, pid); if (b) saved = await decodeSongMap(b); }
+      // song map: this browser's copy if it's at least as new as Supabase's (no download), otherwise download once
+      let saved = null, mapDirty = false;
+      const here = await loadSongMap(key);
+      const there = server?.state.songMap;
+      const thereAt = there?.savedAt ? Date.parse(there.savedAt) : 0;
+      if (here && (here.savedAt >= thereAt - 1000 || !there)) { saved = here; mapDirty = here.savedAt > thereAt + 1000; }
+      else if (there) { const b = await downloadSongMap(there.path, pid); if (b) saved = await decodeSongMap(b); if (!saved && here) saved = here; }
       await o.an!.openProjectSong(key, saved as never);
-      live.current.mapV = o.an!.songVersion; live.current.mapAt = Date.now();
-      setStatus("saved");
+      live.current.mapV = mapDirty ? -1 : o.an!.songVersion; live.current.mapAt = mapDirty ? 0 : Date.now();
+      setStatus(useLocal && !local!.synced ? "local" : "saved");
     })();
     return () => { off = true; };
   }, [o.an]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -80,7 +94,7 @@ export function useLiveProject(o: {
   useEffect(() => {
     if (!id || !o.an) return;
     const an = o.an;
-    const tick = async () => {
+    const tick = async (force = false) => {
       const L = live.current;
       if (L.busy) return;
       const c = cur.current, st = an.state, key = `project:${id}`;
@@ -88,34 +102,62 @@ export function useLiveProject(o: {
       const now = st.song.now ? summarise(st.song.now, genre, caps) : null;
       const base = st.song.base ? summarise(st.song.base, genre, caps) : null;
       const f = first ?? base ?? now;
-      const payload = { meta: c.meta, genre, first: f, latest: now ?? latest, history: st.history, changes: st.changes, workflow: loadWorkflow(key), captures: caps, songMap: L.mapPath ? { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: new Date().toISOString() } : null };
+      const payload = { meta: c.meta, genre, first: f, latest: now ?? latest, history: st.history, changes: st.changes, workflow: loadWorkflow(key), captures: caps, songMap: L.mapPath ? { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: L.mapSavedAt || new Date().toISOString() } : null };
       const json = JSON.stringify({ ...payload, songMap: L.mapPath, latestT: now?.t, h: st.history.length, ch: st.changes.length });
-      const mapDue = an.songVersion !== L.mapV && (Date.now() - L.mapAt >= MAP_EVERY || !L.mapPath);
+      const mapDue = an.songVersion !== L.mapV && (force || Date.now() - L.mapAt >= MAP_EVERY || !L.mapPath);
       if (json === L.lastJson && !mapDue) return;
+      // 1) the working copy in this browser — always, instantly
+      const savedAtNow = new Date().toISOString();
+      if (json !== L.lastJson) saveLocalProject(id, { name: name || "Untitled mix", synced: false, state: { kind: "mix-live", version: 1, savedAt: savedAtNow, ...payload } });
+      void an.saveSong();
+      // 2) Supabase — when online
+      if (typeof navigator !== "undefined" && navigator.onLine === false) { L.lastJson = json; setStatus("local"); setSavedAt(savedAtNow); return; }
       L.busy = true; setStatus("saving");
       try {
+        let mapErr: string | null = null;
         if (mapDue) {
           const saved = an.exportSong();
           if (saved) {
             const v = an.songVersion;
-            L.mapPath = await uploadSongMap(id, await encodeSongMap(saved), L.mapPath);
-            L.mapV = v; L.mapAt = Date.now();
-            payload.songMap = { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: new Date().toISOString() };
+            try {
+              L.mapPath = await uploadSongMap(id, await encodeSongMap(saved), L.mapPath);
+              L.mapV = v; L.mapAt = Date.now(); L.mapSavedAt = new Date(saved.savedAt).toISOString();
+              payload.songMap = { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: L.mapSavedAt };
+            } catch (e) {
+              // the scores and progress still save; the map is retried in a minute
+              mapErr = e instanceof Error ? e.message : String(e);
+              L.mapAt = Date.now();
+            }
           }
         }
         await saveLiveProject(id, name || "Untitled mix", payload);
+        markLocalSynced(id);
         L.lastJson = json;
         if (!first && f) setFirst(f);
         if (payload.latest) setLatest(payload.latest);
-        setSavedAt(new Date().toISOString()); setStatus("saved"); setError(null);
+        setSavedAt(new Date().toISOString()); setStatus("saved");
+        setError(mapErr ? `Scores saved, but the song map couldn't upload (retrying every minute): ${mapErr}` : null);
       } catch (e) {
-        setStatus("error"); setError(e instanceof Error ? e.message : String(e));
+        // kept in this browser; Supabase is retried on the next tick
+        setStatus("local"); setError(`Saved in this browser — couldn't sync to your account yet: ${e instanceof Error ? e.message : String(e)}`);
       } finally { L.busy = false; }
     };
-    const t = setInterval(tick, SAVE_EVERY);
+    live.current.flush = tick;
+    const t = setInterval(() => void tick(), SAVE_EVERY);
     void tick();
     return () => clearInterval(t);
   }, [id, o.an, genre, name, first, latest]);
+
+  // leaving the page / switching tabs / back online: save straight away (song map too)
+  useEffect(() => {
+    if (!id) return;
+    const flush = () => { void live.current.flush?.(true); };
+    const vis = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("online", flush);
+    document.addEventListener("visibilitychange", vis);
+    return () => { window.removeEventListener("pagehide", flush); window.removeEventListener("online", flush); document.removeEventListener("visibilitychange", vis); };
+  }, [id]);
 
   const create = async () => {
     setError(null); setNeedSql(false); setStatus("saving");
@@ -127,7 +169,7 @@ export function useLiveProject(o: {
       saveWorkflow(key, loadWorkflow(session));
       saveCaptures(key, loadCaptures(session));
       setGenre(o.genre);
-      live.current = { lastJson: "", mapV: -2, mapAt: 0, mapPath: null, busy: false };
+      live.current = { lastJson: "", mapV: -2, mapAt: 0, mapPath: null, mapSavedAt: "", busy: false, flush: null };
       await o.an?.openProjectSong(key, o.an.exportSong());
       setId(pid); if (!name) setName(o.meta.session || "Untitled mix");
     } catch (e) {
@@ -154,8 +196,11 @@ export function ProjectBar({ p, session }: { p: LiveProjectApi; session: string 
           <span className="flex items-center gap-1.5 font-bold"><FolderOpen size={15} style={{ color: LIVE }} />Project</span>
           <input value={p.name} onChange={e => p.setName(e.target.value)} className="px-2 py-1 rounded-lg border text-sm font-semibold min-w-0 w-48" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }} aria-label="Project name" />
           <span className="text-xs flex items-center gap-1" style={{ color: p.status === "error" ? "#F87171" : "var(--text-muted)" }}>
-            {p.status === "saving" ? <><Loader2 size={12} className="animate-spin" />Saving…</> : p.status === "error" ? <><AlertTriangle size={12} />Not saved</> : <><CheckCircle2 size={12} style={{ color: "#22C55E" }} />Saved {p.savedAt ? at(p.savedAt) : ""}</>}
-            <span>· saves every 10 s · standard: {STANDARD_GENRES.find(g => g.id === p.genre)?.label ?? p.genre} (fixed)</span>
+            {p.status === "saving" ? <><Loader2 size={12} className="animate-spin" />Syncing…</>
+              : p.status === "error" ? <><AlertTriangle size={12} />Not saved</>
+              : p.status === "local" ? <><CheckCircle2 size={12} style={{ color: "#F59E0B" }} />Saved in this browser {p.savedAt ? at(p.savedAt) : ""} · syncs to your account when it can</>
+              : <><CheckCircle2 size={12} style={{ color: "#22C55E" }} />Saved {p.savedAt ? at(p.savedAt) : ""} · in this browser + your account</>}
+            <span>· every 10 s · standard: {STANDARD_GENRES.find(g => g.id === p.genre)?.label ?? p.genre} (fixed)</span>
           </span>
           <Link href="/projects/list" className="text-xs underline ml-auto" style={{ color: "var(--text-muted)" }}>All projects</Link>
           <button onClick={p.close} className="h-7 w-7 rounded-lg border grid place-items-center" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }} title="Close the project (keeps working unsaved)" aria-label="Close project"><X size={13} /></button>
