@@ -783,3 +783,31 @@ async function mixStemsWithDecisionsImpl(
 export async function mixStems(buffers: AudioBuffer[], stems: MixerStemRecord[], sampleRate = 44100, opts: MixOptions = {}): Promise<AudioBuffer> {
   return (await mixStemsWithDecisions(buffers, stems, sampleRate, opts)).premix;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Per-instrument rules, for other engines (Mix Doctor's instrument check uses
+// the same high-pass points, centring and level hierarchy as the auto-mix).
+// ─────────────────────────────────────────────────────────────────────────────
+const MIX_REF_LUFS = 10 * Math.log10(
+  Math.pow(10, SECTION_TARGET_LUFS.drums / 10) + 2 * Math.pow(10, SECTION_TARGET_LUFS.instruments / 10) + Math.pow(10, SECTION_TARGET_LUFS.vocals / 10),
+);
+export interface MixerSlotHints {
+  hpfHz: number;              // where the auto-mix high-passes this slot
+  lpfHz: number | null;
+  wide: boolean;              // rendered as a wide stereo bed
+  centred: boolean;           // kept in the centre (low end, lead, kick, snare)
+  priority: number;           // 1 … 10, how far forward it sits
+  levelVsMix: number;         // dB the auto-mix places this section under the full mix
+}
+export function mixerSlotHints(slot: string, section: string): MixerSlotHints {
+  const base = slotBase(slot);
+  const centred = FORCE_CENTER.has(base) || isBassSlot(base) || isKickSlot(base) || /^(snare|lead_vocal|vocal|lead)$/.test(base);
+  return {
+    hpfHz: SLOT_HPF[slot] ?? SLOT_HPF[base] ?? 80,
+    lpfHz: SLOT_LPF[slot] ?? SLOT_LPF[base] ?? null,
+    wide: WIDE_SLOTS.has(base),
+    centred,
+    priority: SLOT_PRIORITY[slot] ?? SLOT_PRIORITY[base] ?? 5,
+    levelVsMix: Math.round(((SECTION_TARGET_LUFS[section] ?? SECTION_TARGET_LUFS.other) - MIX_REF_LUFS) * 10) / 10,
+  };
+}

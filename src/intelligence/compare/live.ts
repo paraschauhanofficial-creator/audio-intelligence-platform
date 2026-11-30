@@ -78,6 +78,12 @@ function pack(t: Tick): Float32Array {
   for (let e = 0; e < NE; e++) { r[O_LO + e] = t.low[e] ?? NaN; r[O_HI + e] = t.high[e] ?? NaN; }
   return r;
 }
+/** Mean band power per tick, dB — comparable between a soloed part and the full mix. */
+function absBands(ticks: Tick[]): Record<BandKey, number> {
+  const out = {} as Record<BandKey, number>;
+  BANDS.forEach((b, i) => { out[b.key] = Math.round(db10(ticks.reduce((s, t) => s + t.bands[i], 0) / ticks.length) * 10) / 10; });
+  return out;
+}
 function unpack(r: Float32Array, i: number): Tick {
   const arr = (a: number, n: number) => Array.from(r.subarray(a, a + n));
   return {
@@ -121,6 +127,16 @@ export interface LiveState {
   song: SongState;
   source: "input" | "link";
   host: HostInfo | null;
+  capture: { active: boolean; since: number; seconds: number } | null; // instrument capture in progress
+  songHold: boolean;               // song map paused (soloing instruments must not overwrite it)
+}
+
+/** A finished instrument capture: the soloed part, measured like the mix. */
+export interface CaptureResult {
+  seconds: number;
+  profile: TrackProfile;
+  bands: Record<BandKey, number>; // absolute band level, dB (same scale as mixBands)
+  loudness: number;               // LUFS (mean, ungated — same as mixBands)
 }
 
 /** Audio inputs (labels appear once the browser has microphone permission). */
@@ -174,7 +190,7 @@ export class LiveAnalyser {
       history: cache?.history ?? [], changes: cache?.changes ?? [], window: "song",
       loop: null, cycle: null, prevCycle: null, pinned: null, coverage: null,
       song: { ...this.song.snapshot(), now: null },
-      source: "input", host: null,
+      source: "input", host: null, capture: null, songHold: false,
     };
     this.song.onReady = () => { this.wantBase = true; };
   }
@@ -367,6 +383,36 @@ export class LiveAnalyser {
     return null;
   }
 
+  // ── instrument check ──────────────────────────────────────────────────────
+  /** Pause / resume writing into the song map (on while you solo instruments). */
+  setSongHold(on: boolean) { this.state = { ...this.state, songHold: on }; this.emit(); }
+
+  /** Start measuring a soloed instrument. */
+  startCapture() { this.state = { ...this.state, capture: { active: true, since: Date.now(), seconds: 0 } }; this.emit(); }
+
+  /** Stop and return what was measured (null if there was too little audio). */
+  stopCapture(): CaptureResult | null {
+    const c = this.state.capture;
+    this.state = { ...this.state, capture: null };
+    this.emit();
+    if (!c) return null;
+    const ticks = this.ticks.filter(t => t.t >= c.since && !t.silent);
+    if (ticks.length < 30) return null;
+    const acc = new LoudnessAccumulator();
+    for (const t of ticks) acc.pushSubBlock([t.ms], t.tp, t.sp);
+    const profile = this.profileOf(ticks, "pass", acc);
+    profile.name = "Instrument capture";
+    return { seconds: ticks.length / 10, profile, bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length) };
+  }
+
+  /** The full mix in absolute band levels — from the song map (needs a recorded map). */
+  mixBands(): { bands: Record<BandKey, number>; loudness: number; source: string } | null {
+    if (this.song.rows.length < 100) return null;
+    const ticks = this.song.rows.map(unpack).filter(t => !t.silent);
+    if (ticks.length < 100) return null;
+    return { bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length), source: `song map (${Math.round(ticks.length / 10)} s)` };
+  }
+
   /** Browsers start audio only after a click: call from any click on the page. */
   resume() {
     if (this.ctx?.state === "suspended") void this.ctx.resume().then(() => { if (this.state.error?.startsWith("Click")) { this.state = { ...this.state, error: undefined }; this.emit(); } });
@@ -423,7 +469,11 @@ export class LiveAnalyser {
     if (!silent) this.acc.pushSubBlock(d.ms, d.tp, d.sp);
     this.nTick++;
     const sf = silent ? null : this.songFeature(tick);
-    if (this.state.source === "link" && d.frame != null && this.linkSr) {
+    if (this.state.capture?.active) this.state = { ...this.state, capture: { ...this.state.capture, seconds: this.state.capture.seconds + (silent ? 0 : 0.1) } };
+    if (this.state.songHold || this.state.capture?.active) {
+      // soloed parts must not be written into the song map
+      if (this.state.source !== "link") this.trackLoop();
+    } else if (this.state.source === "link" && d.frame != null && this.linkSr) {
       // exact position from the DAW: the tick starts 100 ms before its end frame
       const ht = this.hostTimeAt(d.frame - Math.round(this.linkSr * 0.1));
       this.hostLoop(ht);
@@ -472,9 +522,10 @@ export class LiveAnalyser {
     // score history: one point per second
     const hist = this.state.history;
     const now = Date.now();
-    const history = !hist.length || now - hist[hist.length - 1].t >= 1000
+    const hold = this.state.songHold; // soloing instruments: don't log solo readings as mix changes
+    const history = !hold && (!hist.length || now - hist[hist.length - 1].t >= 1000)
       ? [...hist, { t: now, ind: ind.rating, trans: trans.overall, match: cmp?.rating ?? null, envs }].slice(-900) : hist;
-    const changes = this.detectChange(prof, ind.rating, trans, envs);
+    const changes = hold ? this.state.changes : this.detectChange(prof, ind.rating, trans, envs);
     const coverage: Coverage = { kind: win === "pass" ? "pass" : "now", seconds: ticks.length / 10, from: ticks[0].t, to: ticks[ticks.length - 1].t };
     this.state = { ...this.state, profile: prof, ind, trans, cmp, history, changes, coverage };
     this.emit();
@@ -602,6 +653,7 @@ export class LiveAnalyser {
     const ind = industryCheck(c.profile, this.genre), trans = translationReport(c.profile, this.genre);
     const cmp = this.reference ? compareTracks(this.reference, c.profile) : null;
     let changes = this.state.changes;
+    if (this.state.songHold) fresh = false;
     if (fresh) {
       this.pending = 1; // a full pass is already stable — log right away
       changes = this.detectChange(c.profile, ind.rating, trans, Object.fromEntries(trans.results.map(r => [r.env.id, r.score])));

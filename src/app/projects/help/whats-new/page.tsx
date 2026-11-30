@@ -41,6 +41,16 @@ const RELEASES: Release[] = [
         link: { label: "Open Mix Doctor", href: "/projects/compare" },
       },
       {
+        title: "Step-by-step improvement and instrument check", kind: "new",
+        points: [
+          "Step by step: fix the mix from the bottom up — bass, low mids, mids, high mids, highs, super highs — each scored against your genre with its own before → after.",
+          "Each step says what's lacking or overpowering, which of your instruments fill that region, what it does on each playback system, and the exact DAW moves.",
+          "Instrument check: solo a part, capture a few seconds, and see whether it's a good sound for the job — tone vs a typical sound for that instrument, attack, stereo, level in the mix.",
+          "Detects the instrument from your track name or its sound, and shows which instruments fight each other in the same frequencies.",
+        ],
+        link: { label: "Open Mix Doctor", href: "/projects/compare" },
+      },
+      {
         title: "NOKASHI Link — a plugin for your master", kind: "new",
         points: [
           "Put NOKASHI Link last on your master: only your mix is measured, nothing else playing on the computer gets in.",

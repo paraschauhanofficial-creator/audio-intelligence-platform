@@ -14,11 +14,12 @@ import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLi
 import { BANDS } from "@/intelligence/compare/analyze";
 import { inPlugin } from "@/intelligence/compare/link";
 import { ENVIRONMENTS } from "@/intelligence/compare/environments";
-import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2 } from "lucide-react";
+import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2 } from "lucide-react";
 import { INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory } from "@/intelligence/compare/industry";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { Ring, StandardsChart, LoudnessScale, Gauge, scoreColor, REF } from "./Charts";
 import EnvironmentPanel from "./EnvironmentPanel";
+import { StepByStep, InstrumentCheck, useCaptures } from "./ImprovePanels";
 import TimelinePanel from "./TimelinePanel";
 
 export const LIVE = "#2DD4BF";
@@ -49,6 +50,9 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
   const [paused, setPaused] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [now, setNow] = useState(0);
+  const [view, setView] = useState<"overview" | "steps" | "instruments">("overview");
+  const session = (st?.host?.session || meta.session || "default").trim();
+  const [captures, setCaptures] = useCaptures(session);
 
   // create the analyser on the client, restore the cached session + details
   useEffect(() => {
@@ -108,6 +112,15 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
             onNewPass={() => an.newPass()} onSnapshot={snapshot} onDisconnect={() => an.disconnect()}
             onWindow={(w: LiveWindow) => an.setWindow(w)} canSnap={!!st.profile} />
           {st.error && <p className="text-xs flex items-center gap-1.5" style={{ color: "#F59E0B" }}><AlertTriangle size={13} />{st.error}</p>}
+          <div role="tablist" aria-label="Live views" className="flex rounded-xl overflow-hidden border text-sm font-semibold self-start" style={{ borderColor: "var(--border)" }}>
+            {([["overview", "Overview", GaugeIcon], ["steps", "Step by step", ListChecks], ["instruments", "Instruments", Mic2]] as const).map(([id, label, Icon]) => (
+              <button key={id} role="tab" aria-selected={view === id} onClick={() => setView(id)} className="h-10 px-3.5 flex items-center gap-1.5"
+                style={view === id ? { background: `${LIVE}26`, color: LIVE } : { color: "var(--text-muted)" }}><Icon size={14} />{label}</button>
+            ))}
+          </div>
+          {view === "steps" && <><Meters st={st} /><StepByStep key={session} st={st} genre={genre} session={session} captures={captures} /></>}
+          {view === "instruments" && <><Meters st={st} /><InstrumentCheck an={an} st={st} genre={genre} session={session} captures={captures} onCaptures={setCaptures} /></>}
+          {view === "overview" && <>
           <WhatYouSee st={st} />
           {st.window === "song" && <SongPanel st={st} onAppend={() => an.appendToSong()} onBase={c => an.setSongBase(c)} onReset={() => an.resetSong()} onFinish={() => an.finishSong()} />}
           {st.window === "loop" && <LoopFocus st={st} onPin={c => an.pinCycle(c)} />}
@@ -127,6 +140,7 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
               <TimelinePanel key="live-tl" mine={st.profile} reference={null} genre={genre} version={0} mineColor={LIVE} refColor={REF} />
             </>
           )}
+          </>}
         </>
       )}
     </div>
