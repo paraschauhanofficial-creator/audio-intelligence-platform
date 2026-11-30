@@ -22,13 +22,35 @@ import type { Timeline } from "./timeline";
 import { industryCheck, type IndustryResult } from "./industry";
 import { translationReport, type Translation } from "./environments";
 import { compareTracks, type Comparison } from "./compare";
+import { SongMap, SONG_DIMS, loadSongMap, saveSongMap, clearSongMap, songKey, type SongSnapshot } from "./songmap";
+import { LinkClient, type LinkHeader, type LinkSession } from "./link";
 
 const FFT = 8192;
 const db10 = (v: number) => 10 * Math.log10(Math.max(1e-20, v));
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
-export type LiveWindow = "now" | "pass";
-export const WINDOW_LABEL: Record<LiveWindow, string> = { now: "Last 10 s", pass: "This pass" };
+export type LiveWindow = "song" | "loop" | "now" | "pass";
+export const WINDOW_LABEL: Record<LiveWindow, string> = { song: "Whole song", loop: "Loop focus", now: "Last 10 s", pass: "This pass" };
+
+/** One complete pass of the looped section, fully analysed. */
+export interface CycleReading {
+  n: number; t: number;
+  profile: TrackProfile; ind: number; trans: number; match: number | null;
+  envs: Record<string, number>;
+  bands: Record<BandKey, number>; // mids-aligned dB (for clean before / after deltas)
+}
+export interface LoopInfo { seconds: number; cycles: number; progress: number; since: number }
+/** The whole-song map as the page shows it. */
+export type SongState = SongSnapshot<CycleReading> & { now: CycleReading | null };
+/** What the DAW reports through NOKASHI Link. */
+export interface HostInfo {
+  host: string; version?: string; session: string; track?: string; plugin?: string;
+  bpm: number | null; sig: string | null; playing: boolean;
+  time: number | null;               // playhead, seconds
+  loop: [number, number] | null;     // loop range (seconds) while loop playback is on
+}
+/** Exactly what the scores on screen were measured on. */
+export interface Coverage { kind: LiveWindow; seconds: number; from: number; to: number; pass?: number }
 
 /** One 100 ms measurement (reduced: no raw spectrum kept). */
 interface Tick {
@@ -43,6 +65,26 @@ interface Tick {
   lowMid: number; lowSide: number; // < 120 Hz
   total: number; cNum: number;
   low: number[]; high: number[];   // 10 ms envelopes (power)
+  f: number[] | null;              // loop-detection features: level + octave bands (dB), null when silent
+}
+
+// a tick packed into a Float32Array row for the song map
+const NB = BANDS.length, NT = THIRD_OCTAVES.length, NW = WIDTH_BANDS.length, NE = 10;
+const O_B = 12, O_T = O_B + NB, O_WM = O_T + NT, O_WS = O_WM + NW, O_LO = O_WS + NW, O_HI = O_LO + NE, STRIDE = O_HI + NE;
+function pack(t: Tick): Float32Array {
+  const r = new Float32Array(STRIDE);
+  r[0] = t.ms; r[1] = t.sq; r[2] = t.sqL; r[3] = t.sqR; r[4] = t.lr; r[5] = t.tp; r[6] = t.sp; r[7] = t.total; r[8] = t.cNum; r[9] = t.lowMid; r[10] = t.lowSide; r[11] = t.silent ? 1 : 0;
+  r.set(t.bands, O_B); r.set(t.third, O_T); r.set(t.wMid, O_WM); r.set(t.wSide, O_WS);
+  for (let e = 0; e < NE; e++) { r[O_LO + e] = t.low[e] ?? NaN; r[O_HI + e] = t.high[e] ?? NaN; }
+  return r;
+}
+function unpack(r: Float32Array, i: number): Tick {
+  const arr = (a: number, n: number) => Array.from(r.subarray(a, a + n));
+  return {
+    t: i * 100, silent: r[11] > 0.5, ms: r[0], sq: r[1], sqL: r[2], sqR: r[3], lr: r[4], tp: r[5], sp: r[6], total: r[7], cNum: r[8], lowMid: r[9], lowSide: r[10],
+    bands: arr(O_B, NB), third: arr(O_T, NT), wMid: arr(O_WM, NW), wSide: arr(O_WS, NW),
+    low: arr(O_LO, NE).filter(v => !Number.isNaN(v)), high: arr(O_HI, NE).filter(v => !Number.isNaN(v)), f: null,
+  };
 }
 
 export interface LiveScores {
@@ -71,6 +113,14 @@ export interface LiveState {
   history: LiveScores[];
   changes: LiveChange[];
   window: LiveWindow;
+  loop: LoopInfo | null;
+  cycle: CycleReading | null;      // last complete pass of the loop
+  prevCycle: CycleReading | null;  // the pass before it
+  pinned: CycleReading | null;     // a pass pinned as "before"
+  coverage: Coverage | null;
+  song: SongState;
+  source: "input" | "link";
+  host: HostInfo | null;
 }
 
 /** Audio inputs (labels appear once the browser has microphone permission). */
@@ -121,8 +171,76 @@ export class LiveAnalyser {
       status: "idle", startedAt: Date.now(), seconds: 0, device: "", sampleRate: 0, channels: 0,
       momentary: -Infinity, shortTerm: -Infinity, integrated: -Infinity, lra: null, truePeak: -Infinity, correlation: 1, levels: [-90, -90],
       profile: cache?.profile ?? null, ind: null, trans: null, cmp: null,
-      history: cache?.history ?? [], changes: cache?.changes ?? [], window: "now",
+      history: cache?.history ?? [], changes: cache?.changes ?? [], window: "song",
+      loop: null, cycle: null, prevCycle: null, pinned: null, coverage: null,
+      song: { ...this.song.snapshot(), now: null },
+      source: "input", host: null,
     };
+    this.song.onReady = () => { this.wantBase = true; };
+  }
+
+  // ── whole song ────────────────────────────────────────────────────────────
+  private song = new SongMap<CycleReading>(STRIDE, () => { const r = new Float32Array(STRIDE); r[11] = 1; return r; });
+  private songNow: CycleReading | null = null;
+  private songV = -1;
+  private freshCopy: number[] = [];
+  private wantBase = false;
+
+  /** Restore the song map saved in this browser. */
+  async loadSong(key = "map") {
+    const saved = await loadSongMap<CycleReading>(key);
+    if (saved && this.song.status === "empty" && this.song.fromSaved(saved)) { this.song.key = key; this.recomputeSong(); this.evaluate(true); }
+  }
+  /** Write the map to IndexedDB if it changed. */
+  async saveSong() {
+    const v = this.song.version, key = this.song.key;
+    if (v === this.song.saved) return;
+    if (this.song.status === "empty") await clearSongMap(key); else await saveSongMap(this.song.toSaved(), key);
+    this.song.saved = v;
+  }
+  /** Each DAW session keeps its own song map: switch when the session title changes. */
+  private async switchSong(key: string) {
+    if (key === this.song.key) return;
+    await this.saveSong();
+    this.song.reset(); this.song.key = key; this.song.saved = this.song.version; this.songNow = null; this.wantBase = false;
+    await this.loadSong(key);
+    this.recomputeSong(); this.emit();
+  }
+  /** Forget the map; the next playthrough records a new one. */
+  resetSong() { const key = this.song.key; this.song.reset(); this.song.key = key; this.songNow = null; void clearSongMap(key); this.recomputeSong(); this.emit(); }
+  /** Add the audio that isn't in the map to its end (new material after the first recording). */
+  appendToSong() { this.song.appendRun(); this.recomputeSong(); this.emit(); }
+  finishSong() { this.song.finish(); this.recomputeSong(); this.emit(); }
+  /** Keep the current whole-song reading as "before" (null = the one taken when the map was recorded is dropped). */
+  setSongBase(c: CycleReading | null) { this.song.base = c; this.song.version++; this.recomputeSong(); this.emit(); }
+
+  /** Song-map fingerprint: level + 1/3-octave bands over the last 200 ms (two ticks — steadier than one). */
+  private prevThird: number[] | null = null;
+  private songFeature(t: Tick): Float32Array {
+    const f = new Float32Array(SONG_DIMS), p = this.prevThird;
+    f[0] = db10(t.ms);
+    for (let i = 0; i < NT; i++) f[i + 1] = Math.max(-100, db10(p ? (t.third[i] + p[i]) / 2 : t.third[i]));
+    this.prevThird = t.third;
+    return f;
+  }
+
+  private recomputeSong() {
+    this.songV = this.song.version;
+    const rows = this.song.rows;
+    this.freshCopy = [...this.song.fresh];
+    if (rows.length < 100) this.songNow = null;
+    else {
+      const all = rows.map(unpack), audible = all.filter(t => !t.silent);
+      const acc = new LoudnessAccumulator();
+      for (const t of audible) acc.pushSubBlock([t.ms], t.tp, t.sp);
+      const profile = this.profileOf(audible, "song", acc, all);
+      const { c } = this.readingOf(profile, Math.round(rows.length / 10));
+      this.songNow = c;
+      if (this.wantBase && this.song.status === "ready") { this.wantBase = false; if (!this.song.base) this.song.base = c; }
+    }
+    this.state = { ...this.state, song: { ...this.song.snapshot(), fresh: this.freshCopy, now: this.songNow } };
+    // only a ready map logs changes — while the first playthrough is still being recorded it just grows
+    if (this.state.window === "song" && this.songNow) this.applyReading(this.songNow, "song", this.song.status === "ready");
   }
 
   subscribe(fn: (s: LiveState) => void) { this.listeners.add(fn); fn(this.state); return () => { this.listeners.delete(fn); }; }
@@ -144,22 +262,9 @@ export class LiveAnalyser {
       this.ctx = ctx;
       await ensureWorklets(ctx);
       const src = ctx.createMediaStreamSource(this.stream);
-      const node = new AudioWorkletNode(ctx, "nk-live", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit" });
-      this.node = node;
-      // mid / side for the spectrum + stereo width
-      const split = ctx.createChannelSplitter(2);
-      const mk = (l: number, r: number) => { const g1 = ctx.createGain(), g2 = ctx.createGain(), sum = ctx.createGain(); g1.gain.value = l; g2.gain.value = r; split.connect(g1, 0); split.connect(g2, 1); g1.connect(sum); g2.connect(sum); return sum; };
-      const mid = mk(0.5, 0.5), side = mk(0.5, -0.5);
-      const an = () => { const a = ctx.createAnalyser(); a.fftSize = FFT; a.smoothingTimeConstant = 0; a.minDecibels = -140; a.maxDecibels = 0; return a; };
-      this.aMid = an(); this.aSide = an();
-      src.connect(node); src.connect(split); mid.connect(this.aMid); side.connect(this.aSide);
-      // keep everything pulled by the graph, silently (never play the input back → no feedback)
-      const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
-      node.connect(mute); this.aMid.connect(mute); this.aSide.connect(mute);
-      this.prepareBins(ctx.sampleRate);
-      node.port.onmessage = e => { if (e.data?.t === "tick") this.onTick(e.data); };
+      this.buildGraph(ctx, src);
       const settings = this.stream.getAudioTracks()[0]?.getSettings();
-      this.state = { ...this.state, status: "silent", error: undefined, device: label, sampleRate: ctx.sampleRate, channels: settings?.channelCount ?? 2 };
+      this.state = { ...this.state, status: "silent", error: undefined, device: label, sampleRate: ctx.sampleRate, channels: settings?.channelCount ?? 2, source: "input", host: null };
       if (ctx.state === "suspended") await ctx.resume();
       this.emit();
     } catch (e) {
@@ -169,7 +274,106 @@ export class LiveAnalyser {
     }
   }
 
+  /** Analysis graph shared by both sources (audio input / NOKASHI Link). */
+  private buildGraph(ctx: AudioContext, src: AudioNode) {
+    const node = new AudioWorkletNode(ctx, "nk-live", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit" });
+    this.node = node;
+    // mid / side for the spectrum + stereo width
+    const split = ctx.createChannelSplitter(2);
+    const mk = (l: number, r: number) => { const g1 = ctx.createGain(), g2 = ctx.createGain(), sum = ctx.createGain(); g1.gain.value = l; g2.gain.value = r; split.connect(g1, 0); split.connect(g2, 1); g1.connect(sum); g2.connect(sum); return sum; };
+    const mid = mk(0.5, 0.5), side = mk(0.5, -0.5);
+    const an = () => { const a = ctx.createAnalyser(); a.fftSize = FFT; a.smoothingTimeConstant = 0; a.minDecibels = -140; a.maxDecibels = 0; return a; };
+    this.aMid = an(); this.aSide = an();
+    src.connect(node); src.connect(split); mid.connect(this.aMid); side.connect(this.aSide);
+    // keep everything pulled by the graph, silently (never play the input back → no feedback)
+    const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
+    node.connect(mute); this.aMid.connect(mute); this.aSide.connect(mute);
+    this.prepareBins(ctx.sampleRate);
+    node.port.onmessage = e => { if (e.data?.t === "tick") this.onTick(e.data); };
+  }
+
+  // ── NOKASHI Link (plugin on the master) ───────────────────────────────────
+  private link: LinkClient | null = null;
+  private linkSrc: AudioWorkletNode | null = null;
+  private linkSr = 0;
+  private maps: { frame: number; ht: number | null }[] = [];
+  private lastHt: number | null = null;
+
+  /** Connect to the NOKASHI Link plugin: only the DAW master is analysed, with the DAW's own playhead. */
+  async connectLink() {
+    await this.disconnect(false);
+    this.state = { ...this.state, status: "silent", error: undefined, device: "NOKASHI Link — waiting for the plugin…", source: "link" };
+    this.emit();
+    const client = new LinkClient();
+    this.link = client;
+    let starting: Promise<void> | null = null;
+    client.onStatus = (s, msg) => {
+      if (s === "error" || (s === "closed" && this.link === client)) {
+        this.state = { ...this.state, status: "error", error: msg ?? "NOKASHI Link closed — is the DAW still open?" };
+        this.emit(); void this.disconnect(false);
+      }
+    };
+    client.onSession = s => this.onSession(s);
+    client.onAudio = (h, pcm) => {
+      if (this.link !== client) return;
+      if (!this.ctx || h.sr !== this.linkSr) { if (!starting) starting = this.startLinkGraph(h.sr).finally(() => { starting = null; }); return; }
+      this.onHostHeader(h);
+      this.linkSrc?.port.postMessage({ pcm, n: h.n, ht: h.play ? h.ht : null, play: h.play }, [pcm.buffer]);
+    };
+    client.connect();
+  }
+
+  private async startLinkGraph(sr: number) {
+    if (this.ctx) { try { await this.ctx.close(); } catch { /* closed */ } }
+    const ctx = new AudioContext({ sampleRate: sr, latencyHint: "playback" });
+    this.ctx = ctx; this.linkSr = sr; this.maps = [];
+    await ensureWorklets(ctx);
+    const src = new AudioWorkletNode(ctx, "nk-link-src", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+    src.port.onmessage = e => { if (e.data?.t === "map") { this.maps.push({ frame: e.data.frame, ht: e.data.play ? e.data.ht : null }); if (this.maps.length > 200) this.maps.splice(0, 100); } };
+    this.linkSrc = src;
+    this.buildGraph(ctx, src);
+    const h = this.state.host;
+    this.state = { ...this.state, sampleRate: sr, channels: 2, device: `NOKASHI Link — ${h?.host ?? "DAW"} master` };
+    if (ctx.state === "suspended") await ctx.resume();
+    if (ctx.state === "suspended") this.state = { ...this.state, error: "Click anywhere on the page to start the audio analysis." };
+    this.emit();
+  }
+
+  private onSession(s: LinkSession) {
+    const h = this.state.host;
+    this.state = {
+      ...this.state, device: `NOKASHI Link — ${s.host || "DAW"} master`,
+      host: { host: s.host || "DAW", version: s.version, session: s.session || "", track: s.track, plugin: s.plugin, bpm: h?.bpm ?? null, sig: h?.sig ?? null, playing: h?.playing ?? false, time: h?.time ?? null, loop: h?.loop ?? null },
+    };
+    void this.switchSong(songKey(s.session));
+    this.emit();
+  }
+
+  private onHostHeader(h: LinkHeader) {
+    const o = this.state.host;
+    const sig = h.num && h.den ? `${h.num}/${h.den}` : null;
+    const bpm = h.bpm ? Math.round(h.bpm * 100) / 100 : null;
+    if (!o || o.bpm !== bpm || o.sig !== sig || o.playing !== h.play || o.loop?.[0] !== h.loop?.[0] || o.loop?.[1] !== h.loop?.[1] || Math.abs((o.time ?? -1) - (h.ht ?? -1)) > 0.09) {
+      this.state = { ...this.state, host: { host: o?.host ?? "DAW", version: o?.version, session: o?.session ?? "", track: o?.track, plugin: o?.plugin, bpm, sig, playing: h.play, time: h.ht, loop: h.play ? h.loop : null } };
+    }
+  }
+
+  /** DAW time (seconds) of the sample at a context frame, from the link source's chunk map. */
+  private hostTimeAt(frame: number): number | null {
+    for (let i = this.maps.length - 1; i >= 0; i--) {
+      const m = this.maps[i];
+      if (m.frame <= frame) return m.ht == null ? null : m.ht + (frame - m.frame) / this.linkSr;
+    }
+    return null;
+  }
+
+  /** Browsers start audio only after a click: call from any click on the page. */
+  resume() {
+    if (this.ctx?.state === "suspended") void this.ctx.resume().then(() => { if (this.state.error?.startsWith("Click")) { this.state = { ...this.state, error: undefined }; this.emit(); } });
+  }
+
   async disconnect(markIdle = true) {
+    this.link?.close(); this.link = null; this.linkSrc = null; this.linkSr = 0; this.maps = [];
     this.stream?.getTracks().forEach(t => t.stop());
     this.stream = null; this.node = null; this.aMid = null; this.aSide = null;
     if (this.ctx) { try { await this.ctx.close(); } catch { /* closed */ } }
@@ -179,6 +383,8 @@ export class LiveAnalyser {
 
   /** Start a fresh measuring pass (history and change log stay). */
   newPass() {
+    this.loopL = 0; this.loopSeen = 0; this.loopMiss = 0; this.nextCycleAt = 0; this.cycleN = 0;
+    this.state = { ...this.state, loop: null, cycle: null, prevCycle: null, pinned: null };
     this.ticks = []; this.acc.reset(); this.stCurve = []; this.nTick = 0; this.baseline = null;
     this.node?.port.postMessage({ t: "reset" });
     this.state = { ...this.state, startedAt: Date.now(), seconds: 0, profile: null, ind: null, trans: null, cmp: null };
@@ -196,7 +402,7 @@ export class LiveAnalyser {
     this.bin120 = Math.ceil(120 / binHz);
   }
 
-  private onTick(d: { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number }) {
+  private onTick(d: { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number; frame?: number }) {
     if (!this.aMid || !this.aSide || this.paused) return;
     this.aMid.getFloatFrequencyData(this.fMid); this.aSide.getFloatFrequencyData(this.fSide);
     const pm = this.fMid, ps = this.fSide;
@@ -209,12 +415,24 @@ export class LiveAnalyser {
       t: Date.now(), silent, ms, sq: (d.sq[0] + d.sq[1]) / 2, sqL: d.sq[0], sqR: d.sq[1], lr: d.lr, tp: d.tp, sp: d.sp,
       bands: this.binsBands.map(r => P(pm, r)), third: this.binsThird.map(r => P(pm, r)),
       wMid: this.binsWidth.map(r => P(pm, r)), wSide: this.binsWidth.map(r => P(ps, r)),
-      lowMid: P(pm, [1, this.bin120]), lowSide: P(ps, [1, this.bin120]), total, cNum, low: d.low, high: d.high,
+      lowMid: P(pm, [1, this.bin120]), lowSide: P(ps, [1, this.bin120]), total, cNum, low: d.low, high: d.high, f: null,
     };
+    if (!silent) tick.f = [db10(ms), ...tick.bands.map(v => db10(v))];
     this.ticks.push(tick);
     if (this.ticks.length > 6000) this.ticks.splice(0, this.ticks.length - 6000); // keep 10 minutes of detail
     if (!silent) this.acc.pushSubBlock(d.ms, d.tp, d.sp);
     this.nTick++;
+    const sf = silent ? null : this.songFeature(tick);
+    if (this.state.source === "link" && d.frame != null && this.linkSr) {
+      // exact position from the DAW: the tick starts 100 ms before its end frame
+      const ht = this.hostTimeAt(d.frame - Math.round(this.linkSr * 0.1));
+      this.hostLoop(ht);
+      this.song.pushHost(pack(tick), sf, silent, tick.t, ht == null ? null : Math.round(ht * 10));
+    } else {
+      this.trackLoop();
+      this.song.push(pack(tick), sf, silent, tick.t);
+    }
+    if (this.nTick % 10 === 0 && this.song.version !== this.songV) this.recomputeSong();
     if (this.nTick % 10 === 0 && !silent) this.stCurve.push(this.acc.shortTerm);
     const lv = (v: number) => (v > 0 ? 20 * Math.log10(v) : -90);
     this.state = {
@@ -224,6 +442,7 @@ export class LiveAnalyser {
       truePeak: lv(this.acc.truePeakMax), levels: [lv(Math.sqrt(d.sq[0]) * Math.SQRT2), lv(Math.sqrt(d.sq[1]) * Math.SQRT2)],
       correlation: d.sq[0] > 1e-9 && d.sq[1] > 1e-9 ? d.lr / Math.sqrt(d.sq[0] * d.sq[1]) : this.state.correlation,
       channels: d.chans,
+      song: { ...this.song.snapshot(), fresh: this.freshCopy, now: this.songNow },
     };
     if (this.nTick % 5 === 0) this.evaluate(false); else this.emit();
   }
@@ -231,8 +450,19 @@ export class LiveAnalyser {
   /** Build the profile for the chosen window and run every engine on it. */
   private evaluate(force: boolean) {
     const win = this.state.window;
+    if (win === "song") {
+      // the song view changes only when the map does (recomputeSong)
+      if (force && this.songNow) this.applyReading(this.songNow, "song", false); else if (force) this.emit();
+      return;
+    }
+    if (win === "loop" && this.state.loop) {
+      // the loop view shows complete passes only (see trackLoop); keep the scores still in between
+      if (force && this.state.cycle) this.applyReading(this.state.cycle, "loop", false);
+      else if (force) this.emit();
+      return;
+    }
     const all = this.ticks.filter(t => !t.silent);
-    const ticks = win === "now" ? all.filter(t => t.t >= Date.now() - 10_000) : all;
+    const ticks = win !== "pass" ? all.filter(t => t.t >= Date.now() - 10_000) : all; // "loop" with no loop yet → last 10 s
     if (ticks.length < 10) { if (force) this.emit(); return; }
     const prof = this.profileOf(ticks, win);
     const ind = industryCheck(prof, this.genre);
@@ -245,7 +475,143 @@ export class LiveAnalyser {
     const history = !hist.length || now - hist[hist.length - 1].t >= 1000
       ? [...hist, { t: now, ind: ind.rating, trans: trans.overall, match: cmp?.rating ?? null, envs }].slice(-900) : hist;
     const changes = this.detectChange(prof, ind.rating, trans, envs);
-    this.state = { ...this.state, profile: prof, ind, trans, cmp, history, changes };
+    const coverage: Coverage = { kind: win === "pass" ? "pass" : "now", seconds: ticks.length / 10, from: ticks[0].t, to: ticks[ticks.length - 1].t };
+    this.state = { ...this.state, profile: prof, ind, trans, cmp, history, changes, coverage };
+    this.emit();
+  }
+
+  // ── loop focus ────────────────────────────────────────────────────────────
+  private loopL = 0; private loopSeen = 0; private loopMiss = 0; private nextCycleAt = 0; private cycleN = 0; private candL = 0;
+
+  /** Pin the current pass as "before"; later passes are compared with it. */
+  pinCycle(c: CycleReading | null) { this.state = { ...this.state, pinned: c }; this.emit(); }
+
+  /**
+   * Is the DAW looping a section? Compare the recent feature sequence with
+   * itself shifted by every lag from 2 s to 45 s. A static EQ / gain change
+   * shifts a band by the same amount everywhere, so that offset is removed
+   * first — the loop is still recognised while you tweak.
+   */
+  private detectLoop(): { L: number; dist: number[]; med: number } {
+    const none = { L: 0, dist: [] as number[], med: Infinity };
+    const T = this.ticks.slice(-900), N = T.length;
+    if (N < 50) return none;
+    const dims = 11, dist: number[] = new Array(N).fill(Infinity);
+    for (let L = 20; L <= Math.floor(N / 2); L++) {
+      const off = new Float64Array(dims); let n = 0;
+      for (let i = N - L; i < N; i += 2) { const a = T[i].f, b = T[i - L].f; if (!a || !b) continue; for (let k = 0; k < dims; k++) off[k] += a[k] - b[k]; n++; }
+      if (n < 0.35 * L) continue;
+      for (let k = 0; k < dims; k++) off[k] /= n;
+      let d = 0;
+      for (let i = N - L; i < N; i += 2) { const a = T[i].f, b = T[i - L].f; if (!a || !b) continue; for (let k = 0; k < dims; k++) d += Math.abs(a[k] - b[k] - off[k]); }
+      dist[L] = d / (n * dims);
+    }
+    const valid = dist.map((d, L) => ({ d, L })).filter(x => Number.isFinite(x.d));
+    if (valid.length < 10) return none;
+    const med = [...valid].sort((a, b) => a.d - b.d)[valid.length >> 1].d;
+    const best = valid.reduce((a, b) => (b.d < a.d ? b : a));
+    if (!(best.d < 0.5 * med && best.d < 2.2)) return { L: 0, dist, med };
+    // a DAW loop repeats exactly, so 2× and 3× the loop match just as well — take the shortest
+    // lag that is (almost) as exact; music that only roughly repeats stays above this bar
+    const fund = valid.find(x => x.d <= best.d * 1.06 + 0.02);
+    return { L: fund ? fund.L : best.L, dist, med };
+  }
+
+  private trackLoop() {
+    // look for a loop once a second; a loop must be seen twice before it's trusted
+    if (this.nTick % 10 === 0) {
+      const { L, dist, med } = this.detectLoop();
+      if (this.loopL) {
+        // locked: keep the loop as long as it still repeats — don't hop to 2× / ½× or a near match
+        const dL = Math.min(dist[this.loopL - 1] ?? Infinity, dist[this.loopL] ?? Infinity, dist[this.loopL + 1] ?? Infinity);
+        if (dL < 0.6 * med && dL < 2.6) this.loopMiss = 0; else this.loopMiss++;
+        if (this.loopMiss >= 3) { this.loopL = 0; this.loopSeen = 0; this.candL = 0; this.state = { ...this.state, loop: null }; }
+        return this.advanceLoop();
+      }
+      if (L && Math.abs(L - this.candL) <= 2) this.loopSeen++; else { this.loopSeen = L ? 1 : 0; this.candL = L; }
+      if (this.loopSeen >= 2) {
+        this.loopL = L; this.nextCycleAt = this.nTick; this.cycleN = 0;
+        this.state = { ...this.state, loop: { seconds: L / 10, cycles: 0, progress: 0, since: Date.now() }, prevCycle: null };
+        this.completeCycle(); // the pass that was just heard already counts
+      }
+    }
+    this.advanceLoop();
+  }
+
+  /** With NOKASHI Link the DAW says where the loop is: a pass ends when the playhead jumps back. */
+  private hostLoop(ht: number | null) {
+    const prev = this.lastHt; this.lastHt = ht;
+    const lp = this.state.host?.loop;
+    if (ht == null) {
+      // stopped: the pass that was playing counts if it covered most of the loop; the reading stays on screen
+      if (prev != null && this.loopL && this.nTick - this.nextCycleAt >= this.loopL * 0.8) { this.completeCycle(); this.nextCycleAt = this.nTick; }
+      return;
+    }
+    if (!lp) {
+      // playing with loop playback off
+      if (this.loopL && this.state.host?.playing) { this.loopL = 0; this.state = { ...this.state, loop: null }; }
+      return;
+    }
+    const L = Math.max(10, Math.round((lp[1] - lp[0]) * 10));
+    if (this.loopL !== L) {
+      this.loopL = L; this.cycleN = 0; this.nextCycleAt = this.nTick;
+      this.state = { ...this.state, loop: { seconds: L / 10, cycles: 0, progress: 0, since: Date.now() }, prevCycle: null, cycle: null };
+    }
+    const loop = this.state.loop;
+    if (prev != null && ht < prev - 0.5) {
+      // wrapped: the pass that just finished is complete if it covered most of the loop
+      if (this.nTick - this.nextCycleAt >= L * 0.8) this.completeCycle();
+      this.nextCycleAt = this.nTick;
+    }
+    if (loop) this.state = { ...this.state, loop: { ...this.state.loop!, progress: Math.min(1, Math.max(0, (ht - lp[0]) / (lp[1] - lp[0]))) } };
+  }
+
+  private advanceLoop() {
+    if (!this.loopL) return;
+    if (this.nTick - this.nextCycleAt >= this.loopL) { this.nextCycleAt += this.loopL; this.completeCycle(); }
+    const loop = this.state.loop;
+    if (loop) this.state = { ...this.state, loop: { ...loop, progress: Math.min(1, (this.nTick - this.nextCycleAt) / this.loopL) } };
+  }
+
+  private completeCycle() {
+    const span = this.state.source === "link" ? Math.min(this.loopL, Math.max(1, this.nTick - this.nextCycleAt)) : this.loopL;
+    const ticks = this.ticks.slice(-span).filter(t => !t.silent);
+    if (ticks.length < this.loopL * 0.5) return;
+    const profile = this.profileOf(ticks, "now");
+    profile.name = `Loop pass ${this.cycleN + 1}`; profile.timeline = this.timelineOf(this.ticks.slice(-this.loopL));
+    const { c } = this.readingOf(profile, ++this.cycleN);
+    const loop = this.state.loop;
+    this.state = { ...this.state, prevCycle: this.state.cycle, cycle: c, loop: loop ? { ...loop, cycles: c.n } : loop };
+    this.applyReading(c, "loop", true);
+  }
+
+  /** Run every engine on a profile → one complete reading. */
+  private readingOf(profile: TrackProfile, n: number) {
+    const ind = industryCheck(profile, this.genre), trans = translationReport(profile, this.genre);
+    const cmp = this.reference ? compareTracks(this.reference, profile) : null;
+    const mid = (["lowmid", "mud", "mid", "uppermid", "presence"] as BandKey[]).map(k => profile.bands[k]).sort((a, b) => a - b)[2];
+    const bands = {} as Record<BandKey, number>;
+    for (const b of BANDS) bands[b.key] = r1(profile.bands[b.key] - mid);
+    const c: CycleReading = { n, t: Date.now(), profile, ind: ind.rating, trans: trans.overall, match: cmp?.rating ?? null, envs: Object.fromEntries(trans.results.map(r => [r.env.id, r.score])), bands };
+    return { c, ind, trans, cmp };
+  }
+
+  /** Show a loop pass / the song map as the main reading and log what changed since the last one. */
+  private applyReading(c: CycleReading, kind: "loop" | "song", fresh: boolean) {
+    if (this.state.window !== kind) return;
+    const ind = industryCheck(c.profile, this.genre), trans = translationReport(c.profile, this.genre);
+    const cmp = this.reference ? compareTracks(this.reference, c.profile) : null;
+    let changes = this.state.changes;
+    if (fresh) {
+      this.pending = 1; // a full pass is already stable — log right away
+      changes = this.detectChange(c.profile, ind.rating, trans, Object.fromEntries(trans.results.map(r => [r.env.id, r.score])));
+    }
+    const hist = this.state.history;
+    const history = fresh ? [...hist, { t: Date.now(), ind: ind.rating, trans: trans.overall, match: cmp?.rating ?? null, envs: c.envs }].slice(-900) : hist;
+    const coverage: Coverage = kind === "loop"
+      ? { kind: "loop", seconds: this.loopL / 10, from: c.t - this.loopL * 100, to: c.t, pass: c.n }
+      : { kind: "song", seconds: this.song.seconds, from: this.song.recordedAt, to: c.t };
+    this.state = { ...this.state, profile: c.profile, ind, trans, cmp, history, changes, coverage };
     this.emit();
   }
 
@@ -277,7 +643,8 @@ export class LiveAnalyser {
     return [{ t: Date.now(), items: items.length ? items : ["Mix balance shifted"], ind: r1(di), trans: r1(dtr), envs: envD }, ...this.state.changes].slice(0, 100);
   }
 
-  private profileOf(ticks: Tick[], win: LiveWindow): TrackProfile {
+  private profileOf(ticks: Tick[], win: LiveWindow, acc = this.acc, positions?: Tick[]): TrackProfile {
+    const whole = win === "pass" || win === "song";
     const sum = (f: (t: Tick) => number) => ticks.reduce((a, t) => a + f(t), 0);
     const vec = (f: (t: Tick) => number[], n: number) => { const v = new Array(n).fill(0); for (const t of ticks) { const x = f(t); for (let i = 0; i < n; i++) v[i] += x[i]; } return v; };
     const total = sum(t => t.total);
@@ -298,15 +665,17 @@ export class LiveAnalyser {
     const truePeak = 20 * Math.log10(Math.max(1e-9, tpLin)), samplePeak = 20 * Math.log10(Math.max(1e-9, spLin));
     const rms = db10(sum(t => t.sq) / ticks.length);
     // loudness: the pass uses the gated BS.1770 accumulator; "now" averages the last 10 s
-    const integrated = win === "pass" ? this.acc.integrated : powerToLufs(sum(t => t.ms) / ticks.length);
-    const st = (win === "pass" ? this.acc.shortTermHistory() : this.acc.shortTermHistory().slice(-70)).filter(Number.isFinite).sort((a, b) => a - b);
+    const integrated = whole ? acc.integrated : powerToLufs(sum(t => t.ms) / ticks.length);
+    const stAll = acc.shortTermHistory();
+    const st = (whole ? stAll : stAll.slice(-70)).filter(Number.isFinite).sort((a, b) => a - b);
     const stMed = st.length ? st[st.length >> 1] : integrated;
-    const timeline = this.timelineOf(win === "pass" ? ticks : this.ticks.filter(t => t.t >= Date.now() - 60_000));
+    const timeline = this.timelineOf(positions ?? (win === "pass" ? ticks : this.ticks.filter(t => t.t >= Date.now() - 60_000)));
+    const stCurve = win === "song" ? stAll.filter((_, i) => i % 10 === 0).map(v => r1(v)) : this.stCurve.slice(-600);
     return {
-      name: win === "pass" ? "Live — this pass" : "Live — last 10 s", duration: ticks.length / 10, sampleRate: this.ctx?.sampleRate ?? 48000, channels: 2,
-      integrated, shortTermMax: this.acc.shortTermMax, momentaryMax: this.acc.momentaryMax, lra: this.acc.lra,
+      name: win === "song" ? "Live — whole song" : win === "pass" ? "Live — this pass" : "Live — last 10 s", duration: ticks.length / 10, sampleRate: this.ctx?.sampleRate ?? 48000, channels: 2,
+      integrated, shortTermMax: acc.shortTermMax, momentaryMax: acc.momentaryMax, lra: acc.lra,
       truePeak, samplePeak, plr: Number.isFinite(integrated) ? truePeak - integrated : null, psr: Number.isFinite(stMed) ? truePeak - stMed : null,
-      crest: samplePeak - rms, rms, stCurve: this.stCurve.slice(-600),
+      crest: samplePeak - rms, rms, stCurve,
       bands, tilt, centroid: total > 0 ? sum(t => t.cNum) / total : 0,
       correlation, width: db10(sideAll / Math.max(1e-20, total)), widthBands, lowMonoOk: lowSide < -12,
       tempo: null, key: null, analysedAt: new Date().toISOString(), timeline,
@@ -319,7 +688,7 @@ export class LiveAnalyser {
     if (ticks.length < 20) return undefined;
     const t0 = ticks[0].t, segs = new Map<number, Tick[]>();
     for (const t of ticks) { const k = Math.floor((t.t - t0) / 1000); (segs.get(k) ?? segs.set(k, []).get(k)!).push(t); }
-    const keys = [...segs.keys()].sort((a, b) => a - b).slice(-400);
+    const keys = [...segs.keys()].sort((a, b) => a - b).slice(-900);
     const pct = (arr: number[], p: number) => { const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(s.length * p))] ?? 0; };
     const rms: number[] = [], bands: number[][] = [], flat: number[] = [], lowPunch: number[] = [], hiPunch: number[] = [], lowShare: number[] = [], waveMin: number[] = [], waveMax: number[] = [];
     const flatIdx = THIRD_OCTAVES.map((f, i) => (f >= 63 && f <= 12500 ? i : -1)).filter(i => i >= 0);

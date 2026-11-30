@@ -10,7 +10,11 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { Radio, Plug, Unplug, Pause, Play, RotateCcw, Camera, Mic, Settings2, CheckCircle2, AlertTriangle, ChevronDown, Loader2, History, Trash2, Info, Plus } from "lucide-react";
-import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLiveCache, clearLiveCache, WINDOW_LABEL, type LiveState, type LiveSnapshot, type LiveWindow } from "@/intelligence/compare/live";
+import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLiveCache, clearLiveCache, WINDOW_LABEL, type LiveState, type LiveSnapshot, type LiveWindow, type CycleReading } from "@/intelligence/compare/live";
+import { BANDS } from "@/intelligence/compare/analyze";
+import { inPlugin } from "@/intelligence/compare/link";
+import { ENVIRONMENTS } from "@/intelligence/compare/environments";
+import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2 } from "lucide-react";
 import { INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory } from "@/intelligence/compare/industry";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { Ring, StandardsChart, LoudnessScale, Gauge, scoreColor, REF } from "./Charts";
@@ -53,14 +57,16 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
     setAn(a); setSnaps(cache?.snapshots ?? []); // eslint-disable-line react-hooks/set-state-in-effect
     try { const m = localStorage.getItem(META_STORE); if (m) setMeta({ ...blankMeta, ...JSON.parse(m) }); } catch { /* ignore */ }
     const off = a.subscribe(setSt);
-    return () => { off(); void a.disconnect(false); };
+    void a.loadSong();
+    if (inPlugin()) void a.connectLink(); // inside the NOKASHI Link plugin window: connect straight away
+    return () => { off(); void a.saveSong(); void a.disconnect(false); };
   }, []);
   useEffect(() => { an?.setGenre(genre); }, [an, genre]);
   useEffect(() => { an?.setReference(reference); }, [an, reference]);
   // cache the session every 5 s (numbers only)
   useEffect(() => {
     if (!an) return;
-    const id = setInterval(() => { const s = an.state; saveLiveCache({ history: s.history, changes: s.changes, snapshots: snaps, profile: s.profile, savedAt: Date.now() }); setNow(Date.now()); }, 5000);
+    const id = setInterval(() => { const s = an.state; saveLiveCache({ history: s.history, changes: s.changes, snapshots: snaps, profile: s.profile, savedAt: Date.now() }); void an.saveSong(); setNow(Date.now()); }, 5000);
     return () => clearInterval(id);
   }, [an, snaps]);
   const live = st?.status === "listening" || st?.status === "silent";
@@ -74,6 +80,12 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
     await an.connect(deviceId, label);
     setConnecting(false); setPaused(false);
   };
+  const connectLink = async () => {
+    if (!an) return;
+    setConnecting(true);
+    await an.connectLink();
+    setConnecting(false); setPaused(false);
+  };
   const snapshot = () => {
     if (!st?.profile || !st.ind || !st.trans) return;
     const s: LiveSnapshot = { t: Date.now(), label: `Snapshot ${snaps.length + 1}`, profile: st.profile, ind: st.ind.rating, trans: st.trans.overall };
@@ -85,16 +97,20 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
   if (!an || !st) return <div className="flex items-center gap-2 text-sm py-10" style={{ color: "var(--text-muted)" }}><Loader2 size={16} className="animate-spin" />Starting live mode…</div>;
 
   return (
-    <div className="flex flex-col gap-4 md:gap-5">
+    <div className="flex flex-col gap-4 md:gap-5" onPointerDown={() => an.resume()}>
       <LiveHeader meta={meta} st={st} genre={genre} onGenre={onGenre} elapsed={live ? now - st.startedAt : 0} />
       {!live ? (
-        <Setup meta={meta} onMeta={saveMeta} onConnect={connect} connecting={connecting} error={st.status === "error" ? st.error : undefined} cachedHistory={st.history.length > 0} />
+        <Setup meta={meta} onMeta={saveMeta} onConnect={connect} onLink={connectLink} source={st.source} connecting={connecting} error={st.status === "error" ? st.error : undefined} cachedHistory={st.history.length > 0} />
       ) : (
         <>
           <Controls st={st} paused={paused}
             onPause={() => { an.setPaused(!paused); setPaused(!paused); }}
             onNewPass={() => an.newPass()} onSnapshot={snapshot} onDisconnect={() => an.disconnect()}
             onWindow={(w: LiveWindow) => an.setWindow(w)} canSnap={!!st.profile} />
+          {st.error && <p className="text-xs flex items-center gap-1.5" style={{ color: "#F59E0B" }}><AlertTriangle size={13} />{st.error}</p>}
+          <WhatYouSee st={st} />
+          {st.window === "song" && <SongPanel st={st} onAppend={() => an.appendToSong()} onBase={c => an.setSongBase(c)} onReset={() => an.resetSong()} onFinish={() => an.finishSong()} />}
+          {st.window === "loop" && <LoopFocus st={st} onPin={c => an.pinCycle(c)} />}
           <Meters st={st} />
           {!st.profile || !st.ind ? (
             <section className="rounded-2xl p-6 text-sm flex items-center gap-3" style={card}>
@@ -127,15 +143,24 @@ function LiveHeader({ meta, st, genre, onGenre, elapsed }: { meta: Meta; st: Liv
           <span className={`w-2 h-2 rounded-full ${st.status === "listening" ? "animate-pulse" : ""}`} style={{ background: live ? "#EF4444" : "#64748B" }} />
           {st.status === "listening" ? "LIVE" : st.status === "silent" ? "CONNECTED · NO AUDIO" : "NOT CONNECTED"}
         </span>
-        <span className="flex items-center gap-2 text-sm font-bold"><Radio size={16} style={{ color: LIVE }} />{meta.daw}</span>
+        <span className="flex items-center gap-2 text-sm font-bold"><Radio size={16} style={{ color: LIVE }} />{st.host?.host ?? meta.daw}{st.host?.version && <span className="font-normal text-xs" style={{ color: "var(--text-muted)" }}>{st.host.version}</span>}</span>
+        {st.source === "link" && live && <span className="flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full" style={{ background: `${LIVE}1f`, color: LIVE }}><Link2 size={12} />NOKASHI Link · master only</span>}
         {live && <span className="text-xs font-mono ml-auto" style={{ color: "var(--text-muted)" }}>{clock(elapsed)}</span>}
       </div>
       <div className="mt-3 grid sm:grid-cols-[1fr_auto] gap-3 items-end">
         <div className="min-w-0">
-          <p className="text-xl sm:text-2xl font-bold truncate">{meta.session || "Untitled session"}</p>
+          <p className="text-xl sm:text-2xl font-bold truncate">{st.host?.session || meta.session || "Untitled session"}</p>
           <p className="text-sm truncate" style={{ color: "var(--text-muted)" }}>
-            {[meta.artist, meta.tempo && `${meta.tempo} BPM`, meta.key, live && st.device && `${st.device} · ${(st.sampleRate / 1000).toFixed(1)} kHz · ${st.channels >= 2 ? "stereo" : "mono"}`].filter(Boolean).join(" · ") || "Add the session details below"}
+            {[meta.artist, st.host?.bpm ? `${st.host.bpm} BPM` : meta.tempo && `${meta.tempo} BPM`, st.host?.sig, meta.key, live && st.device && `${st.device} · ${(st.sampleRate / 1000).toFixed(1)} kHz · ${st.channels >= 2 ? "stereo" : "mono"}`].filter(Boolean).join(" · ") || "Add the session details below"}
           </p>
+          {st.host && live && (
+            <p className="text-xs font-mono mt-1 flex flex-wrap gap-x-3" style={{ color: "var(--text-muted)" }}>
+              <span style={{ color: st.host.playing ? LIVE : undefined }}>{st.host.playing ? "▶ playing" : "■ stopped"}</span>
+              {st.host.time != null && <span>playhead {clock(st.host.time * 1000)}</span>}
+              {st.host.loop && <span>loop {clock(st.host.loop[0] * 1000)}–{clock(st.host.loop[1] * 1000)}</span>}
+              {st.host.track && <span>on “{st.host.track}”</span>}
+            </p>
+          )}
         </div>
         <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-muted)" }}>Compare with
           <select value={genre} onChange={e => onGenre(e.target.value)} className="px-2.5 py-2 rounded-lg text-xs border font-semibold" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }}>
@@ -148,8 +173,8 @@ function LiveHeader({ meta, st, genre, onGenre, elapsed }: { meta: Meta; st: Liv
 }
 
 // ── setup: details, routing guide, input ───────────────────────────────────
-function Setup({ meta, onMeta, onConnect, connecting, error, cachedHistory }: {
-  meta: Meta; onMeta: (m: Meta) => void; onConnect: (id: string, label: string) => void; connecting: boolean; error?: string; cachedHistory: boolean;
+function Setup({ meta, onMeta, onConnect, onLink, source, connecting, error, cachedHistory }: {
+  meta: Meta; onMeta: (m: Meta) => void; onConnect: (id: string, label: string) => void; onLink: () => void; source: "input" | "link"; connecting: boolean; error?: string; cachedHistory: boolean;
 }) {
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [allowed, setAllowed] = useState(false);
@@ -168,8 +193,22 @@ function Setup({ meta, onMeta, onConnect, connecting, error, cachedHistory }: {
   const fs = { borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" };
   return (
     <div className="grid lg:grid-cols-2 gap-4">
+      <section className="lg:col-span-2 rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}88` }}>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold flex items-center gap-2"><Link2 size={16} style={{ color: LIVE }} />NOKASHI Link <span className="text-[10px] font-bold px-1.5 py-0.5 rounded" style={{ background: `${LIVE}22`, color: LIVE }}>BEST</span></h2>
+            <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+              Put the NOKASHI Link plugin last on your master. Only the master is measured — nothing else playing on your computer gets in — and the session title, tempo, time signature, playhead and loop come straight from your DAW.
+            </p>
+          </div>
+          <button onClick={onLink} disabled={connecting} className="h-11 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-50" style={{ background: LIVE, color: "#032024" }}>
+            {connecting && source === "link" ? <Loader2 size={16} className="animate-spin" /> : <Link2 size={16} />}Connect NOKASHI Link
+          </button>
+        </div>
+        {error && source === "link" && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />{error}</p>}
+      </section>
       <section className="rounded-2xl p-4 sm:p-5" style={card}>
-        <h2 className="text-base font-bold flex items-center gap-2 mb-3"><Settings2 size={16} style={{ color: LIVE }} />Your DAW &amp; session</h2>
+        <h2 className="text-base font-bold flex items-center gap-2 mb-3"><Settings2 size={16} style={{ color: LIVE }} />Or use an audio input — your DAW &amp; session</h2>
         <div className="grid grid-cols-2 gap-2.5">
           <label className="col-span-2 text-xs" style={{ color: "var(--text-muted)" }}>DAW
             <select value={meta.daw} onChange={e => onMeta({ ...meta, daw: e.target.value as Daw })} className={`${field} mt-1`} style={fs}>{DAWS.map(d => <option key={d}>{d}</option>)}</select>
@@ -204,7 +243,7 @@ function Setup({ meta, onMeta, onConnect, connecting, error, cachedHistory }: {
             className="mt-3 w-full h-11 rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50" style={{ background: LIVE, color: "#032024" }}>
             {connecting ? <Loader2 size={16} className="animate-spin" /> : <Plug size={16} />}Connect {meta.daw}
           </button>
-          {error && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />Couldn&rsquo;t open that input: {error}</p>}
+          {error && source === "input" && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />Couldn&rsquo;t open that input: {error}</p>}
           {cachedHistory && <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>Your last live session&rsquo;s score history and change log are kept — connecting carries on from there.</p>}
         </div>
       </section>
@@ -251,6 +290,177 @@ function RoutingGuide({ daw, os, onOs }: { daw: Daw; os: "win" | "mac"; onOs: (o
   );
 }
 
+// ── exactly what the scores were measured on ────────────────────────────────
+function WhatYouSee({ st }: { st: LiveState }) {
+  const c = st.coverage;
+  const held = st.status === "silent";
+  let text: string;
+  const sg = st.song;
+  if (st.window === "song" && sg.status !== "ready") text = sg.status === "recording" ? `Recording the song map: ${clock(sg.seconds * 1000)} so far. Play the song through once — the scores cover everything recorded.` : "No song map yet — play your song once from the top to record it.";
+  else if (!c) text = "Waiting for audio — nothing measured yet.";
+  else if (c.kind === "song") { const upd = sg.fresh.filter(x => x > 0).length; text = `The whole song (${clock(c.seconds * 1000)}), stitched from the latest reading of every second${upd ? ` — ${clock(upd * 1000)} re-measured since you recorded it` : ""}. Play any part and only that part is replaced.`; }
+  else if (c.kind === "loop") text = `Pass ${c.pass} of your ${c.seconds.toFixed(1)} s loop — the whole section, measured end to end. Updates at the end of every pass.`;
+  else if (c.kind === "pass") text = `The whole playthrough since New pass: ${clock(c.seconds * 1000)} of audio (silence skipped).`;
+  else text = `The last ${c.seconds.toFixed(0)} s of audio${st.window === "loop" ? " — no loop detected yet" : ""}.`;
+  return (
+    <div className="rounded-xl px-3 py-2 text-xs flex flex-wrap items-center gap-x-2 gap-y-1" style={{ border: `1px solid ${held ? "#F59E0B66" : `${LIVE}55`}`, background: held ? "#F59E0B10" : `${LIVE}0d` }}>
+      <Eye size={13} style={{ color: held ? "#F59E0B" : LIVE }} />
+      <span className="font-semibold">Showing:</span>
+      <span>{text}</span>
+      {c && c.kind !== "song" && <span className="font-mono" style={{ color: "var(--text-muted)" }}>{at(c.from)} → {at(c.to)}</span>}
+      {held && c && <span className="font-semibold" style={{ color: "#F59E0B" }}>· held since you stopped — press play to update</span>}
+    </div>
+  );
+}
+
+// ── loop focus: same section, before vs after your fix ──────────────────────
+function LoopFocus({ st, onPin }: { st: LiveState; onPin: (c: CycleReading | null) => void }) {
+  const loop = st.loop, after = st.cycle, before = st.pinned ?? st.prevCycle;
+  if (!loop) {
+    return (
+      <section className="rounded-2xl p-4 sm:p-5" style={card}>
+        <h2 className="text-base font-bold flex items-center gap-2"><Repeat size={16} style={{ color: LIVE }} />Loop focus</h2>
+        <p className="text-sm mt-1.5" style={{ color: "var(--text-muted)" }}>
+          Loop the section you&rsquo;re fixing in your DAW and press play — in Pro Tools: Options → Loop Playback (Ctrl+Shift+L, or ⌘+Shift+L on a Mac).
+          The page recognises the loop after two passes, then measures every pass of it and shows what each change did. Until then you see the last 10 s.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}66` }}>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <h2 className="text-base font-bold flex items-center gap-2 mr-auto"><Repeat size={16} style={{ color: LIVE }} />Loop focus <span className="text-xs font-normal" style={{ color: "var(--text-muted)" }}>· {loop.seconds.toFixed(1)} s loop · pass {loop.cycles}</span></h2>
+        {st.pinned
+          ? <button onClick={() => onPin(null)} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5" style={{ borderColor: LIVE, color: LIVE }}><PinOff size={13} />Unpin pass {st.pinned.n}</button>
+          : <button onClick={() => after && onPin(after)} disabled={!after} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40" style={{ borderColor: "var(--border)" }} title="Keep this pass as the 'before' while you try fixes"><Pin size={13} />Pin this pass as before</button>}
+      </div>
+      <div className="h-1.5 rounded-full overflow-hidden mb-3" style={{ background: "var(--card)" }} aria-label="Progress through the current pass">
+        <div className="h-full rounded-full" style={{ width: `${loop.progress * 100}%`, background: LIVE }} />
+      </div>
+      {!after ? <p className="text-xs" style={{ color: "var(--text-muted)" }}>Measuring the first pass…</p> : (
+        <>
+          <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
+            {before ? <>Pass {before.n}{st.pinned ? " (pinned)" : ""} → pass {after.n}. It&rsquo;s the same music, so every difference here comes from what you changed.</> : <>Pass {after.n}. Make a change in your DAW — the next pass shows what it did.</>}
+          </p>
+          <BeforeAfter before={before} after={after} />
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Before → after for one reading pair: scores, levels, the six systems, per-band change. */
+function BeforeAfter({ before, after }: { before: CycleReading | null; after: CycleReading }) {
+  const sd = (a: number, b: number) => { const d = a - b; return { d, col: d > 0.05 ? "#22C55E" : d < -0.05 ? "#F87171" : "var(--text-muted)", txt: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d).toFixed(1)}` }; };
+  /** score rows are coloured good/bad; raw measurements (LUFS, dBTP, width) stay neutral */
+  const row = (label: string, b: number | null | undefined, a: number | null | undefined, score = true) => {
+    if (a == null) return null;
+    const x0 = b != null ? sd(a, b) : null, x = x0 && !score ? { ...x0, col: "var(--text-muted)" } : x0;
+    return (
+      <div key={label} className="rounded-lg px-2.5 py-2" style={{ background: "var(--card)" }}>
+        <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{label}</p>
+        <p className="font-mono text-sm"><span style={{ color: "var(--text-muted)" }}>{b != null ? b.toFixed(1) : "—"} → </span><span className="font-bold" style={{ color: score ? scoreColor(a) : "var(--text)" }}>{a.toFixed(1)}</span>{x && <span className="text-[11px] ml-1" style={{ color: x.col }}>{x.txt}</span>}</p>
+      </div>
+    );
+  };
+  const lv = (k: "integrated" | "truePeak" | "width", p: CycleReading) => p.profile[k];
+  return (
+    <>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
+        {row("Industry", before?.ind, after.ind)}
+        {row("Translation", before?.trans, after.trans)}
+        {after.match != null && row("Reference match", before?.match, after.match)}
+        {row("Loudness (LUFS)", before ? lv("integrated", before) : null, lv("integrated", after), false)}
+        {row("True peak (dBTP)", before ? lv("truePeak", before) : null, lv("truePeak", after), false)}
+        {row("Width (dB)", before ? lv("width", before) : null, lv("width", after), false)}
+      </div>
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 mb-3">
+        {ENVIRONMENTS.map(e => { const a = after.envs[e.id], b = before?.envs[e.id]; const x = b != null ? sd(a, b) : null; return (
+          <div key={e.id} className="rounded-lg px-2 py-1.5 text-center" style={{ background: `${e.color}14` }}>
+            <p className="text-[10px] truncate" style={{ color: e.color }}>{e.short}</p>
+            <p className="font-mono text-sm font-bold" style={{ color: scoreColor(a) }}>{a.toFixed(1)}{x && <span className="text-[10px] font-normal ml-1" style={{ color: x.col }}>{x.txt}</span>}</p>
+          </div>); })}
+      </div>
+      {before && (
+        <div>
+          <p className="text-xs font-semibold mb-1">What changed per band <span className="font-normal" style={{ color: "var(--text-muted)" }}>· dB, level-matched on the mids</span></p>
+          <div className="grid grid-cols-10 gap-1 items-center h-20" role="img" aria-label="Band changes between the two passes">
+            {BANDS.map(b => { const d = after.bands[b.key] - before.bands[b.key], h = Math.min(48, Math.abs(d) * 10); return (
+              <div key={b.key} className="relative h-full" title={`${b.label}: ${d > 0 ? "+" : ""}${d.toFixed(1)} dB`}>
+                <span className="absolute left-0 right-0 top-1/2 h-px" style={{ background: "var(--border)" }} />
+                <span className="absolute left-[18%] right-[18%] rounded-sm" style={{ background: Math.abs(d) < 0.3 ? "var(--border)" : d > 0 ? "#F59E0B" : "#38BDF8", ...(d >= 0 ? { bottom: "50%", height: `${Math.max(2, h)}%` } : { top: "50%", height: `${Math.max(2, h)}%` }) }} />
+              </div>); })}
+          </div>
+          <div className="grid grid-cols-10 gap-1 text-[9px] text-center" style={{ color: "var(--text-muted)" }}>
+            {["Sub", "Low", "Bass", "Lo-mid", "Body", "Mid", "Up-mid", "Pres", "Brill", "Air"].map(l => <span key={l} className="truncate">{l}</span>)}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ── whole song: stitched from the latest reading of every second ────────────
+function SongPanel({ st, onAppend, onBase, onReset, onFinish }: { st: LiveState; onAppend: () => void; onBase: (c: CycleReading | null) => void; onReset: () => void; onFinish: () => void }) {
+  const sg = st.song, now = sg.now, base = sg.base;
+  const btn = "h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5";
+  const len = Math.max(1, sg.fresh.length);
+  const latest = Math.max(0, ...sg.fresh);
+  const where = sg.status !== "ready" ? null
+    : sg.position != null ? <>You&rsquo;re at <b className="font-mono">{clock((sg.start + sg.position) * 1000)}</b>{sg.host && <span style={{ color: "var(--text-muted)" }}> · position from your DAW</span>}{sg.ambiguous && <span style={{ color: "var(--text-muted)" }}> · this part repeats in the song — matched by where you were</span>}</>
+    : sg.locating ? <>Finding where you are in the song…</>
+    : sg.outside ? <span style={{ color: "#F59E0B" }}>This audio isn&rsquo;t in the song map — a different song, a new part, or a big change.{" "}
+        <button onClick={onAppend} className="underline font-semibold" style={{ color: LIVE }}>It&rsquo;s the rest of the song — add it to the end</button>, or Re-record if the arrangement changed.</span>
+    : <>Stopped. Play any part — only that part is re-measured.</>;
+  return (
+    <section className="rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}66` }}>
+      <div className="flex flex-wrap items-center gap-2 mb-2">
+        <h2 className="text-base font-bold flex items-center gap-2 mr-auto"><Disc3 size={16} style={{ color: LIVE }} />Whole song
+          <span className="text-xs font-normal" style={{ color: "var(--text-muted)" }}>· {sg.status === "ready" ? `${clock(sg.seconds * 1000)} mapped` : sg.status === "recording" ? `recording ${clock(sg.seconds * 1000)}` : "not recorded yet"}</span></h2>
+        {sg.status === "recording" && <button onClick={onFinish} className={btn} style={{ borderColor: LIVE, color: LIVE }} title="End the first recording here (stopping playback for 2 s does the same)"><Square size={12} />Finish map</button>}
+        {sg.status === "ready" && now && (base
+          ? <button onClick={() => onBase(now)} className={btn} style={{ borderColor: "var(--border)" }} title="Make the current whole-song reading the new 'before'"><Pin size={13} />Set now as before</button>
+          : <button onClick={() => onBase(now)} className={btn} style={{ borderColor: "var(--border)" }}><Pin size={13} />Keep this as before</button>)}
+        {sg.status !== "empty" && <button onClick={() => { if (confirm("Forget the song map? The next playthrough records a new one.")) onReset(); }} className={btn} style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><RotateCcw size={13} />Re-record</button>}
+      </div>
+      {sg.status === "empty" ? (
+        <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+          Play your song once from the top to the end. That records the song map (numbers only, kept in this browser). After that, make a change in your DAW and play just the part you changed — the page recognises where you are,
+          swaps the new reading in for those seconds and recalculates the whole-song score. No export, no full playthrough.
+        </p>
+      ) : (
+        <>
+          <p className="text-xs mb-2">{sg.status === "recording" ? "Recording the first playthrough — let it play to the end. Stopping for 2 s ends the recording." : where}</p>
+          <div className="relative h-7 rounded-md overflow-hidden flex" style={{ background: "var(--card)" }} role="img" aria-label="Song map: which seconds were re-measured">
+            {sg.fresh.map((t, i) => (
+              <span key={i} className="h-full flex-1" style={{ background: t < 0 ? "transparent" : t === 0 ? "var(--border)" : t >= latest - 15_000 ? LIVE : `${LIVE}70`, marginRight: len < 200 ? 1 : 0 }} title={`${clock((sg.start + i) * 1000)} — ${t < 0 ? "not played yet" : t === 0 ? "as recorded" : `re-measured ${at(t)}`}`} />
+            ))}
+            {sg.position != null && <span className="absolute top-0 bottom-0 w-0.5" style={{ left: `${Math.min(100, (sg.position / len) * 100)}%`, background: "#fff" }} />}
+          </div>
+          <div className="flex justify-between text-[10px] mt-1 mb-3" style={{ color: "var(--text-muted)" }}>
+            <span>{clock(sg.start * 1000)}</span>
+            <span className="flex items-center gap-3">
+              <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: "var(--border)" }} />as recorded</span>
+              <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: `${LIVE}70` }} />re-measured</span>
+              <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: LIVE }} />just now</span>
+            </span>
+            <span>{clock((sg.start + len) * 1000)}</span>
+          </div>
+          {now && (
+            <>
+              <p className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
+                {base ? <>Before ({base === now ? "this reading" : `kept ${at(base.t)}`}) → now. The parts you haven&rsquo;t replayed keep their last reading.</> : <>The whole-song reading. It becomes the &ldquo;before&rdquo; {sg.host ? "when you stop playback" : "once the map is recorded"}.</>}
+              </p>
+              <BeforeAfter before={base && base !== now ? base : null} after={now} />
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 // ── controls + meters ───────────────────────────────────────────────────────
 function Controls({ st, paused, onPause, onNewPass, onSnapshot, onDisconnect, onWindow, canSnap }: {
   st: LiveState; paused: boolean; onPause: () => void; onNewPass: () => void; onSnapshot: () => void; onDisconnect: () => void; onWindow: (w: LiveWindow) => void; canSnap: boolean;
@@ -259,10 +469,10 @@ function Controls({ st, paused, onPause, onNewPass, onSnapshot, onDisconnect, on
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div role="radiogroup" aria-label="Analyse" className="flex rounded-lg overflow-hidden border text-xs font-semibold" style={{ borderColor: "var(--border)" }}>
-        {(["now", "pass"] as LiveWindow[]).map(w => (
+        {(["song", "loop", "now", "pass"] as LiveWindow[]).map(w => (
           <button key={w} role="radio" aria-checked={st.window === w} onClick={() => onWindow(w)} className="h-9 px-3"
             style={st.window === w ? { background: `${LIVE}26`, color: LIVE } : { color: "var(--text-muted)" }}
-            title={w === "now" ? "Reacts within a second — best while you tweak" : "Everything since you pressed New pass — best for a full playthrough"}>{WINDOW_LABEL[w]}</button>
+            title={w === "song" ? "Play the song once to map it; after that, play any part and only that part is re-measured and swapped into the whole-song score" : w === "loop" ? "Loop a section in your DAW: every pass of the loop is one reading, compared with the pass before" : w === "now" ? "The last 10 seconds of audio" : "Everything since you pressed New pass — best for a full playthrough"}>{WINDOW_LABEL[w]}</button>
         ))}
       </div>
       <button onClick={onPause} className={btn} style={{ borderColor: "var(--border)" }}>{paused ? <Play size={13} /> : <Pause size={13} />}{paused ? "Resume" : "Pause"}</button>

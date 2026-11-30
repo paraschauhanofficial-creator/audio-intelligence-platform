@@ -442,7 +442,7 @@ class NkLive extends AudioWorkletProcessor {
       if (++this.n >= this.hop) {
         const h = this.hop;
         this.port.postMessage({ t: "tick", ms: [this.kAcc[0] / h, this.kAcc[1] / h], sq: [this.sq[0] / h, this.sq[1] / h], lr: this.lr / h,
-          tp: this.tpB, sp: this.spB, low: this.low, high: this.high, chans: this.chans });
+          tp: this.tpB, sp: this.spB, low: this.low, high: this.high, chans: this.chans, frame: currentFrame + i + 1 });
         this.n = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0; this.low = []; this.high = [];
       }
     }
@@ -450,3 +450,44 @@ class NkLive extends AudioWorkletProcessor {
   }
 }
 registerProcessor("nk-live", NkLive);
+
+// ── nk-link-src: plays the master feed from the NOKASHI Link plugin ──────────
+// Chunks of 16-bit stereo PCM arrive over the port (from the plugin window or a
+// localhost WebSocket). A small jitter buffer (150 ms) absorbs delivery bumps;
+// the plugin's clock and this context's clock differ slightly, so the buffer is
+// trimmed back when it grows past 0.5 s and refilled after an underrun. For
+// every chunk that starts playing, the frame it starts at and the DAW time it
+// belongs to are posted back, so each analysis tick knows its song position.
+class NkLinkSrc extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.q = []; this.qn = 0; this.cur = null; this.off = 0; this.started = false;
+    this.target = Math.round(sampleRate * 0.15); this.max = Math.round(sampleRate * 0.5);
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d && d.pcm) {
+        this.q.push(d); this.qn += d.n;
+        while (this.qn > this.max && this.q.length > 1) { const x = this.q.shift(); this.qn -= x.n; }
+      } else if (d && d.t === "flush") { this.q = []; this.qn = 0; this.cur = null; this.started = false; }
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0], L = out[0], R = out[1] || out[0], N = L.length;
+    let i = 0;
+    if (!this.started && this.qn >= this.target) this.started = true;
+    while (this.started && i < N) {
+      if (!this.cur) {
+        this.cur = this.q.shift() || null; this.off = 0;
+        if (!this.cur) { this.started = false; break; }
+        this.port.postMessage({ t: "map", frame: currentFrame + i, ht: this.cur.ht, play: this.cur.play });
+      }
+      const c = this.cur, pcm = c.pcm, take = Math.min(N - i, c.n - this.off);
+      for (let k = 0; k < take; k++) { const j = (this.off + k) * 2; L[i + k] = pcm[j] / 32768; R[i + k] = pcm[j + 1] / 32768; }
+      i += take; this.off += take; this.qn -= take;
+      if (this.off >= c.n) this.cur = null;
+    }
+    for (; i < N; i++) { L[i] = 0; R[i] = 0; }
+    return true;
+  }
+}
+registerProcessor("nk-link-src", NkLinkSrc);

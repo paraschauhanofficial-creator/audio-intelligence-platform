@@ -19,6 +19,7 @@ import type { Advice } from "@/intelligence/compare/compare";
 import TimelinePanel from "@/components/compare/TimelinePanel";
 import EnvironmentPanel from "@/components/compare/EnvironmentPanel";
 import { Ring, StandardsChart, LoudnessScale, Gauge, REF, IND, fmt, scoreColor } from "@/components/compare/Charts";
+import { inPlugin } from "@/intelligence/compare/link";
 import LivePanel, { LIVE, LIVE_THEME } from "@/components/compare/LivePanel";
 import { Radio, FileAudio } from "lucide-react";
 
@@ -161,6 +162,8 @@ export default function ComparePage() {
     try { const raw = localStorage.getItem(STORE); if (raw) setSaved(JSON.parse(raw)); } catch { /* ignore */ } // eslint-disable-line react-hooks/set-state-in-effect
     try { const g = localStorage.getItem(GENRE_STORE); if (g) setGenre(g); } catch { /* ignore */ }
     try { if (localStorage.getItem(MODE_STORE) === "live") setMode("live"); } catch { /* ignore */ }
+    // opened from the NOKASHI Link plugin window (or ?link=1): straight to live mode
+    if (inPlugin() || new URLSearchParams(window.location.search).has("link")) setMode("live");
   }, []);
   const persist = (s: Saved | null) => {
     setSaved(s);

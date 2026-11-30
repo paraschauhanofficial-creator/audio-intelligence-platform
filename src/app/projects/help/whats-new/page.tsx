@@ -31,6 +31,26 @@ const RELEASES: Release[] = [
         link: { label: "Open Mix Doctor", href: "/projects/compare" },
       },
       {
+        title: "Whole song: replay only the part you fixed", kind: "new",
+        points: [
+          "Play your song once and Mix Doctor Live keeps a map of every second of it (numbers only, saved in your browser).",
+          "Fix something, play just that part: the page finds where you are, swaps the new reading in for those seconds and recalculates the whole-song score — no export, no full playthrough.",
+          "A strip shows which seconds were re-measured and when; before → after for every score, the six systems and each frequency band.",
+          "Loop focus: loop a section in your DAW and every pass is one full reading, compared with the pass before or one you pin.",
+        ],
+        link: { label: "Open Mix Doctor", href: "/projects/compare" },
+      },
+      {
+        title: "NOKASHI Link — a plugin for your master", kind: "new",
+        points: [
+          "Put NOKASHI Link last on your master: only your mix is measured, nothing else playing on the computer gets in.",
+          "Session title, tempo, time signature, playhead and loop come straight from your DAW — the song map knows exactly where you are.",
+          "The plugin window shows the full Mix Doctor Live page; a browser tab can connect at the same time.",
+          "AAX for Pro Tools, VST3 and AU — build steps are in plugins/nokashi-link/README.md.",
+        ],
+        link: { label: "Open Mix Doctor", href: "/projects/compare" },
+      },
+      {
         title: "How your mix sounds on six real systems", kind: "new",
         points: [
           "Home theatre, 2.1 speakers, speakers with a subwoofer, car speakers, car with a subwoofer and phone speakers — each scored out of 10.",
