@@ -85,7 +85,7 @@ export function useLiveProject(o: {
       else if (there) { const b = await downloadSongMap(there.path, pid); if (b) saved = await decodeSongMap(b); if (!saved && here) saved = here; }
       await o.an!.openProjectSong(key, saved as never);
       live.current.mapV = mapDirty ? -1 : o.an!.songVersion; live.current.mapAt = mapDirty ? 0 : Date.now();
-      setStatus(useLocal && !local!.synced ? "local" : "saved");
+      setStatus(prev => (prev === "loading" ? (useLocal && !local!.synced ? "local" : "saved") : prev)); // a sync may already have run
     })();
     return () => { off = true; };
   }, [o.an]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -213,7 +213,7 @@ export function ProjectBar({ p, session }: { p: LiveProjectApi; session: string 
           <button onClick={() => void p.create()} disabled={p.status === "saving"} className="h-9 px-3.5 rounded-lg text-sm font-bold flex items-center gap-1.5 disabled:opacity-50" style={{ background: LIVE, color: "#032024" }}>{p.status === "saving" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}Save project</button>
         </div>
       )}
-      {p.error && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />{p.error}</p>}
+      {p.error && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: /^(Scores saved|Saved in this browser)/.test(p.error) ? "#F59E0B" : "#F87171" }}><AlertTriangle size={13} />{p.error}</p>}
       {p.needSql && (
         <div className="mt-2 rounded-lg p-3 text-xs" style={{ background: "var(--card)" }}>
           <p className="mb-1.5">Run this once in Supabase → SQL Editor, then press Save project again:</p>

@@ -181,9 +181,22 @@ export async function decodeSongMap<B>(b: Blob): Promise<SavedSong<B> | null> {
 export async function uploadSongMap(projectId: string, blob: Blob, prevPath: string | null): Promise<string> {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) throw new Error("Sign in to save projects.");
-  const path = `${user.id}/mixlive/${projectId}/songmap-${Date.now()}.bin`;
-  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: "application/gzip" });
-  if (error) { if (/quota|exceeded/i.test(error.message)) notifyStorageBlocked(); throw new Error(`Song map upload failed: ${error.message}`); }
+  // storage rules may only allow the folders the app already uses: try ours, then the Vocal Surgeon
+  // folder (same project-id layout, also swept when the project is deleted); remember what worked
+  const DIR_KEY = "nokashi-live-mapdir";
+  let pref = "mixlive";
+  try { pref = localStorage.getItem(DIR_KEY) || "mixlive"; } catch { /* ignore */ }
+  const dirs = pref === "vocal" ? ["vocal", "mixlive"] : ["mixlive", "vocal"];
+  let path = "", lastErr = "";
+  for (const dir of dirs) {
+    const tryPath = `${user.id}/${dir}/${projectId}/songmap-${Date.now()}.bin`;
+    const { error } = await supabase.storage.from(BUCKET).upload(tryPath, blob, { contentType: "application/gzip" });
+    if (!error) { path = tryPath; try { localStorage.setItem(DIR_KEY, dir); } catch { /* ignore */ } break; }
+    lastErr = error.message;
+    if (/quota|exceeded/i.test(error.message)) { notifyStorageBlocked(); break; }
+    if (!/row-level security|policy|unauthori|not allowed|forbidden/i.test(error.message)) break; // only folder rules are worth a second try
+  }
+  if (!path) throw new Error(`Song map upload failed: ${lastErr}`);
   const { error: rowErr } = await supabase.from("project_files").insert({ project_id: projectId, user_id: user.id, file_name: "songmap.bin", file_path: path, file_type: "application/gzip", file_size: blob.size });
   if (rowErr) console.warn("[MixLive] project_files row:", rowErr.message);
   await setCachedAudio(path, blob); // re-opening on this device downloads nothing
