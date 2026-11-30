@@ -388,3 +388,65 @@ class NkComp extends AudioWorkletProcessor {
   }
 }
 registerProcessor("nk-comp", NkComp);
+
+// ── nk-live: live mix analysis for Mix Doctor (DAW input) ────────────────────
+// Every 100 ms: BS.1770 K-weighted mean squares (L, R), true / sample peak,
+// plain mean squares, L·R correlation sums, and ten 10 ms envelopes of the low
+// band (≤ 120 Hz) and high band (≥ 5 kHz) for punch / buried-kick detection.
+class NkLive extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.k = kWeightingCoeffs(sampleRate);
+    this.st = [new Float64Array(8), new Float64Array(8)];
+    this.tp = [new TruePeak(), new TruePeak()];
+    this.hop = Math.round(sampleRate * 0.1); this.eh = Math.round(sampleRate * 0.01);
+    this.a = Math.exp((-2 * Math.PI * 120) / sampleRate); this.ah = Math.exp((-2 * Math.PI * 5000) / sampleRate);
+    this.l1 = 0; this.l2 = 0; this.h1 = 0; this.h2 = 0;
+    this.reset();
+    this.port.onmessage = (e) => { if (e.data && e.data.t === "reset") this.reset(); };
+  }
+  reset() {
+    this.n = 0; this.e = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0;
+    this.le = 0; this.he = 0; this.low = []; this.high = []; this.chans = 2;
+  }
+  process(inputs) {
+    const inp = inputs[0];
+    if (!inp || inp.length === 0) return true;
+    const L = inp[0], R = inp[1] || inp[0], frames = L.length;
+    this.chans = inp.length;
+    const a = this.k[0], b = this.k[1], sL = this.st[0], sR = this.st[1];
+    for (let i = 0; i < frames; i++) {
+      let x = L[i];
+      let y = a[0] * x + a[1] * sL[0] + a[2] * sL[1] - a[3] * sL[2] - a[4] * sL[3];
+      sL[1] = sL[0]; sL[0] = x; sL[3] = sL[2]; sL[2] = y;
+      let z = y - 2 * sL[4] + sL[5] - b[3] * sL[6] - b[4] * sL[7];
+      sL[5] = sL[4]; sL[4] = y; sL[7] = sL[6]; sL[6] = z;
+      this.kAcc[0] += z * z;
+      const xr = R[i];
+      y = a[0] * xr + a[1] * sR[0] + a[2] * sR[1] - a[3] * sR[2] - a[4] * sR[3];
+      sR[1] = sR[0]; sR[0] = xr; sR[3] = sR[2]; sR[2] = y;
+      z = y - 2 * sR[4] + sR[5] - b[3] * sR[6] - b[4] * sR[7];
+      sR[5] = sR[4]; sR[4] = y; sR[7] = sR[6]; sR[6] = z;
+      this.kAcc[1] += z * z;
+      this.sq[0] += x * x; this.sq[1] += xr * xr; this.lr += x * xr;
+      const t0 = this.tp[0].push(x), t1 = this.tp[1].push(xr);
+      const ax = Math.max(x < 0 ? -x : x, xr < 0 ? -xr : xr), tt = Math.max(t0, t1);
+      if (ax > this.spB) this.spB = ax; if (tt > this.tpB) this.tpB = tt;
+      // mono low / high envelopes (2-pole one-pole cascades, as in the offline timeline)
+      const m = (x + xr) * 0.5;
+      this.l1 = (1 - this.a) * m + this.a * this.l1; this.l2 = (1 - this.a) * this.l1 + this.a * this.l2;
+      this.h1 = (1 - this.ah) * m + this.ah * this.h1; this.h2 = (1 - this.ah) * this.h1 + this.ah * this.h2;
+      const hv = m - this.h2;
+      this.le += this.l2 * this.l2; this.he += hv * hv;
+      if (++this.e >= this.eh) { this.low.push(this.le / this.eh); this.high.push(this.he / this.eh); this.le = this.he = 0; this.e = 0; }
+      if (++this.n >= this.hop) {
+        const h = this.hop;
+        this.port.postMessage({ t: "tick", ms: [this.kAcc[0] / h, this.kAcc[1] / h], sq: [this.sq[0] / h, this.sq[1] / h], lr: this.lr / h,
+          tp: this.tpB, sp: this.spB, low: this.low, high: this.high, chans: this.chans });
+        this.n = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0; this.low = []; this.high = [];
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("nk-live", NkLive);

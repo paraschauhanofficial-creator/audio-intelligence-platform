@@ -65,7 +65,12 @@ export interface TrackProfile {
   analysedAt: string;
   /** time-resolved analysis (missing on profiles saved before it existed) */
   timeline?: Timeline;
+  /** 1/3-octave spectrum of the mid signal, dB relative to the track's total, at THIRD_OCTAVES (missing on older profiles) */
+  third?: number[];
 }
+
+/** ISO 1/3-octave centres, 20 Hz … 20 kHz. */
+export const THIRD_OCTAVES = [20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000];
 
 // ── FFT (radix-2, in place) ────────────────────────────────────────────────
 function fft(re: Float64Array, im: Float64Array) {
@@ -168,6 +173,11 @@ async function analyzeTrackImpl(buffer: AudioBuffer, name: string, file?: File):
   let cw = 0, cs = 0;
   for (let k = 1; k < mid.length; k++) { cw += k * binHz * mid[k]; cs += mid[k]; }
 
+  const third = THIRD_OCTAVES.map(fc => {
+    const lo = fc / Math.pow(2, 1 / 6), hi = Math.min(fc * Math.pow(2, 1 / 6), sr / 2);
+    return hi <= lo ? -90 : Math.max(-90, Math.round(db(bandPower(mid, binHz, lo, hi) / total) * 10) / 10);
+  });
+
   const widthBands = {} as Record<WidthKey, number>;
   for (const b of WIDTH_BANDS) widthBands[b.key] = db(bandPower(side, binHz, b.lo, Math.min(b.hi, sr / 2)) / Math.max(1e-20, bandPower(mid, binHz, b.lo, Math.min(b.hi, sr / 2))));
   let sideAll = 0; for (let k = 1; k < side.length; k++) sideAll += side[k];
@@ -205,6 +215,6 @@ async function analyzeTrackImpl(buffer: AudioBuffer, name: string, file?: File):
     bands, tilt, centroid: cs > 0 ? cw / cs : 0,
     correlation, width: buffer.numberOfChannels > 1 ? db(sideAll / Math.max(1e-20, total)) : -200,
     widthBands, lowMonoOk: buffer.numberOfChannels < 2 || lowSide < -12,
-    tempo, key, analysedAt: new Date().toISOString(), timeline,
+    tempo, key, analysedAt: new Date().toISOString(), timeline, third,
   };
 }

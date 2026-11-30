@@ -17,6 +17,32 @@ const KIND: Record<Kind, { label: string; color: string; Icon: React.ElementType
 // ── Newest first. Add a release at the top; the page renders whatever is here. ──
 const RELEASES: Release[] = [
   {
+    date: "30 November 2026",
+    title: "Mix Doctor Live and the playback check",
+    entries: [
+      {
+        title: "Mix Doctor Live — connect your own DAW", kind: "new",
+        points: [
+          "Route Pro Tools (or Logic, Ableton, FL Studio, Cubase, Studio One, Reaper…) into the page through your interface's loopback or a free virtual cable — step-by-step guides for Windows and Mac.",
+          "Your mix is scored live while you work: the industry standard for your genre, the reference match, the six playback systems and the heat map, updating within a second.",
+          "A change log shows what each move did to every score; snapshots freeze versions, and one click adds them to your Mix Doctor versions.",
+          "Live mode switches the page to a dark petrol-teal theme and shows your DAW, session, artist, tempo, key and input. The session is cached in your browser — the audio never leaves your computer.",
+        ],
+        link: { label: "Open Mix Doctor", href: "/projects/compare" },
+      },
+      {
+        title: "How your mix sounds on six real systems", kind: "new",
+        points: [
+          "Home theatre, 2.1 speakers, speakers with a subwoofer, car speakers, car with a subwoofer and phone speakers — each scored out of 10.",
+          "See the frequency range your song covers, what each system can play, and what you'll actually hear on it.",
+          "For every system: what's missing or lost, a band-by-band view, and the fixes that bring it closest to 10 — plus the fixes that help the most systems at once.",
+          "Compare against your reference's scores to see which systems it handles better.",
+        ],
+        link: { label: "Open Mix Doctor", href: "/projects/compare" },
+      },
+    ],
+  },
+  {
     date: "29 November 2026",
     title: "Real plugins in the DAW, and a Vocal Surgeon you can save",
     entries: [
