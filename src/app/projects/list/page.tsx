@@ -76,7 +76,8 @@ function ProjectCard({
   const isProducer = project.workflow === "producer_mode" || project.workflow === "producer_mode_stems";
   const isDecoder = project.workflow === "decoder";
   const isVocal = project.workflow === "vocal_surgeon";
-  const tagColor = isVocal ? "#F43F5E" : isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
+  const isLive = project.workflow === "mix_live";
+  const tagColor = isLive ? "#2DD4BF" : isVocal ? "#F43F5E" : isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
 
   return (
     <div
@@ -120,7 +121,7 @@ function ProjectCard({
             border: `1px solid ${tagColor}40`,
           }}
         >
-          {isVocal ? "Vocals" : isDecoder ? "DeMixed" : isStems ? "Stems" : "Mix"}
+          {isLive ? "Live" : isVocal ? "Vocals" : isDecoder ? "DeMixed" : isStems ? "Stems" : "Mix"}
         </span>
 
         {/* Stage badge */}
@@ -157,7 +158,7 @@ function ProjectCard({
 
         {/* Open Project — /projects/[id], except Decoder songs which open in the Decoder */}
         <button
-          onClick={() => router.push(isVocal ? `/projects/vocal-surgeon?project=${project.id}` : isDecoder ? `/projects/decoder?project=${project.id}` : `/projects/${project.id}`)}
+          onClick={() => router.push(isLive ? `/projects/compare?live=${project.id}` : isVocal ? `/projects/vocal-surgeon?project=${project.id}` : isDecoder ? `/projects/decoder?project=${project.id}` : `/projects/${project.id}`)}
           className="w-full py-2 rounded-xl text-xs font-semibold transition-all duration-200"
           style={{
             backgroundColor: accentColor + "15",
@@ -373,6 +374,7 @@ export default function ProjectsListPage() {
   );
   const decoderProjects = projects.filter(p => p.workflow === "decoder");
   const vocalProjects = projects.filter(p => p.workflow === "vocal_surgeon");
+  const liveProjects = projects.filter(p => p.workflow === "mix_live");
   const removeProject = (id: string) => setProjects(prev => prev.filter(p => p.id !== id));
 
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
@@ -561,6 +563,16 @@ export default function ProjectsListPage() {
               onDeleted={removeProject}
               emptyHref="/projects/vocal-surgeon"
               emptyText="Save a Vocal Surgeon session to see it here"
+            />
+            <ProjectRow
+              title="Mix Doctor Live"
+              subtitle="Live mix sessions"
+              accentColor="#2DD4BF"
+              projects={liveProjects}
+              isDarkMode={isDarkMode}
+              onDeleted={removeProject}
+              emptyHref="/projects/compare?live"
+              emptyText="Save a live session as a project to see it here"
             />
           </>
         )}

@@ -22,7 +22,7 @@ import type { Timeline } from "./timeline";
 import { industryCheck, type IndustryResult } from "./industry";
 import { translationReport, type Translation } from "./environments";
 import { compareTracks, type Comparison } from "./compare";
-import { SongMap, SONG_DIMS, loadSongMap, saveSongMap, clearSongMap, songKey, type SongSnapshot } from "./songmap";
+import { SongMap, SONG_DIMS, loadSongMap, saveSongMap, clearSongMap, songKey, type SongSnapshot, type SavedSong } from "./songmap";
 import { LinkClient, type LinkHeader, type LinkSession } from "./link";
 
 const FFT = 8192;
@@ -214,9 +214,26 @@ export class LiveAnalyser {
     if (this.song.status === "empty") await clearSongMap(key); else await saveSongMap(this.song.toSaved(), key);
     this.song.saved = v;
   }
+  // ── saved projects ────────────────────────────────────────────────────────
+  private keyLocked = false;
+  /** The song map as a file-ready object (null when nothing is recorded). */
+  exportSong(): SavedSong<CycleReading> | null { return this.song.status === "empty" ? null : this.song.toSaved(); }
+  get songVersion() { return this.song.version; }
+  /** Open a project: its song map replaces the current one and stays put (a DAW session switch won't swap it). */
+  async openProjectSong(key: string, saved: SavedSong<CycleReading> | null) {
+    await this.saveSong();
+    this.song.reset(); this.song.key = key; this.songNow = null; this.wantBase = false;
+    if (saved) this.song.fromSaved(saved);
+    this.song.saved = -1; // write it to this browser too
+    this.keyLocked = true;
+    this.recomputeSong(); this.evaluate(true); this.emit();
+  }
+  /** Bring back a saved score history and change log. */
+  restoreLog(history: LiveScores[], changes: LiveChange[]) { this.state = { ...this.state, history, changes }; this.baseline = null; this.emit(); }
+
   /** Each DAW session keeps its own song map: switch when the session title changes. */
   private async switchSong(key: string) {
-    if (key === this.song.key) return;
+    if (key === this.song.key || this.keyLocked) return;
     await this.saveSong();
     this.song.reset(); this.song.key = key; this.song.saved = this.song.version; this.songNow = null; this.wantBase = false;
     await this.loadSong(key);

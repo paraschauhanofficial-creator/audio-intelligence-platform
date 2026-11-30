@@ -1,0 +1,248 @@
+"use client";
+/**
+ * Mix Doctor Live — save the live session as a project (Supabase), auto-saved
+ * every 10 s, and the "first play → now" view. src/components/compare/LiveProject.tsx
+ */
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { Save, CheckCircle2, Loader2, AlertTriangle, Copy, FolderOpen, X, TrendingUp } from "lucide-react";
+import type { LiveAnalyser } from "@/intelligence/compare/live";
+import { LIVE_WORKFLOW_SQL, LiveWorkflowNotAllowedError, createLiveProject, decodeSongMap, downloadSongMap, encodeSongMap, loadLiveProject, saveLiveProject, summarise, uploadSongMap, type LiveProjectMeta, type ReadingSummary } from "@/intelligence/compare/liveProject";
+import { STEPS, loadWorkflow, saveWorkflow } from "@/intelligence/compare/improve";
+import { loadCaptures, saveCaptures } from "@/intelligence/compare/instruments";
+import { ENVIRONMENTS } from "@/intelligence/compare/environments";
+import { STANDARD_GENRES } from "@/intelligence/compare/industry";
+import { BANDS } from "@/intelligence/compare/analyze";
+import { scoreColor } from "./Charts";
+
+const LIVE = "#2DD4BF";
+const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)" };
+const at = (t: number | string) => new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const sgn = (v: number) => (v > 0 ? "+" : v < 0 ? "−" : "±");
+const f1 = (v: number) => `${sgn(v)}${Math.abs(v).toFixed(1)}`;
+const SAVE_EVERY = 10_000, MAP_EVERY = 60_000;
+
+export interface LiveProjectApi {
+  id: string | null; session: string; name: string; setName: (n: string) => void;
+  status: "idle" | "loading" | "saving" | "saved" | "error"; error: string | null; needSql: boolean; savedAt: string | null;
+  first: ReadingSummary | null; latest: ReadingSummary | null; genre: string;
+  create: () => Promise<void>; close: () => void;
+}
+
+/** Owns the open project: load from ?live=<id>, create, auto-save every 10 s. */
+export function useLiveProject(o: {
+  an: LiveAnalyser | null; meta: LiveProjectMeta; onMeta: (m: LiveProjectMeta) => void;
+  genre: string; onGenre: (g: string) => void; baseSession: string;
+}): LiveProjectApi {
+  const [id, setId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [status, setStatus] = useState<LiveProjectApi["status"]>("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [needSql, setNeedSql] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [first, setFirst] = useState<ReadingSummary | null>(null);
+  const [latest, setLatest] = useState<ReadingSummary | null>(null);
+  const [genre, setGenre] = useState("other");
+  const live = useRef({ lastJson: "", mapV: -2, mapAt: 0, mapPath: null as string | null, busy: false });
+  const cur = useRef(o);
+  useEffect(() => { cur.current = o; });
+  // steps and captures are kept per project (or per DAW session when no project is open)
+  const session = id ? `project:${id}` : o.baseSession;
+
+  // open ?live=<id>
+  useEffect(() => {
+    const pid = new URLSearchParams(window.location.search).get("live");
+    if (!pid || !o.an) return;
+    let off = false;
+    (async () => {
+      setStatus("loading");
+      const p = await loadLiveProject(pid);
+      if (off) return;
+      if (!p) { setStatus("error"); setError("Couldn't open that project — it may have been deleted."); return; }
+      const s = p.state, key = `project:${pid}`;
+      live.current.mapPath = s.songMap?.path ?? null;
+      if (s.workflow) saveWorkflow(key, s.workflow);
+      saveCaptures(key, s.captures ?? []);
+      setId(pid); setName(p.name); setFirst(s.first); setLatest(s.latest); setSavedAt(s.savedAt || null); setGenre(s.genre);
+      o.onMeta({ ...cur.current.meta, ...s.meta });
+      o.onGenre(s.genre);
+      o.an!.restoreLog(s.history ?? [], s.changes ?? []);
+      let saved = null;
+      if (s.songMap) { const b = await downloadSongMap(s.songMap.path, pid); if (b) saved = await decodeSongMap(b); }
+      await o.an!.openProjectSong(key, saved as never);
+      live.current.mapV = o.an!.songVersion; live.current.mapAt = Date.now();
+      setStatus("saved");
+    })();
+    return () => { off = true; };
+  }, [o.an]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // auto-save every 10 s
+  useEffect(() => {
+    if (!id || !o.an) return;
+    const an = o.an;
+    const tick = async () => {
+      const L = live.current;
+      if (L.busy) return;
+      const c = cur.current, st = an.state, key = `project:${id}`;
+      const caps = loadCaptures(key);
+      const now = st.song.now ? summarise(st.song.now, genre, caps) : null;
+      const base = st.song.base ? summarise(st.song.base, genre, caps) : null;
+      const f = first ?? base ?? now;
+      const payload = { meta: c.meta, genre, first: f, latest: now ?? latest, history: st.history, changes: st.changes, workflow: loadWorkflow(key), captures: caps, songMap: L.mapPath ? { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: new Date().toISOString() } : null };
+      const json = JSON.stringify({ ...payload, songMap: L.mapPath, latestT: now?.t, h: st.history.length, ch: st.changes.length });
+      const mapDue = an.songVersion !== L.mapV && (Date.now() - L.mapAt >= MAP_EVERY || !L.mapPath);
+      if (json === L.lastJson && !mapDue) return;
+      L.busy = true; setStatus("saving");
+      try {
+        if (mapDue) {
+          const saved = an.exportSong();
+          if (saved) {
+            const v = an.songVersion;
+            L.mapPath = await uploadSongMap(id, await encodeSongMap(saved), L.mapPath);
+            L.mapV = v; L.mapAt = Date.now();
+            payload.songMap = { path: L.mapPath, size: 0, seconds: Math.round(st.song.seconds), savedAt: new Date().toISOString() };
+          }
+        }
+        await saveLiveProject(id, name || "Untitled mix", payload);
+        L.lastJson = json;
+        if (!first && f) setFirst(f);
+        if (payload.latest) setLatest(payload.latest);
+        setSavedAt(new Date().toISOString()); setStatus("saved"); setError(null);
+      } catch (e) {
+        setStatus("error"); setError(e instanceof Error ? e.message : String(e));
+      } finally { L.busy = false; }
+    };
+    const t = setInterval(tick, SAVE_EVERY);
+    void tick();
+    return () => clearInterval(t);
+  }, [id, o.an, genre, name, first, latest]);
+
+  const create = async () => {
+    setError(null); setNeedSql(false); setStatus("saving");
+    try {
+      const pid = await createLiveProject(name || o.meta.session || "Untitled mix");
+      const url = new URL(window.location.href); url.searchParams.set("live", pid); window.history.replaceState(null, "", url.toString());
+      // carry the current session over under the project's key
+      const key = `project:${pid}`;
+      saveWorkflow(key, loadWorkflow(session));
+      saveCaptures(key, loadCaptures(session));
+      setGenre(o.genre);
+      live.current = { lastJson: "", mapV: -2, mapAt: 0, mapPath: null, busy: false };
+      await o.an?.openProjectSong(key, o.an.exportSong());
+      setId(pid); if (!name) setName(o.meta.session || "Untitled mix");
+    } catch (e) {
+      setStatus("error");
+      if (e instanceof LiveWorkflowNotAllowedError) setNeedSql(true);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const close = () => {
+    const url = new URL(window.location.href); url.searchParams.delete("live"); window.history.replaceState(null, "", url.toString());
+    setId(null); setFirst(null); setLatest(null); setSavedAt(null); setStatus("idle");
+  };
+  return { id, session, name, setName, status, error, needSql, savedAt, first, latest, genre, create, close };
+}
+
+// ── the bar under the header ────────────────────────────────────────────────
+export function ProjectBar({ p, session }: { p: LiveProjectApi; session: string }) {
+  const [copied, setCopied] = useState(false);
+  if (p.status === "loading") return <section className="rounded-xl px-4 py-3 text-sm flex items-center gap-2" style={card}><Loader2 size={15} className="animate-spin" style={{ color: LIVE }} />Opening the project…</section>;
+  return (
+    <section className="rounded-xl px-4 py-3" style={{ ...card, borderColor: p.id ? `${LIVE}66` : "var(--border)" }}>
+      {p.id ? (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+          <span className="flex items-center gap-1.5 font-bold"><FolderOpen size={15} style={{ color: LIVE }} />Project</span>
+          <input value={p.name} onChange={e => p.setName(e.target.value)} className="px-2 py-1 rounded-lg border text-sm font-semibold min-w-0 w-48" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }} aria-label="Project name" />
+          <span className="text-xs flex items-center gap-1" style={{ color: p.status === "error" ? "#F87171" : "var(--text-muted)" }}>
+            {p.status === "saving" ? <><Loader2 size={12} className="animate-spin" />Saving…</> : p.status === "error" ? <><AlertTriangle size={12} />Not saved</> : <><CheckCircle2 size={12} style={{ color: "#22C55E" }} />Saved {p.savedAt ? at(p.savedAt) : ""}</>}
+            <span>· saves every 10 s · standard: {STANDARD_GENRES.find(g => g.id === p.genre)?.label ?? p.genre} (fixed)</span>
+          </span>
+          <Link href="/projects/list" className="text-xs underline ml-auto" style={{ color: "var(--text-muted)" }}>All projects</Link>
+          <button onClick={p.close} className="h-7 w-7 rounded-lg border grid place-items-center" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }} title="Close the project (keeps working unsaved)" aria-label="Close project"><X size={13} /></button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="flex items-center gap-1.5 font-bold"><Save size={15} style={{ color: LIVE }} />Save as a project</span>
+          <span className="text-xs" style={{ color: "var(--text-muted)" }}>Keeps the first-play reading and your progress in your account, saved every 10 s.</span>
+          <input value={p.name} onChange={e => p.setName(e.target.value)} placeholder={session !== "default" ? session : "Project name"} className="px-2.5 py-1.5 rounded-lg border text-sm min-w-0 w-52 ml-auto" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }} aria-label="Project name" />
+          <button onClick={() => void p.create()} disabled={p.status === "saving"} className="h-9 px-3.5 rounded-lg text-sm font-bold flex items-center gap-1.5 disabled:opacity-50" style={{ background: LIVE, color: "#032024" }}>{p.status === "saving" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}Save project</button>
+        </div>
+      )}
+      {p.error && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />{p.error}</p>}
+      {p.needSql && (
+        <div className="mt-2 rounded-lg p-3 text-xs" style={{ background: "var(--card)" }}>
+          <p className="mb-1.5">Run this once in Supabase → SQL Editor, then press Save project again:</p>
+          <pre className="whitespace-pre-wrap font-mono text-[11px] p-2 rounded" style={{ background: "var(--background)" }}>{LIVE_WORKFLOW_SQL}</pre>
+          <button onClick={() => { void navigator.clipboard.writeText(LIVE_WORKFLOW_SQL); setCopied(true); }} className="mt-1.5 h-7 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5" style={{ borderColor: "var(--border)" }}><Copy size={12} />{copied ? "Copied" : "Copy SQL"}</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ── first play → now ───────────────────────────────────────────────────────
+export function JourneyCard({ p }: { p: LiveProjectApi }) {
+  const a = p.first, b = p.latest;
+  if (!p.id) return null;
+  if (!a || !b) return (
+    <section className="rounded-2xl p-4 text-sm" style={card}>
+      <p className="font-bold flex items-center gap-2"><TrendingUp size={15} style={{ color: LIVE }} />First play → now</p>
+      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Play the song once from the top — that becomes the project&rsquo;s starting point. Every 10 s after that, the latest whole-song reading is saved and compared with it.</p>
+    </section>
+  );
+  const row = (label: string, x: number | null, y: number | null, score = true) => {
+    if (y == null) return null;
+    const d = x != null ? y - x : null;
+    const col = d == null || Math.abs(d) < 0.05 ? "var(--text-muted)" : !score ? "var(--text-muted)" : d > 0 ? "#22C55E" : "#F87171";
+    return (
+      <div key={label} className="rounded-lg px-2.5 py-2" style={{ background: "var(--card)" }}>
+        <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{label}</p>
+        <p className="font-mono text-sm"><span style={{ color: "var(--text-muted)" }}>{x != null ? x.toFixed(1) : "—"} → </span><b style={{ color: score ? scoreColor(y) : "var(--text)" }}>{y.toFixed(1)}</b>{d != null && <span className="text-[11px] ml-1" style={{ color: col }}>{f1(d)}</span>}</p>
+      </div>
+    );
+  };
+  return (
+    <section className="rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}66` }}>
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <h2 className="text-base font-bold flex items-center gap-2 mr-auto"><TrendingUp size={16} style={{ color: LIVE }} />First play → now</h2>
+        <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>first play {new Date(a.t).toLocaleDateString()} {at(a.t)} · latest {at(b.t)} · updates every 10 s</span>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
+        {row("Industry", a.ind, b.ind)}
+        {row("Translation", a.trans, b.trans)}
+        {b.match != null && row("Reference match", a.match, b.match)}
+        {row("Loudness (LUFS)", a.integrated, b.integrated, false)}
+        {row("True peak (dBTP)", a.truePeak, b.truePeak, false)}
+        {row("Width (dB)", a.width, b.width, false)}
+      </div>
+      <p className="text-xs font-semibold mb-1">Playback systems</p>
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 mb-3">
+        {ENVIRONMENTS.map(e => { const x = a.envs[e.id], y = b.envs[e.id]; if (y == null) return null; const d = x != null ? y - x : 0; return (
+          <div key={e.id} className="rounded-lg px-2 py-1.5 text-center" style={{ background: `${e.color}14` }}>
+            <p className="text-[10px] truncate" style={{ color: e.color }}>{e.short}</p>
+            <p className="font-mono text-sm"><span style={{ color: "var(--text-muted)" }}>{x?.toFixed(1) ?? "—"}→</span><b style={{ color: scoreColor(y) }}>{y.toFixed(1)}</b></p>
+            {Math.abs(d) >= 0.05 && <p className="text-[10px]" style={{ color: d > 0 ? "#22C55E" : "#F87171" }}>{f1(d)}</p>}
+          </div>); })}
+      </div>
+      <p className="text-xs font-semibold mb-1">Step by step</p>
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 mb-3">
+        {STEPS.map(s => { const x = a.steps[s.id], y = b.steps[s.id]; const d = (y ?? 0) - (x ?? 0); return (
+          <div key={s.id} className="rounded-lg px-2 py-1.5" style={{ background: "var(--card)" }}>
+            <p className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>{s.label}</p>
+            <p className="font-mono text-sm"><span style={{ color: "var(--text-muted)" }}>{x?.toFixed(1) ?? "—"}→</span><b style={{ color: scoreColor(y ?? 0) }}>{y?.toFixed(1) ?? "—"}</b>{Math.abs(d) >= 0.05 && <span className="text-[10px] ml-1" style={{ color: d > 0 ? "#22C55E" : "#F87171" }}>{f1(d)}</span>}</p>
+          </div>); })}
+      </div>
+      <p className="text-xs font-semibold mb-1">Tone change since the first play <span className="font-normal" style={{ color: "var(--text-muted)" }}>· dB per band, level-matched on the mids</span></p>
+      <div className="grid grid-cols-10 gap-1 items-center h-16" role="img" aria-label="Band changes since the first play">
+        {BANDS.map(bd => { const d = (b.bands[bd.key] ?? 0) - (a.bands[bd.key] ?? 0), h = Math.min(48, Math.abs(d) * 10); return (
+          <div key={bd.key} className="relative h-full" title={`${bd.label}: ${f1(d)} dB`}>
+            <span className="absolute left-0 right-0 top-1/2 h-px" style={{ background: "var(--border)" }} />
+            <span className="absolute left-[18%] right-[18%] rounded-sm" style={{ background: Math.abs(d) < 0.3 ? "var(--border)" : d > 0 ? "#F59E0B" : "#38BDF8", ...(d >= 0 ? { bottom: "50%", height: `${Math.max(2, h)}%` } : { top: "50%", height: `${Math.max(2, h)}%` }) }} />
+          </div>); })}
+      </div>
+      <div className="grid grid-cols-10 gap-1 text-[9px] text-center" style={{ color: "var(--text-muted)" }}>
+        {["Sub", "Low", "Bass", "Lo-mid", "Body", "Mid", "Up-mid", "Pres", "Brill", "Air"].map(l => <span key={l} className="truncate">{l}</span>)}
+      </div>
+    </section>
+  );
+}

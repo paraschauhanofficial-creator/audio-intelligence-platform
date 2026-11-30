@@ -163,7 +163,7 @@ export default function ComparePage() {
     try { const g = localStorage.getItem(GENRE_STORE); if (g) setGenre(g); } catch { /* ignore */ }
     try { if (localStorage.getItem(MODE_STORE) === "live") setMode("live"); } catch { /* ignore */ }
     // opened from the NOKASHI Link plugin window (or ?link=1): straight to live mode
-    if (inPlugin() || new URLSearchParams(window.location.search).has("link")) setMode("live");
+    if (inPlugin() || (new URLSearchParams(window.location.search).has("link") || new URLSearchParams(window.location.search).has("live"))) setMode("live");
   }, []);
   const persist = (s: Saved | null) => {
     setSaved(s);

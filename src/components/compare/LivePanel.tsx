@@ -20,6 +20,7 @@ import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { Ring, StandardsChart, LoudnessScale, Gauge, scoreColor, REF } from "./Charts";
 import EnvironmentPanel from "./EnvironmentPanel";
 import { StepByStep, InstrumentCheck, useCaptures } from "./ImprovePanels";
+import { useLiveProject, ProjectBar, JourneyCard } from "./LiveProject";
 import TimelinePanel from "./TimelinePanel";
 
 export const LIVE = "#2DD4BF";
@@ -51,7 +52,8 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
   const [connecting, setConnecting] = useState(false);
   const [now, setNow] = useState(0);
   const [view, setView] = useState<"overview" | "steps" | "instruments">("overview");
-  const session = (st?.host?.session || meta.session || "default").trim();
+  const project = useLiveProject({ an, meta, onMeta: m => saveMeta({ ...blankMeta, ...meta, ...m } as Meta), genre, onGenre, baseSession: (st?.host?.session || meta.session || "default").trim() });
+  const session = project.session;
   const [captures, setCaptures] = useCaptures(session);
 
   // create the analyser on the client, restore the cached session + details
@@ -102,7 +104,9 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
 
   return (
     <div className="flex flex-col gap-4 md:gap-5" onPointerDown={() => an.resume()}>
-      <LiveHeader meta={meta} st={st} genre={genre} onGenre={onGenre} elapsed={live ? now - st.startedAt : 0} />
+      <LiveHeader meta={meta} st={st} genre={genre} onGenre={onGenre} genreLocked={!!project.id} elapsed={live ? now - st.startedAt : 0} />
+      <ProjectBar p={project} session={session} />
+      {(!live || view === "overview") && <JourneyCard p={project} />}
       {!live ? (
         <Setup meta={meta} onMeta={saveMeta} onConnect={connect} onLink={connectLink} source={st.source} connecting={connecting} error={st.status === "error" ? st.error : undefined} cachedHistory={st.history.length > 0} />
       ) : (
@@ -148,7 +152,7 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
 }
 
 // ── header: DAW + project ───────────────────────────────────────────────────
-function LiveHeader({ meta, st, genre, onGenre, elapsed }: { meta: Meta; st: LiveState; genre: string; onGenre: (g: string) => void; elapsed: number }) {
+function LiveHeader({ meta, st, genre, onGenre, genreLocked, elapsed }: { meta: Meta; st: LiveState; genre: string; onGenre: (g: string) => void; genreLocked: boolean; elapsed: number }) {
   const live = st.status === "listening" || st.status === "silent";
   return (
     <section className="rounded-2xl p-4 sm:p-5 relative overflow-hidden" style={{ ...card, background: "linear-gradient(120deg, #0A3a3f 0%, var(--surface) 55%)" }}>
@@ -177,7 +181,7 @@ function LiveHeader({ meta, st, genre, onGenre, elapsed }: { meta: Meta; st: Liv
           )}
         </div>
         <label className="flex items-center gap-2 text-xs" style={{ color: "var(--text-muted)" }}>Compare with
-          <select value={genre} onChange={e => onGenre(e.target.value)} className="px-2.5 py-2 rounded-lg text-xs border font-semibold" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }}>
+          <select value={genre} onChange={e => onGenre(e.target.value)} disabled={genreLocked} title={genreLocked ? "Fixed for this project, so the first play and now are judged by the same standard" : undefined} className="px-2.5 py-2 rounded-lg text-xs border font-semibold" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" }}>
             {STANDARD_GENRES.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}
           </select>
         </label>
