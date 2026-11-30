@@ -98,6 +98,9 @@ if not defined PTZIP (
   if errorlevel 1 ( call :fail "could not unzip Pro Tools Developer" ) else ( call :ok "Pro Tools Developer unzipped to C:\PT" & start "" explorer "C:\PT" )
 )
 
+call "%HERE%export-to-library.bat" quiet >> "%LOG%" 2>&1
+call :ok "copied into the NOKASHI Studios plugin library"
+
 call :step "DONE"
 echo ALL DONE >> "%LOG%"
 
