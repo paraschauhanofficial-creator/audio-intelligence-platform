@@ -17,6 +17,8 @@ if errorlevel 1 (
 )
 
 set "HERE=%~dp0"
+rem build outside the web project, so the dev server never sees the JUCE build tree
+set "BUILD=%LOCALAPPDATA%\NOKASHI\link-build"
 set "LOG=%HERE%setup-log.txt"
 set "SDK=C:\SDKs\aax-sdk"
 set "SITE=http://localhost:3000"
@@ -67,15 +69,15 @@ if errorlevel 1 ( call :fail "WebView2 package did not install" & goto :end )
 call :ok "WebView2 package ready"
 
 call :step "6/7 Building NOKASHI Link (the first build downloads JUCE)"
-"%CMAKE%" -B build -G "Visual Studio 17 2022" -A x64 -DNOKASHI_SITE_URL=%SITE% -DAAX_SDK_PATH=C:/SDKs/aax-sdk >> "%LOG%" 2>&1
+"%CMAKE%" -S "%HERE%." -B "%BUILD%" -G "Visual Studio 17 2022" -A x64 -DNOKASHI_SITE_URL=%SITE% -DAAX_SDK_PATH=C:/SDKs/aax-sdk >> "%LOG%" 2>&1
 if errorlevel 1 ( call :fail "configure step failed - see setup-log.txt" & goto :end )
-"%CMAKE%" --build build --config Release >> "%LOG%" 2>&1
+"%CMAKE%" --build "%BUILD%" --config Release >> "%LOG%" 2>&1
 if errorlevel 1 ( call :fail "build failed - see setup-log.txt" & goto :end )
 call :ok "plugin built"
 
 call :step "7/7 Installing the plugin and unzipping Pro Tools Developer"
-set "AAX=%HERE%build\NokashiLink_artefacts\Release\AAX\NOKASHI Link.aaxplugin"
-set "VST=%HERE%build\NokashiLink_artefacts\Release\VST3\NOKASHI Link.vst3"
+set "AAX=%BUILD%\NokashiLink_artefacts\Release\AAX\NOKASHI Link.aaxplugin"
+set "VST=%BUILD%\NokashiLink_artefacts\Release\VST3\NOKASHI Link.vst3"
 if exist "%AAX%" (
   xcopy /E /I /Y "%AAX%" "%CommonProgramFiles%\Avid\Audio\Plug-Ins\NOKASHI Link.aaxplugin" >> "%LOG%" 2>&1
   call :ok "AAX copied to %CommonProgramFiles%\Avid\Audio\Plug-Ins"

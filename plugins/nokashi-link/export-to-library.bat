@@ -3,8 +3,10 @@ setlocal EnableExtensions
 rem Copies the built NOKASHI Link plugin into the NOKASHI Studios plugin library,
 rem next to its installer. Run after building (setup-windows.bat runs it too).
 set "HERE=%~dp0"
+rem build outside the web project, so the dev server never sees the JUCE build tree
+set "BUILD=%LOCALAPPDATA%\NOKASHI\link-build"
 set "LIB=E:\softwares\Nokashi Studios Plugins_Protools\NOKASHI Link"
-set "ART=%HERE%build\NokashiLink_artefacts\Release"
+set "ART=%BUILD%\NokashiLink_artefacts\Release"
 if not exist "%ART%\AAX\NOKASHI Link.aaxplugin" (
   echo The plugin hasn't been built yet - run setup-windows.bat first.
   pause & exit /b 1
