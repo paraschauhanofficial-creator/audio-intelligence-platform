@@ -43,6 +43,7 @@ export interface SongSnapshot<B> {
   ambiguous: boolean;        // the matched part repeats in the song
   fresh: number[];           // per second: when it was last re-measured (0 = as recorded, −1 = never played)
   host: boolean;             // positions come from the DAW (NOKASHI Link)
+  held: boolean;             // not writing: what's playing doesn't sound like this song (solo / mute?)
   start: number;             // DAW time of the map's first second (0 without the plugin)
   key: string;               // session the map belongs to
   recordedAt: number;
@@ -64,6 +65,15 @@ function distance(a: F[], b: F[], ao: number, bo: number, n: number): number {
   let d = 0;
   for (let i = 0; i < n; i++) { const x = a[ao + i], y = b[bo + i]; if (!x || !y) continue; for (let k = 0; k < SONG_DIMS; k++) d += Math.abs(x[k] - y[k] - off[k]); }
   return d / (m * SONG_DIMS);
+}
+
+/** Mean |per-band offset| between two sequences (how far the overall tone moved). */
+function offsetSize(a: F[], b: F[], n: number): number {
+  const off = new Float64Array(SONG_DIMS); let m = 0;
+  for (let i = 0; i < n; i++) { const x = a[i], y = b[i]; if (!x || !y) continue; for (let k = 0; k < SONG_DIMS; k++) off[k] += x[k] - y[k]; m++; }
+  if (!m) return 0;
+  let s = 0; for (let k = 0; k < SONG_DIMS; k++) s += Math.abs(off[k] / m);
+  return s / SONG_DIMS;
 }
 
 export class SongMap<B> {
@@ -98,7 +108,7 @@ export class SongMap<B> {
   reset() {
     this.rows = []; this.ref = []; this.fresh = []; this.status = "empty"; this.recordedAt = 0; this.open = false; this.base = null;
     this.pos = -1; this.recent = []; this.run = []; this.silentRun = 0; this.miss = this.fails = 0; this.ambiguous = false;
-    this.host = false; this.origin = 0; this.passOf = [];
+    this.host = false; this.origin = 0; this.passOf = []; this.hostRecent = []; this.held = false; this.undo = [];
     this.version++;
   }
 
@@ -114,6 +124,7 @@ export class SongMap<B> {
       locating: this.status === "ready" && playing && this.pos < 0 && this.run.length > 0 && this.fails < 3,
       outside: this.status === "ready" && playing && this.pos < 0 && this.fails >= 3,
       ambiguous: this.pos >= 0 && this.ambiguous,
+      held: this.held,
       fresh: this.fresh, recordedAt: this.recordedAt, base: this.base, host: this.host, key: this.key,
     };
   }
@@ -163,7 +174,7 @@ export class SongMap<B> {
       this.silentRun++;
       return;
     }
-    if (!this.hostPlaying) { this.hostPlaying = true; this.passN++; }
+    if (!this.hostPlaying) { this.hostPlaying = true; this.passN++; this.undo = []; this.hostRecent = []; } // a new play: nothing from the last one can be undone
     if (!this.host) {
       if (this.status === "ready" && this.rows.length) {
         // a map recorded from audio: find where we are once, then follow the DAW
@@ -190,6 +201,16 @@ export class SongMap<B> {
       const s = Math.floor((this.rows.length - 1) / 10);
       if (this.fresh.length <= s) { this.fresh.push(-1); this.passOf.push(0); }
     }
+    // guard: a soloed or muted part played at a known position must not overwrite the mix.
+    // Compare the last 3 s with the map's fingerprint there; if it sounds like a different
+    // thing altogether, hold the writes until it matches again.
+    this.hostRecent.push({ i, f });
+    if (this.hostRecent.length > 30) this.hostRecent.shift();
+    if (this.n % 10 === 0) this.hostGuard();
+    if (this.held) { this.pos = i; return; }
+    // keep what this write replaces, so a solo detected a moment later can be undone
+    this.undo.push({ i, row: this.rows[i], fresh: this.fresh[Math.floor(i / 10)], pass: this.passOf[Math.floor(i / 10)] });
+    if (this.undo.length > 40) this.undo.shift();
     this.rows[i] = row;
     if (!this.ref[i] && f) this.ref[i] = f; // the fingerprint keeps the first take
     const s = Math.floor(i / 10);
@@ -198,6 +219,33 @@ export class SongMap<B> {
     else if (this.fresh[s] > 0) this.fresh[s] = now;
     this.pos = i;
     this.version++;
+  }
+
+  private hostRecent: { i: number; f: F }[] = [];
+  private undo: { i: number; row: Float32Array; fresh: number; pass: number }[] = [];
+  held = false;               // writes paused: what's playing doesn't sound like the song (solo / mute?)
+  private hostGuard() {
+    const r = this.hostRecent;
+    if (r.length < 30) return;
+    const live = r.map(x => x.f), ref = r.map(x => this.ref[x.i] ?? null);
+    if (ref.filter(Boolean).length < 20) { this.held = false; return; } // not mapped yet here: it's new material
+    const d = distance(live, ref, 0, 0, r.length);
+    if (!Number.isFinite(d)) return;
+    // shape: ~4–5 dB is normal frame noise on a replay. Tone: an EQ move shifts a few bands by a
+    // few dB (mean ≲ 3 dB); a solo takes 20–40 dB out of most of the spectrum.
+    const off = offsetSize(live, ref, r.length);
+    if ((d > 9 || off > 9) && !this.held) {
+      this.held = true;
+      // undo the last few seconds written before the guard could judge
+      const judged = new Set(this.hostRecent.map(x => x.i)); // only what the guard just listened to
+      for (let k = this.undo.length - 1; k >= 0; k--) {
+        const u = this.undo[k], s2 = Math.floor(u.i / 10);
+        if (!judged.has(u.i)) continue;
+        this.rows[u.i] = u.row; this.fresh[s2] = u.fresh; this.passOf[s2] = u.pass;
+      }
+      this.undo = [];
+      this.version++;
+    } else if (d < 7 && off < 7) this.held = false;
   }
 
   private append(row: Float32Array, f: F, now: number) {

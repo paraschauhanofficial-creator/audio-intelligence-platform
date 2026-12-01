@@ -244,7 +244,7 @@ export default function ComparePage() {
   const isLive = mode === "live";
   return (
     <div className="min-h-screen transition-colors duration-500" style={{ ...(isLive ? LIVE_THEME : {}), backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="relative z-20"><Navbar accentColor={isLive ? LIVE : ACCENT} /></div>
+      <div className="relative z-50"><Navbar accentColor={isLive ? LIVE : ACCENT} /></div>
 
       <main className="relative z-10 w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 md:py-12">
         <div className="mb-6 md:mb-8">

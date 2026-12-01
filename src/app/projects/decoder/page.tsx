@@ -682,7 +682,7 @@ function DecoderInner() {
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="relative z-20">
+      <div className="relative z-50">
         <Navbar accentColor={ACCENT} />
       </div>
 

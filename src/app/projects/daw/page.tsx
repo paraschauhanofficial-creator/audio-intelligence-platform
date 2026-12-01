@@ -42,7 +42,7 @@ export default function DawEntryPage() {
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="relative z-20"><Navbar accentColor={ACCENT} /></div>
+      <div className="relative z-50"><Navbar accentColor={ACCENT} /></div>
       <main className="max-w-xl mx-auto px-4 sm:px-8 py-16 text-center">
         {!empty ? (
           <div className="flex flex-col items-center gap-3" style={{ color: "var(--text-muted)" }}>

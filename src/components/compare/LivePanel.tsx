@@ -14,13 +14,13 @@ import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLi
 import { BANDS } from "@/intelligence/compare/analyze";
 import { inPlugin } from "@/intelligence/compare/link";
 import { ENVIRONMENTS } from "@/intelligence/compare/environments";
-import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2 } from "lucide-react";
+import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2, TrendingUp, BarChart3, Headphones, Activity } from "lucide-react";
 import { INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory } from "@/intelligence/compare/industry";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { Ring, StandardsChart, LoudnessScale, Gauge, scoreColor, REF } from "./Charts";
 import EnvironmentPanel from "./EnvironmentPanel";
 import { StepByStep, InstrumentCheck, useCaptures } from "./ImprovePanels";
-import { useLiveProject, ProjectBar, JourneyCard } from "./LiveProject";
+import { useLiveProject, ProjectBar, JourneyCard, journeyOverall } from "./LiveProject";
 import TimelinePanel from "./TimelinePanel";
 
 export const LIVE = "#2DD4BF";
@@ -51,7 +51,8 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
   const [paused, setPaused] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [now, setNow] = useState(0);
-  const [view, setView] = useState<"overview" | "steps" | "instruments">("overview");
+  const [view, setView] = useState<LiveView>(() => { try { const v = localStorage.getItem(TAB_KEY) as LiveView | null; return v && TABS.some(t => t.id === v) ? v : "live"; } catch { return "live"; } });
+  const pickView = (v: LiveView) => { setView(v); try { localStorage.setItem(TAB_KEY, v); } catch { /* ignore */ } };
   const project = useLiveProject({ an, meta, onMeta: m => saveMeta({ ...blankMeta, ...meta, ...m } as Meta), genre, onGenre, baseSession: (st?.host?.session || meta.session || "default").trim() });
   const session = project.session;
   const [captures, setCaptures] = useCaptures(session);
@@ -106,9 +107,11 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
     <div className="flex flex-col gap-4 md:gap-5" onPointerDown={() => an.resume()}>
       <LiveHeader meta={meta} st={st} genre={genre} onGenre={onGenre} genreLocked={!!project.id} elapsed={live ? now - st.startedAt : 0} />
       <ProjectBar p={project} session={session} />
-      {(!live || view === "overview") && <JourneyCard p={project} />}
       {!live ? (
-        <Setup meta={meta} onMeta={saveMeta} onConnect={connect} onLink={connectLink} source={st.source} connecting={connecting} error={st.status === "error" ? st.error : undefined} cachedHistory={st.history.length > 0} />
+        <>
+          <JourneyCard p={project} />
+          <Setup meta={meta} onMeta={saveMeta} onConnect={connect} onLink={connectLink} source={st.source} connecting={connecting} error={st.status === "error" ? st.error : undefined} cachedHistory={st.history.length > 0} />
+        </>
       ) : (
         <>
           <Controls st={st} paused={paused}
@@ -116,35 +119,34 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
             onNewPass={() => an.newPass()} onSnapshot={snapshot} onDisconnect={() => an.disconnect()}
             onWindow={(w: LiveWindow) => an.setWindow(w)} canSnap={!!st.profile} />
           {st.error && <p className="text-xs flex items-center gap-1.5" style={{ color: "#F59E0B" }}><AlertTriangle size={13} />{st.error}</p>}
-          <div role="tablist" aria-label="Live views" className="flex rounded-xl overflow-hidden border text-sm font-semibold self-start" style={{ borderColor: "var(--border)" }}>
-            {([["overview", "Overview", GaugeIcon], ["steps", "Step by step", ListChecks], ["instruments", "Instruments", Mic2]] as const).map(([id, label, Icon]) => (
-              <button key={id} role="tab" aria-selected={view === id} onClick={() => setView(id)} className="h-10 px-3.5 flex items-center gap-1.5"
-                style={view === id ? { background: `${LIVE}26`, color: LIVE } : { color: "var(--text-muted)" }}><Icon size={14} />{label}</button>
-            ))}
-          </div>
-          {view === "steps" && <><Meters st={st} /><StepByStep key={session} st={st} genre={genre} session={session} captures={captures} /></>}
-          {view === "instruments" && <><Meters st={st} /><InstrumentCheck an={an} st={st} genre={genre} session={session} captures={captures} onCaptures={setCaptures} /></>}
-          {view === "overview" && <>
           <WhatYouSee st={st} />
-          {st.window === "song" && <SongPanel st={st} onAppend={() => an.appendToSong()} onBase={c => an.setSongBase(c)} onReset={() => an.resetSong()} onFinish={() => an.finishSong()} />}
-          {st.window === "loop" && <LoopFocus st={st} onPin={c => an.pinCycle(c)} />}
-          <Meters st={st} />
-          {!st.profile || !st.ind ? (
+          <LiveTabs st={st} view={view} onView={pickView} progress={journeyOverall(project)} hasProject={!!project.id} captures={captures.length} />
+          {(!st.profile || !st.ind) && view !== "instruments" && view !== "progress" && (
             <section className="rounded-2xl p-6 text-sm flex items-center gap-3" style={card}>
               <Loader2 size={16} className="animate-spin" style={{ color: LIVE }} />
               {st.status === "silent" ? "Connected — press play in your DAW. Analysis starts as soon as audio arrives." : "Listening… the first scores appear after a couple of seconds of audio."}
             </section>
-          ) : <LiveAnalysis st={st} genre={genre} reference={reference} />}
-          <ChangesAndSnapshots st={st} snaps={snaps} reference={reference}
-            onDeleteSnap={t => setSnaps(s => s.filter(x => x.t !== t))} onAddVersion={onAddVersion}
-            onClear={() => { an.clearLog(); clearLiveCache(); setSnaps([]); }} />
-          {st.profile && (
-            <>
-              <EnvironmentPanel key="live-env" mine={st.profile} reference={reference} genre={genre} version={0} mineColor={LIVE} refColor={REF} />
-              <TimelinePanel key="live-tl" mine={st.profile} reference={null} genre={genre} version={0} mineColor={LIVE} refColor={REF} />
-            </>
           )}
+          {view === "live" && <>
+            {st.window === "song" && <SongPanel st={st} onAppend={() => an.appendToSong()} onBase={c => an.setSongBase(c)} onReset={() => an.resetSong()} onFinish={() => an.finishSong()} />}
+            {st.window === "loop" && <LoopFocus st={st} onPin={c => an.pinCycle(c)} />}
+            <Meters st={st} />
+            {st.profile && st.ind && <LiveScore st={st} genre={genre} />}
           </>}
+          {view === "progress" && (project.id ? <JourneyCard p={project} /> : (
+            <section className="rounded-2xl p-5 text-sm" style={card}>
+              <p className="font-bold mb-1">Save this session as a project to track progress</p>
+              <p className="text-xs" style={{ color: "var(--text-muted)" }}>Use &ldquo;Save project&rdquo; above. The first full play becomes the starting point, and this tab shows how far every score and band has moved since — saved every 10 s.</p>
+            </section>
+          ))}
+          {view === "standard" && st.profile && st.ind && <LiveStandard st={st} genre={genre} reference={reference} />}
+          {view === "playback" && st.profile && <EnvironmentPanel key="live-env" mine={st.profile} reference={reference} genre={genre} version={0} mineColor={LIVE} refColor={REF} />}
+          {view === "timeline" && st.profile && <TimelinePanel key="live-tl" mine={st.profile} reference={null} genre={genre} version={0} mineColor={LIVE} refColor={REF} />}
+          {view === "changes" && <ChangesAndSnapshots st={st} snaps={snaps} reference={reference}
+            onDeleteSnap={t => setSnaps(s => s.filter(x => x.t !== t))} onAddVersion={onAddVersion}
+            onClear={() => { an.clearLog(); clearLiveCache(); setSnaps([]); }} />}
+          {view === "steps" && <><Meters st={st} /><StepByStep key={session} st={st} genre={genre} session={session} captures={captures} /></>}
+          {view === "instruments" && <><Meters st={st} /><InstrumentCheck an={an} st={st} genre={genre} session={session} captures={captures} onCaptures={setCaptures} /></>}
         </>
       )}
     </div>
@@ -163,7 +165,7 @@ function LiveHeader({ meta, st, genre, onGenre, genreLocked, elapsed }: { meta: 
         </span>
         <span className="flex items-center gap-2 text-sm font-bold"><Radio size={16} style={{ color: LIVE }} />{st.host?.host ?? meta.daw}{st.host?.version && <span className="font-normal text-xs" style={{ color: "var(--text-muted)" }}>{st.host.version}</span>}</span>
         {st.source === "link" && live && <span className="flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full" style={{ background: `${LIVE}1f`, color: LIVE }}><Link2 size={12} />NOKASHI Link · master only</span>}
-        {live && <span className="text-xs font-mono ml-auto" style={{ color: "var(--text-muted)" }}>{clock(elapsed)}</span>}
+        {live && <span className="text-xs ml-auto" style={{ color: "var(--text-muted)" }} title="How long Mix Doctor has been connected to your DAW">Connected {elapsed < 60_000 ? "just now" : elapsed < 3_600_000 ? `${Math.floor(elapsed / 60_000)} min` : `${Math.floor(elapsed / 3_600_000)} h ${Math.floor((elapsed % 3_600_000) / 60_000)} min`}</span>}
       </div>
       <div className="mt-3 grid sm:grid-cols-[1fr_auto] gap-3 items-end">
         <div className="min-w-0">
@@ -426,6 +428,7 @@ function SongPanel({ st, onAppend, onBase, onReset, onFinish }: { st: LiveState;
   const len = Math.max(1, sg.fresh.length);
   const latest = Math.max(0, ...sg.fresh);
   const where = sg.status !== "ready" ? null
+    : sg.held ? <span style={{ color: "#F59E0B" }}>Not updating the song map — what&rsquo;s playing doesn&rsquo;t sound like the song here (a solo or a big mute?). It carries on by itself when the full mix plays again.</span>
     : sg.position != null ? <>You&rsquo;re at <b className="font-mono">{clock((sg.start + sg.position) * 1000)}</b>{sg.host && <span style={{ color: "var(--text-muted)" }}> · position from your DAW</span>}{sg.ambiguous && <span style={{ color: "var(--text-muted)" }}> · this part repeats in the song — matched by where you were</span>}</>
     : sg.locating ? <>Finding where you are in the song…</>
     : sg.outside ? <span style={{ color: "#F59E0B" }}>This audio isn&rsquo;t in the song map — a different song, a new part, or a big change.{" "}
@@ -535,8 +538,52 @@ function Meters({ st }: { st: LiveState }) {
 }
 
 // ── live scores: industry ring + history + standards ───────────────────────
-function LiveAnalysis({ st, genre, reference }: { st: LiveState; genre: string; reference: TrackProfile | null }) {
-  const ind = st.ind!, p = st.profile!;
+// ── tabs ────────────────────────────────────────────────────────────────────
+type LiveView = "live" | "progress" | "standard" | "playback" | "timeline" | "changes" | "steps" | "instruments";
+const TAB_KEY = "nokashi-live-tab";
+const TABS: { id: LiveView; label: string; icon: typeof GaugeIcon; hint: string }[] = [
+  { id: "live", label: "Live", icon: GaugeIcon, hint: "Song map / loop, meters, industry score and its history" },
+  { id: "progress", label: "Progress", icon: TrendingUp, hint: "First play → now: every band and score" },
+  { id: "standard", label: "Standard", icon: BarChart3, hint: "Your mix against the genre standard, band by band, loudness and peaks" },
+  { id: "playback", label: "Playback check", icon: Headphones, hint: "How it sounds on six real listening systems" },
+  { id: "timeline", label: "Timeline", icon: Activity, hint: "The whole song, moment by moment: mud, harsh, boomy, dull" },
+  { id: "changes", label: "Changes", icon: History, hint: "Every move the page caught, and your snapshots" },
+  { id: "steps", label: "Step by step", icon: ListChecks, hint: "Fix the mix from the bottom up, region by region" },
+  { id: "instruments", label: "Instruments", icon: Mic2, hint: "Solo a part: is it a good sound for the job?" },
+];
+
+/** The tab row: sticks under the navbar; each tab carries its key number. */
+function LiveTabs({ st, view, onView, progress, hasProject, captures }: { st: LiveState; view: LiveView; onView: (v: LiveView) => void; progress: number | null; hasProject: boolean; captures: number }) {
+  const off = st.ind ? st.ind.bandGaps.filter(g => Math.abs(g.mine - g.target) > g.tol).length : null;
+  const badge: Partial<Record<LiveView, { text: string; color?: string }>> = {
+    live: st.ind ? { text: st.ind.rating.toFixed(1), color: scoreColor(st.ind.rating) } : undefined,
+    progress: hasProject && progress != null ? { text: `${progress > 0 ? "+" : ""}${progress}%`, color: progress > 0 ? "#22C55E" : progress < 0 ? "#F87171" : undefined } : undefined,
+    standard: off != null ? { text: off ? `${off} off` : "✓", color: off ? "#F59E0B" : "#22C55E" } : undefined,
+    playback: st.trans ? { text: st.trans.overall.toFixed(1), color: scoreColor(st.trans.overall) } : undefined,
+    changes: st.changes.length ? { text: String(st.changes.length) } : undefined,
+    instruments: captures ? { text: String(captures) } : undefined,
+  };
+  return (
+    <div className="sticky z-30 -mx-1 px-1 py-1.5" style={{ top: "var(--nav-h, 0px)", background: "var(--background)" }}>
+      <div role="tablist" aria-label="Mix Doctor Live" className="flex gap-1 overflow-x-auto rounded-xl border p-1" style={{ borderColor: "var(--border)", background: "var(--surface)", scrollbarWidth: "none" }}>
+        {TABS.map(({ id, label, icon: Icon, hint }) => {
+          const on = view === id, b = badge[id];
+          return (
+            <button key={id} role="tab" aria-selected={on} title={hint} onClick={() => onView(id)}
+              className="h-9 px-3 rounded-lg flex items-center gap-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
+              style={on ? { background: `${LIVE}26`, color: LIVE } : { color: "var(--text-muted)" }}>
+              <Icon size={14} />{label}
+              {b && <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md" style={{ background: "var(--card)", color: b.color ?? "var(--text)" }}>{b.text}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function LiveScore({ st, genre }: { st: LiveState; genre: string }) {
+  const ind = st.ind!;
   const gLabel = STANDARD_GENRES.find(g => g.id === genre)?.label ?? "General";
   const lastT = st.history[st.history.length - 1]?.t ?? 0;
   const ago = st.history.find(h => h.t >= lastT - 10_000);
@@ -570,7 +617,15 @@ function LiveAnalysis({ st, genre, reference }: { st: LiveState; genre: string; 
         </div>
         <ScoreHistory st={st} />
       </section>
+    </>
+  );
+}
 
+function LiveStandard({ st, genre, reference }: { st: LiveState; genre: string; reference: TrackProfile | null }) {
+  const ind = st.ind!, p = st.profile!;
+  const gLabel = STANDARD_GENRES.find(g => g.id === genre)?.label ?? "General";
+  return (
+    <>
       <section className="rounded-2xl p-4 sm:p-6" style={card}>
         <h2 className="text-lg font-bold mb-1">Standard vs your {st.window === "now" ? "mix right now" : "mix this pass"}</h2>
         <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>Green boxes = where {genre === "other" ? "commercial" : gLabel} releases sit per band; the dot is your DAW&rsquo;s output, moving as you mix. Numbers = the EQ that lands each band in the standard.</p>

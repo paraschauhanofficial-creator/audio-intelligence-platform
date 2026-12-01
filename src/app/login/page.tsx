@@ -85,8 +85,8 @@ export default function LoginPage() {
       <AudioBackground cssParallax lightMode={!isDarkMode} />
 
       {/* Navbar */}
-      <nav className="relative z-10 px-6 py-5 flex items-center justify-between"
-        style={{ borderBottom: `1px solid ${borderColor}` }}>
+      <nav className="sticky top-0 z-40 px-6 py-5 flex items-center justify-between"
+        style={{ borderBottom: `1px solid ${borderColor}`, backgroundColor: "var(--background)" }}>
         <Link href="/" className="text-xs md:text-sm font-semibold tracking-[0.25em]"
           style={{ color: isDarkMode ? "#E8E4DC" : "#1A1714" }}>
           NOKASHI STUDIOS

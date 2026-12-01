@@ -290,7 +290,7 @@ export default function ProjectsPage() {
         </svg>
       </div>
 
-      <div className="relative z-20">
+      <div className="relative z-50">
         <Navbar accentColor="#00B7FF" />
       </div>
 

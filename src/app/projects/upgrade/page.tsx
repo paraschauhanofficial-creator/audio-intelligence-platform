@@ -105,7 +105,7 @@ export default function UpgradePage() {
   return (
     <div className="relative min-h-screen" style={{ backgroundColor: "var(--background)" }}>
       <AudioBackground cssParallax lightMode={!isDarkMode} />
-      <div className="relative z-20">
+      <div className="relative z-50">
         <Navbar accentColor="#00B7FF" />
       </div>
 

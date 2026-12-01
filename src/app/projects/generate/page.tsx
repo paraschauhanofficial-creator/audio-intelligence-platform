@@ -311,7 +311,7 @@ export default function GenerateInstrumentsPage() {
   return (
     <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
       <AudioBackground cssParallax lightMode={!isDarkMode} />
-      <div className="relative z-20">
+      <div className="relative z-50">
         <Navbar accentColor={accentColor} />
       </div>
 

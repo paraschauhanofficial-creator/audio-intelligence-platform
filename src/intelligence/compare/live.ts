@@ -68,6 +68,9 @@ interface Tick {
   f: number[] | null;              // loop-detection features: level + octave bands (dB), null when silent
 }
 
+/** Band powers for one tick (computed in the nk-live worklet). */
+interface Spec { bands: number[]; third: number[]; wMid: number[]; wSide: number[]; lowMid: number; lowSide: number; total: number; cNum: number }
+
 // a tick packed into a Float32Array row for the song map
 const NB = BANDS.length, NT = THIRD_OCTAVES.length, NW = WIDTH_BANDS.length, NE = 10;
 const O_B = 12, O_T = O_B + NB, O_WM = O_T + NT, O_WS = O_WM + NW, O_LO = O_WS + NW, O_HI = O_LO + NE, STRIDE = O_HI + NE;
@@ -200,6 +203,7 @@ export class LiveAnalyser {
   private songNow: CycleReading | null = null;
   private songV = -1;
   private freshCopy: number[] = [];
+  private unpacked: { row: Float32Array; tick: Tick }[] = [];
   private wantBase = false;
 
   /** Restore the song map saved in this browser. */
@@ -263,7 +267,14 @@ export class LiveAnalyser {
     this.freshCopy = [...this.song.fresh];
     if (rows.length < 100) this.songNow = null;
     else {
-      const all = rows.map(unpack), audible = all.filter(t => !t.silent);
+      // re-use ticks whose rows didn't change since the last recompute (only replayed seconds are new)
+      const all = rows.map((r, i) => {
+        const c = this.unpacked[i];
+        if (c && c.row === r) { c.tick.t = i * 100; return c.tick; }
+        const tick = unpack(r, i); this.unpacked[i] = { row: r, tick }; return tick;
+      });
+      this.unpacked.length = rows.length;
+      const audible = all.filter(t => !t.silent);
       const acc = new LoudnessAccumulator();
       for (const t of audible) acc.pushSubBlock([t.ms], t.tp, t.sp);
       const profile = this.profileOf(audible, "song", acc, all);
@@ -322,6 +333,8 @@ export class LiveAnalyser {
     const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
     node.connect(mute); this.aMid.connect(mute); this.aSide.connect(mute);
     this.prepareBins(ctx.sampleRate);
+    // the spectrum is computed in the worklet, in step with each tick (see nk-live)
+    node.port.postMessage({ t: "bins", N: FFT, binHz: this.binHz, bands: this.binsBands, third: this.binsThird, width: this.binsWidth, bin120: this.bin120 });
     node.port.onmessage = e => { if (e.data?.t === "tick") this.onTick(e.data); };
   }
 
@@ -425,9 +438,12 @@ export class LiveAnalyser {
   /** The full mix in absolute band levels — from the song map (needs a recorded map). */
   mixBands(): { bands: Record<BandKey, number>; loudness: number; source: string } | null {
     if (this.song.rows.length < 100) return null;
-    const ticks = this.song.rows.map(unpack).filter(t => !t.silent);
-    if (ticks.length < 100) return null;
-    return { bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length), source: `song map (${Math.round(ticks.length / 10)} s)` };
+    const all = this.song.rows.map(unpack).filter(t => !t.silent);
+    if (all.length < 100) return null;
+    // compare against the busy half of the song (where the parts play together), not an average
+    // dragged down by intros, breakdowns and fades
+    const ticks = [...all].sort((a, b) => b.ms - a.ms).slice(0, Math.max(50, Math.ceil(all.length / 2)));
+    return { bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length), source: `song map, busiest ${Math.round(ticks.length / 10)} s` };
   }
 
   /** Browsers start audio only after a click: call from any click on the page. */
@@ -465,20 +481,24 @@ export class LiveAnalyser {
     this.bin120 = Math.ceil(120 / binHz);
   }
 
-  private onTick(d: { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number; frame?: number }) {
+  private onTick(d: { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number; frame?: number; spec?: Spec }) {
     if (!this.aMid || !this.aSide || this.paused) return;
-    this.aMid.getFloatFrequencyData(this.fMid); this.aSide.getFloatFrequencyData(this.fSide);
-    const pm = this.fMid, ps = this.fSide;
-    const P = (arr: Float32Array, [a, b]: [number, number]) => { let s = 0; for (let k = a; k <= b; k++) s += Math.pow(10, arr[k] / 10); return s; };
     const ms = d.ms[0] + d.ms[1];
     const silent = powerToLufs(ms) < -60;
-    let total = 0, cNum = 0;
-    for (let k = 1; k < pm.length; k++) { const v = Math.pow(10, pm[k] / 10); total += v; cNum += v * k * this.binHz; }
+    // spectrum: computed in the worklet for exactly this tick's audio; the analyser read is only a fallback
+    let sp = d.spec;
+    if (!sp) {
+      this.aMid.getFloatFrequencyData(this.fMid); this.aSide.getFloatFrequencyData(this.fSide);
+      const pm = this.fMid, ps = this.fSide;
+      const P = (arr: Float32Array, [a, b]: [number, number]) => { let s = 0; for (let k = a; k <= b; k++) s += Math.pow(10, arr[k] / 10); return s; };
+      let total = 0, cNum = 0;
+      for (let k = 1; k < pm.length; k++) { const v = Math.pow(10, pm[k] / 10); total += v; cNum += v * k * this.binHz; }
+      sp = { bands: this.binsBands.map(r => P(pm, r)), third: this.binsThird.map(r => P(pm, r)), wMid: this.binsWidth.map(r => P(pm, r)), wSide: this.binsWidth.map(r => P(ps, r)), lowMid: P(pm, [1, this.bin120]), lowSide: P(ps, [1, this.bin120]), total, cNum };
+    }
     const tick: Tick = {
       t: Date.now(), silent, ms, sq: (d.sq[0] + d.sq[1]) / 2, sqL: d.sq[0], sqR: d.sq[1], lr: d.lr, tp: d.tp, sp: d.sp,
-      bands: this.binsBands.map(r => P(pm, r)), third: this.binsThird.map(r => P(pm, r)),
-      wMid: this.binsWidth.map(r => P(pm, r)), wSide: this.binsWidth.map(r => P(ps, r)),
-      lowMid: P(pm, [1, this.bin120]), lowSide: P(ps, [1, this.bin120]), total, cNum, low: d.low, high: d.high, f: null,
+      bands: sp.bands, third: sp.third, wMid: sp.wMid, wSide: sp.wSide,
+      lowMid: sp.lowMid, lowSide: sp.lowSide, total: sp.total, cNum: sp.cNum, low: d.low, high: d.high, f: null,
     };
     if (!silent) tick.f = [db10(ms), ...tick.bands.map(v => db10(v))];
     this.ticks.push(tick);
@@ -739,7 +759,8 @@ export class LiveAnalyser {
     const st = (whole ? stAll : stAll.slice(-70)).filter(Number.isFinite).sort((a, b) => a - b);
     const stMed = st.length ? st[st.length >> 1] : integrated;
     const timeline = this.timelineOf(positions ?? (win === "pass" ? ticks : this.ticks.filter(t => t.t >= Date.now() - 60_000)));
-    const stCurve = win === "song" ? stAll.filter((_, i) => i % 10 === 0).map(v => r1(v)) : this.stCurve.slice(-600);
+    // whole song / an instrument capture: the short-term curve of exactly those ticks
+    const stCurve = win === "song" || acc !== this.acc ? stAll.filter((_, i) => i % 10 === 0).map(v => r1(v)) : this.stCurve.slice(-600);
     return {
       name: win === "song" ? "Live — whole song" : win === "pass" ? "Live — this pass" : "Live — last 10 s", duration: ticks.length / 10, sampleRate: this.ctx?.sampleRate ?? 48000, channels: 2,
       integrated, shortTermMax: acc.shortTermMax, momentaryMax: acc.momentaryMax, lra: acc.lra,

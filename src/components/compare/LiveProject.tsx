@@ -143,9 +143,13 @@ export function useLiveProject(o: {
       } finally { L.busy = false; }
     };
     live.current.flush = tick;
-    const t = setInterval(() => void tick(), SAVE_EVERY);
+    // Driven by the audio ticks: browsers slow timers in background tabs (your DAW in front)
+    // to once a minute, but the audio messages keep coming every 100 ms.
+    let last = Date.now();
+    const off = an.subscribe(() => { if (Date.now() - last >= SAVE_EVERY) { last = Date.now(); void tick(); } });
+    const t = setInterval(() => { if (Date.now() - last >= SAVE_EVERY) { last = Date.now(); void tick(); } }, SAVE_EVERY); // no audio running
     void tick();
-    return () => clearInterval(t);
+    return () => { off(); clearInterval(t); };
   }, [id, o.an, genre, name, first, latest]);
 
   // leaving the page / switching tabs / back online: save straight away (song map too)
@@ -267,6 +271,17 @@ function Track({ label, color, a, b }: { label: string; color?: string; a: numbe
   );
 }
 
+/** How much of the total gap to 10 has been closed since the first play, across every score. */
+function journeyGap(a: ReadingSummary, b: ReadingSummary) {
+  const pairs: [number, number][] = [[a.ind, b.ind] as [number, number], [a.trans, b.trans] as [number, number], ...ENVIRONMENTS.map(e => [a.envs[e.id] ?? b.envs[e.id], b.envs[e.id]] as [number, number]), ...STEPS.map(s => [a.steps[s.id] ?? b.steps[s.id], b.steps[s.id]] as [number, number])].filter(([, y]) => y != null);
+  const gapA = pairs.reduce((s2, [x]) => s2 + (10 - x), 0), gapB = pairs.reduce((s2, [, y]) => s2 + (10 - y), 0);
+  return { pairs, gapA, gapB, overall: gapA > 0.05 ? Math.round(((gapA - gapB) / gapA) * 100) : 0 };
+}
+/** The progress % for the tab badge (null until there's a first play and a latest reading). */
+export function journeyOverall(p: LiveProjectApi): number | null {
+  return p.first && p.latest ? journeyGap(p.first, p.latest).overall : null;
+}
+
 export function JourneyCard({ p }: { p: LiveProjectApi }) {
   const a = p.first, b = p.latest;
   if (!p.id) return null;
@@ -288,10 +303,7 @@ export function JourneyCard({ p }: { p: LiveProjectApi }) {
       </div>
     );
   };
-  // overall: how much of the total gap to 10 has been closed across every score
-  const pairs: [number, number][] = [[a.ind, b.ind] as [number, number], [a.trans, b.trans] as [number, number], ...ENVIRONMENTS.map(e => [a.envs[e.id] ?? b.envs[e.id], b.envs[e.id]] as [number, number]), ...STEPS.map(s => [a.steps[s.id] ?? b.steps[s.id], b.steps[s.id]] as [number, number])].filter(([, y]) => y != null);
-  const gapA = pairs.reduce((s2, [x]) => s2 + (10 - x), 0), gapB = pairs.reduce((s2, [, y]) => s2 + (10 - y), 0);
-  const overall = gapA > 0.05 ? Math.round(((gapA - gapB) / gapA) * 100) : 0;
+  const { pairs, gapA, gapB, overall } = journeyGap(a, b);
 
   return (
     <section className="rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}66` }}>

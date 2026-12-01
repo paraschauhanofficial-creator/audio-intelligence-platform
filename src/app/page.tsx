@@ -38,7 +38,7 @@ export default function HomePage() {
   const borderColor = isDarkMode ? "#1F2937" : "var(--border)";
 
   return (
-    <main className="min-h-screen relative overflow-hidden"
+    <main className="min-h-screen relative overflow-clip"
       style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
 
       <AudioBackground cssParallax lightMode={!isDarkMode} />
@@ -100,8 +100,8 @@ export default function HomePage() {
       </div>
 
       {/* Navbar */}
-      <nav className="relative z-10 px-4 md:px-8 py-5 flex items-center justify-between"
-        style={{ borderBottom: `1px solid ${borderColor}` }}>
+      <nav className="sticky top-0 z-40 px-4 md:px-8 py-5 flex items-center justify-between"
+        style={{ borderBottom: `1px solid ${borderColor}`, backgroundColor: "var(--background)" }}>
         <h1 className="text-xs md:text-sm font-semibold tracking-[0.25em]"
           style={{ color: isDarkMode ? "#E8E4DC" : "#1A1714" }}>
           NOKASHI STUDIOS

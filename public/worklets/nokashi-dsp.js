@@ -403,17 +403,79 @@ class NkLive extends AudioWorkletProcessor {
     this.a = Math.exp((-2 * Math.PI * 120) / sampleRate); this.ah = Math.exp((-2 * Math.PI * 5000) / sampleRate);
     this.l1 = 0; this.l2 = 0; this.h1 = 0; this.h2 = 0;
     this.reset();
-    this.port.onmessage = (e) => { if (e.data && e.data.t === "reset") this.reset(); };
+    // spectrum on the audio thread: every tick snapshots the last N mid/side samples, and the FFT
+    // is spread over the following render quanta (one stage each) so no quantum gets a big job.
+    // The spectrum therefore belongs exactly to the tick's audio, however busy the page is.
+    this.N = 0; this.bins = null; this.pending = [];
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d && d.t === "reset") this.reset();
+      else if (d && d.t === "bins") this.setupFft(d);
+    };
   }
   reset() {
     this.n = 0; this.e = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0;
     this.le = 0; this.he = 0; this.low = []; this.high = []; this.chans = 2;
+  }
+  setupFft(d) {
+    const N = d.N; this.N = N; this.bins = d;
+    this.mid = new Float32Array(N); this.side = new Float32Array(N); this.w = 0;
+    this.win = new Float32Array(N);
+    for (let i = 0; i < N; i++) this.win[i] = 0.42 - 0.5 * Math.cos((2 * Math.PI * i) / N) + 0.08 * Math.cos((4 * Math.PI * i) / N); // Blackman, as AnalyserNode
+    this.rev = new Uint32Array(N);
+    const bits = Math.log2(N);
+    for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); this.rev[i] = r; }
+    this.cos = new Float64Array(N / 2); this.sin = new Float64Array(N / 2);
+    for (let i = 0; i < N / 2; i++) { this.cos[i] = Math.cos((2 * Math.PI * i) / N); this.sin[i] = -Math.sin((2 * Math.PI * i) / N); }
+    this.re = new Float64Array(N); this.im = new Float64Array(N);
+    this.job = null; this.pending = [];
+  }
+  /** One step of the running FFT job (called once per render quantum). */
+  fftStep() {
+    const j = this.job; if (!j) return;
+    const N = this.N, re = this.re, im = this.im;
+    if (j.stage === 0) {
+      // windowed snapshot, oldest sample first; mid in the real part, side in the imaginary part
+      for (let i = 0; i < N; i++) { const k = (j.at + i) % N, r = this.rev[i]; re[r] = j.m[k] * this.win[i]; im[r] = j.s[k] * this.win[i]; }
+      j.stage = 1; j.size = 2; return;
+    }
+    if (j.size <= N) {
+      const size = j.size, half = size >> 1, step = N / size;
+      for (let i = 0; i < N; i += size) {
+        for (let k = 0; k < half; k++) {
+          const a = i + k, b = a + half, c = this.cos[k * step], sn = this.sin[k * step];
+          const tr = re[b] * c - im[b] * sn, ti = re[b] * sn + im[b] * c;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+      j.size <<= 1; return;
+    }
+    // split the two real spectra and sum the band powers (|X|² / N², the AnalyserNode scale)
+    const B = this.bins, half = N / 2, n2 = N * N;
+    const pm = new Float64Array(half), ps = new Float64Array(half);
+    for (let k = 1; k < half; k++) {
+      const kr = re[k], ki = im[k], nr = re[N - k], ni = im[N - k];
+      const mr = (kr + nr) / 2, mi = (ki - ni) / 2, sr = (ki + ni) / 2, si = -(kr - nr) / 2;
+      pm[k] = (mr * mr + mi * mi) / n2; ps[k] = (sr * sr + si * si) / n2;
+    }
+    const P = (arr, r) => { let t = 0; for (let k = r[0]; k <= r[1]; k++) t += arr[k]; return t; };
+    let total = 0, cNum = 0;
+    for (let k = 1; k < half; k++) { total += pm[k]; cNum += pm[k] * k * B.binHz; }
+    const msg = j.msg;
+    msg.spec = {
+      bands: B.bands.map(r => P(pm, r)), third: B.third.map(r => P(pm, r)),
+      wMid: B.width.map(r => P(pm, r)), wSide: B.width.map(r => P(ps, r)),
+      lowMid: P(pm, [1, B.bin120]), lowSide: P(ps, [1, B.bin120]), total, cNum,
+    };
+    this.port.postMessage(msg);
+    this.job = null;
   }
   process(inputs) {
     const inp = inputs[0];
     if (!inp || inp.length === 0) return true;
     const L = inp[0], R = inp[1] || inp[0], frames = L.length;
     this.chans = inp.length;
+    if (this.job) this.fftStep();
     const a = this.k[0], b = this.k[1], sL = this.st[0], sR = this.st[1];
     for (let i = 0; i < frames; i++) {
       let x = L[i];
@@ -434,6 +496,7 @@ class NkLive extends AudioWorkletProcessor {
       if (ax > this.spB) this.spB = ax; if (tt > this.tpB) this.tpB = tt;
       // mono low / high envelopes (2-pole one-pole cascades, as in the offline timeline)
       const m = (x + xr) * 0.5;
+      if (this.N) { this.mid[this.w] = m; this.side[this.w] = (x - xr) * 0.5; this.w = (this.w + 1) % this.N; }
       this.l1 = (1 - this.a) * m + this.a * this.l1; this.l2 = (1 - this.a) * this.l1 + this.a * this.l2;
       this.h1 = (1 - this.ah) * m + this.ah * this.h1; this.h2 = (1 - this.ah) * this.h1 + this.ah * this.h2;
       const hv = m - this.h2;
@@ -441,8 +504,12 @@ class NkLive extends AudioWorkletProcessor {
       if (++this.e >= this.eh) { this.low.push(this.le / this.eh); this.high.push(this.he / this.eh); this.le = this.he = 0; this.e = 0; }
       if (++this.n >= this.hop) {
         const h = this.hop;
-        this.port.postMessage({ t: "tick", ms: [this.kAcc[0] / h, this.kAcc[1] / h], sq: [this.sq[0] / h, this.sq[1] / h], lr: this.lr / h,
-          tp: this.tpB, sp: this.spB, low: this.low, high: this.high, chans: this.chans, frame: currentFrame + i + 1 });
+        const msg = { t: "tick", ms: [this.kAcc[0] / h, this.kAcc[1] / h], sq: [this.sq[0] / h, this.sq[1] / h], lr: this.lr / h,
+          tp: this.tpB, sp: this.spB, low: this.low, high: this.high, chans: this.chans, frame: currentFrame + i + 1 };
+        if (this.N && !this.job) {
+          // snapshot now (the copy is cheap); the FFT runs over the next quanta
+          this.job = { m: this.mid.slice(), s: this.side.slice(), at: this.w, stage: 0, size: 0, msg };
+        } else this.port.postMessage(msg); // no spectrum set up (or a job still running): levels only
         this.n = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0; this.low = []; this.high = [];
       }
     }

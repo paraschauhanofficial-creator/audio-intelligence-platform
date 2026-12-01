@@ -549,7 +549,7 @@ export default function VocalSurgeonPage() {
   if (allowed !== true) {
     return (
       <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-        <div className="relative z-20"><Navbar accentColor={ROSE} /></div>
+        <div className="relative z-50"><Navbar accentColor={ROSE} /></div>
         <div className="flex items-center justify-center py-32"><Loader2 className="animate-spin" style={{ color: ROSE }} /></div>
       </div>
     );
@@ -632,7 +632,7 @@ export default function VocalSurgeonPage() {
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <div className="relative z-20"><Navbar accentColor={ROSE} /></div>
+      <div className="relative z-50"><Navbar accentColor={ROSE} /></div>
 
       <main className="relative z-10 w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 md:py-12">
         <div className="mb-6">

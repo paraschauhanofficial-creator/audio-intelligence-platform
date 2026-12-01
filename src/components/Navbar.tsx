@@ -42,6 +42,19 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
 
   const [isDarkMode, setIsDarkMode] = useState(true);
 
+  // fixed bar: measure it, keep an equal spacer in the flow, publish --nav-h
+  const barRef = useRef<HTMLDivElement>(null);
+  const [navH, setNavH] = useState(57);
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const set = () => { const h = Math.round(el.getBoundingClientRect().height); setNavH(h); document.documentElement.style.setProperty("--nav-h", `${h}px`); };
+    set(); // eslint-disable-line react-hooks/set-state-in-effect -- measuring the DOM
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // Main menu (every screen size)
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -197,7 +210,10 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const dropdownStyle = { backgroundColor: "var(--surface)", border: "1px solid var(--border)", boxShadow: "0 8px 24px var(--shadow)" };
 
   return (
-    <div className="relative z-20" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
+    <>
+    {/* Fixed to the top of every page; the spacer below keeps the page content where it was.
+        Its height is published as --nav-h so sticky bars (e.g. Mix Doctor Live tabs) sit just under it. */}
+    <div ref={barRef} className="fixed top-0 inset-x-0 z-50" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
       <div className="flex items-center justify-between px-4 md:px-8 py-3 md:py-4">
 
         {/* Logo */}
@@ -475,5 +491,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         </div>
       )}
     </div>
+    <div aria-hidden style={{ height: navH }} />
+    </>
   );
 }

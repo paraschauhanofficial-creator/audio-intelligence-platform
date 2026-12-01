@@ -21,7 +21,7 @@ export default function HelpLayout({ children }: { children: React.ReactNode }) 
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-    <div className="relative z-20"><Navbar accentColor={ACCENT} /></div>
+    <div className="relative z-50"><Navbar accentColor={ACCENT} /></div>
     <div className="relative z-10 max-w-6xl mx-auto px-4 md:px-8 py-8 md:py-12">
       <button
         onClick={() => {
