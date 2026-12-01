@@ -464,10 +464,15 @@ export class LiveAnalyser {
     const bins = { t: "bins", N: FFT, binHz: this.binHz, bands: this.binsBands, third: this.binsThird, width: this.binsWidth, bin120: this.bin120 };
     const node = new AudioWorkletNode(octx, "nk-live", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit", processorOptions: { bins } });
     const msgs: TickMsg[] = [];
-    node.port.onmessage = e => { if (e.data?.t === "tick") msgs.push(e.data); };
+    // the worklet posts one tick per 100 ms of audio; the last ones arrive after rendering ends. Wait for
+    // them by count, not with a timer: Chrome slows timers in background tabs to as little as once a minute.
+    const expect = Math.max(1, Math.floor((len - tail) / Math.round(liveSr * 0.1))); // the ticks that hold audio (the tail only lets the last spectrum finish)
+    let allIn: () => void = () => {};
+    const arrived = new Promise<void>(r => { allIn = r; });
+    node.port.onmessage = e => { if (e.data?.t === "tick") { msgs.push(e.data); if (msgs.length >= expect) allIn(); } };
     src.connect(node); node.connect(octx.destination); src.start();
     await octx.startRendering();
-    await new Promise(r => setTimeout(r, 300)); // the last port messages arrive after rendering ends
+    await Promise.race([arrived, new Promise(r => setTimeout(r, 1500))]); // safety net only (never needed when all ticks arrive)
     const t0 = Date.now();
     const ticks = msgs.filter(d => d.spec).map((d, i) => this.tickFrom(d, d.spec as Spec, t0 + i * 100)).filter(t => !t.silent);
     if (ticks.length < 20) return null;
