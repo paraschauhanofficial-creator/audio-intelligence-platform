@@ -627,7 +627,7 @@ function LiveStandard({ st, genre, reference }: { st: LiveState; genre: string; 
   return (
     <>
       <section className="rounded-2xl p-4 sm:p-6" style={card}>
-        <h2 className="text-lg font-bold mb-1">Standard vs your {st.window === "now" ? "mix right now" : "mix this pass"}</h2>
+        <h2 className="text-lg font-bold mb-1">Standard vs your {st.window === "song" ? "whole song" : st.window === "loop" ? "loop (latest pass)" : st.window === "now" ? "mix — last 10 s" : "mix this pass"}</h2>
         <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>Green boxes = where {genre === "other" ? "commercial" : gLabel} releases sit per band; the dot is your DAW&rsquo;s output, moving as you mix. Numbers = the EQ that lands each band in the standard.</p>
         <LoudnessScale mine={p.integrated} refV={reference?.integrated} lo={ind.standards.lufs.lo} hi={ind.standards.lufs.hi} target={ind.standards.lufs.target} need={ind.lufsNeed} genre={genre === "other" ? "Commercial" : gLabel} />
         <div className="mt-4 overflow-x-auto"><div className="min-w-[520px]"><StandardsChart gaps={ind.bandGaps} /></div></div>
