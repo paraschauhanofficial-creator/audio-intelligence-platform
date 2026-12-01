@@ -89,3 +89,47 @@ export async function pickOut(type: InstrumentId, left: Float32Array, right: Flo
   onProgress({ stage: "measure", pct: 100, text: "Measuring it…" });
   return { left: sl, right: srr, sr: SR, label: plan.label, hits, unsure: plan.unsure };
 }
+
+export interface PickedPart { type: InstrumentId | "bassstem" | "otherstem"; left: Float32Array; right: Float32Array; sr: number; label: string; hits?: number; unsure?: BandKey[] }
+
+/**
+ * Split a whole-mix recording into every part we can find, in one go:
+ * drums → kick / snare / hi-hats (each hit kept), bass stem, vocals, guitar,
+ * piano / keys and the rest (synths, pads…). Silent stems are skipped.
+ * The bass and "other" stems are typed by sound afterwards (808 vs bass, pad vs lead synth…).
+ */
+export async function pickAll(left: Float32Array, right: Float32Array, sr: number, onProgress: (p: PickProgress) => void): Promise<PickedPart[]> {
+  const [l, r] = await resample(left, right, sr, SR);
+  const stems = await separateInBrowser(l, r, "wav", (p: EngineProgress) => {
+    if (p.stage === "model") onProgress({ stage: "model", pct: p.total ? Math.round((p.done / p.total) * 100) : 0, text: p.cached ? "Loading the stem engine (already on this device)…" : "Downloading the stem engine once (~136 MB, then kept on this device)…" });
+    else if (p.stage === "separate") onProgress({ stage: "separate", pct: p.total ? Math.round((p.done / p.total) * 100) : 0, text: "Separating the mix into stems…" });
+  });
+  const out: PickedPart[] = [];
+  for (const st of stems) {
+    if (st.silent) continue;
+    const [sl, srr] = await decode(st.blob);
+    if (st.key === "drums") {
+      onProgress({ stage: "hits", pct: 0, text: "Finding each kick, snare and hi-hat hit…" });
+      const notes = (await getStemNotes("drums", `pickall:${Date.now()}`, async () => st.blob)).notes;
+      const kicks = notes.filter(n => n.pitch === 36).map(n => n.start);
+      for (const id of ["kick", "snare", "hats"] as const) {
+        const plan = PICK[id];
+        // a snare hit at the same moment as a kick can't be measured apart from it: use the snare's own hits only
+        const hitsOf = notes.filter(n => n.pitch === plan.hit && (id !== "snare" || !kicks.some(k => Math.abs(k - n.start) < 0.03)));
+        if (hitsOf.length < 3) continue;
+        const g = new Float32Array(sl.length), fade = Math.round(SR * 0.003);
+        for (const n of hitsOf) {
+          const a = Math.max(0, Math.round((n.start - 0.005) * SR)), b = Math.min(g.length, Math.round((n.start + (plan.keep ?? 0.2)) * SR));
+          for (let i = a; i < b; i++) g[i] = Math.max(g[i], Math.min(1, (i - a) / fade, (b - i) / fade));
+        }
+        out.push({ type: id, left: sl.map((v, i) => v * g[i]), right: srr.map((v, i) => v * g[i]), sr: SR, label: `${plan.label} (${hitsOf.length} hits)`, hits: hitsOf.length, unsure: plan.unsure });
+      }
+    } else if (st.key === "bass") out.push({ type: "bassstem", left: sl, right: srr, sr: SR, label: "bass stem" });
+    else if (st.key === "vocals") out.push({ type: "leadvox", left: sl, right: srr, sr: SR, label: PICK.leadvox.label });
+    else if (st.key === "guitar") out.push({ type: "guitar", left: sl, right: srr, sr: SR, label: PICK.guitar.label });
+    else if (st.key === "piano") out.push({ type: "keys", left: sl, right: srr, sr: SR, label: PICK.keys.label });
+    else out.push({ type: "otherstem", left: sl, right: srr, sr: SR, label: PICK.pad.label });
+  }
+  onProgress({ stage: "measure", pct: 100, text: "Measuring every part…" });
+  return out;
+}

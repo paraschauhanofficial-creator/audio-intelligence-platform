@@ -19,6 +19,8 @@ import { BANDS, type BandKey } from "./analyze";
 import { createSlotIndexTracker, identifyStem } from "@/intelligence/stems/stemsIdentifier";
 import { mixerSlotHints, type MixerSlotHints } from "@/intelligence/mixer";
 import { genreById } from "@/intelligence/genre/profiles";
+import { bandGaps, standardsFor } from "./industry";
+import type { TrackProfile } from "./analyze";
 
 export type InstrumentId =
   | "kick" | "sub808" | "bass" | "snare" | "hats" | "perc"
@@ -93,6 +95,8 @@ export interface InstrumentCapture {
   loudness: number;           // LUFS while soloed
   truePeak: number;
   notSolo?: boolean;          // measured as the whole mix (nothing was soloed) — left out of steps and clashes
+  batch?: string;             // one whole-mix breakdown: every part picked out of the same capture
+  mixRef?: MixBands;          // that capture's full mix (the parts are judged against exactly this)
   from?: "solo" | "mix";      // solo = soloed in the DAW; mix = picked out of the full mix in the browser
   picked?: string;            // how it was picked out (e.g. "drum stem, kick hits only")
   unsure?: BandKey[];         // bands other parts leak into when picked out of the mix — not judged
@@ -135,6 +139,18 @@ export function detectInstrument(name: string, c: Pick<InstrumentCapture, "share
     if (d < best.d) best = { type: ins.id, d };
   }
   return { type: best.d < 9 ? best.type : "fx", by: "sound", confidence: Math.max(0.2, Math.min(0.9, 1 - best.d / 12)) };
+}
+
+/** The closest of a few candidates by sound (a stem already tells us the family, e.g. the bass stem is 808 or bass). */
+export function detectAmong(c: Pick<InstrumentCapture, "share" | "crest" | "width">, ids: InstrumentId[]): InstrumentId {
+  let best: { type: InstrumentId; d: number } = { type: ids[0], d: Infinity };
+  for (const id of ids) {
+    const ins = instrumentById(id);
+    if (!ins.curve) continue;
+    const d = curveDistance(c.share, ins.curve) + (["sub808", "bass", "pad", "strings"].includes(id) && c.crest > 12 ? 2 : 0) + ((id === "pad") && c.width < -20 ? 1 : 0);
+    if (d < best.d) best = { type: id, d };
+  }
+  return best.type;
 }
 
 /**
@@ -337,6 +353,96 @@ export function maskingPairs(caps: InstrumentCapture[]): { a: string; b: string;
     }
   }
   return out.sort((x, y) => y.w - x.w).slice(0, 8).map(({ w: _w, ...r }) => { void _w; return r; });
+}
+
+// ── band by band: what's wrong in the mix there, who causes it, and the one move to make ──
+export interface BandPart { id: string; name: string; type: InstrumentId; share: number; status: BandVerdict["status"]; diff: number; home: boolean }
+export type FixKind = "cut" | "boost" | "replace" | "pan" | "level" | "sidechain" | "add";
+export interface BandNote { severity: InstrumentIssue["severity"]; who: string; title: string; fix: string; kind: FixKind }
+export interface BandRow {
+  key: BandKey; label: string; range: string; freq: string;
+  /** the mix in this band against the genre standard: dB off (aligned on the mids), 0 = inside the tolerance */
+  mix: { off: number; status: "good" | "over" | "lacking" };
+  /** what to do first in this band (null = nothing) */
+  action: BandNote | null;
+  parts: BandPart[]; notes: BandNote[];
+}
+const kindOf = (fix: string): FixKind =>
+  /different sample|different patch|replace|layer one/i.test(fix) ? "replace" : /width|pan|centre|mono/i.test(fix) ? "pan" : /sidechain|duck/i.test(fix) ? "sidechain"
+  : /fader/i.test(fix) ? "level" : /\+\d|boost|raise/i.test(fix) ? "boost" : "cut";
+
+/**
+ * Every band of the whole mix: how the mix stands there against the genre
+ * standard, each part's share of it and whether the part is right for that band,
+ * the cause when the band is off, and the fixes that belong to the band.
+ */
+export function bandMap(caps: InstrumentCapture[], results: InstrumentResult[], mix: MixBands, genreId: string): BandRow[] {
+  const name = (c: InstrumentCapture) => c.name || instrumentById(c.type).label;
+  const pairs = maskingPairs(caps);
+  // absolute band levels and band shares differ by one constant, which bandGaps removes (aligned on the mids)
+  const gaps = bandGaps({ bands: mix.bands } as TrackProfile, standardsFor(genreId || "other"));
+  const rank = { high: 0, medium: 1, low: 2 };
+  return BANDS.map(b => {
+    // a band another drum leaks into isn't this part's: it isn't counted (no double counting) and is never blamed
+    const raw = caps.map(c => (c.unsure?.includes(b.key) ? 0 : Math.pow(10, (c.bands[b.key] - mix.bands[b.key]) / 10)));
+    const tot = raw.reduce((s, v) => s + (Number.isFinite(v) ? v : 0), 0);
+    const parts: BandPart[] = caps.map((c, i) => {
+      const t = results[i].tone.find(x => x.key === b.key);
+      const share = tot > 1 ? raw[i] / tot : raw[i]; // the stems don't add up exactly: scale them to the mix when they overshoot
+      return { id: c.id, name: name(c), type: c.type, share: Math.round((Number.isFinite(share) ? share : 0) * 100), status: t?.status ?? "good", diff: t?.diff ?? 0, home: t?.home ?? false };
+    }).filter(p => p.share >= 3).sort((x, y) => y.share - x.share);
+
+    // the mix here
+    const g = gaps.find(x => x.key === b.key)!;
+    const d = g.mine - g.target, off = Math.abs(d) <= g.tol ? 0 : r1(d - Math.sign(d) * g.tol);
+    const mixSt: BandRow["mix"]["status"] = off > 0 ? "over" : off < 0 ? "lacking" : "good";
+
+    // each part's own problems in this band + clashes
+    const notes: BandNote[] = [];
+    caps.forEach((c, i) => {
+      for (const iss of results[i].issues) if (iss.title.includes(`(${RANGE[b.key]})`)) notes.push({ severity: iss.severity, who: name(c), title: iss.title.replace(` (${RANGE[b.key]})`, ""), fix: iss.fix, kind: kindOf(iss.fix) });
+    });
+    for (const p of pairs.filter(p => p.key === b.key)) notes.push({ severity: "medium", who: `${p.a} + ${p.b}`, title: `Both fill ${p.label.toLowerCase()} — they mask each other`, fix: p.fix, kind: /sidechain/i.test(p.fix) ? "sidechain" : "cut" });
+    notes.sort((x, y) => rank[x.severity] - rank[y.severity]);
+
+    // the cause of a mix problem here, and the one move to make first
+    let action: BandNote | null = null;
+    const amt = Math.min(6, Math.max(1.5, Math.round(Math.abs(off) * 2) / 2));
+    const sev = (v: number): BandNote["severity"] => (Math.abs(v) > 4 ? "high" : Math.abs(v) > 2 ? "medium" : "low");
+    if (mixSt === "over") {
+      // the part whose cut lowers this band most: its share, weighted up when it's over a typical one, down when the band is its job
+      const pull = (p: BandPart) => p.share * (p.status === "over" ? 1.5 : 1) * (p.home ? 0.7 : 1);
+      const cause = [...parts].sort((x, y) => pull(y) - pull(x))[0];
+      if (cause) action = {
+        severity: sev(off), who: cause.name, kind: notes.find(n => n.who === cause.name && n.kind === "replace") ? "replace" : "cut",
+        title: `Mix ${f1(off)} dB too much here — ${cause.name} is ${cause.share}% of it${cause.status === "over" ? ` and ${f1(cause.diff)} dB over a typical ${cause.name.toLowerCase()}` : !cause.home ? " (not its job)" : ""}`,
+        fix: notes.find(n => n.who === cause.name && n.kind === "replace")?.fix ?? `EQ on the ${cause.name.toLowerCase()}: bell −${amt.toFixed(1)} dB at ~${FREQ[b.key]}, Q 1.2${cause.home ? " — or pull its fader down 1 dB if the whole part is too loud" : ""}.`,
+      };
+    } else if (mixSt === "lacking") {
+      const owner = parts.find(p => p.home) ?? null;
+      const homeIds = INSTRUMENTS.filter(i => i.home.includes(b.key)).map(i => i.label.toLowerCase());
+      action = owner ? {
+        severity: sev(off), who: owner.name, kind: owner.status === "lacking" && owner.diff < -9 ? "replace" : "boost",
+        title: `Mix ${f1(off)} dB short here — ${owner.name} owns this band${owner.status === "lacking" ? ` but is ${f1(owner.diff)} dB under a typical one` : ""}`,
+        fix: owner.status === "lacking" && owner.diff < -9
+          ? `More than EQ can fix: choose a ${owner.name.toLowerCase()} sample / patch with more ${b.label.toLowerCase()}, or layer one that has it.`
+          : `EQ on the ${owner.name.toLowerCase()}: bell +${amt.toFixed(1)} dB at ~${FREQ[b.key]}${parts.some(p => p !== owner && p.share >= 30) ? `, and cut 2 dB there on ${parts.find(p => p !== owner && p.share >= 30)!.name.toLowerCase()} so it can come through` : ""}.`,
+      } : {
+        severity: sev(off), who: "Mix", kind: "add",
+        title: `Mix ${f1(off)} dB short here — no part in this capture plays this band's role`,
+        fix: `Something that lives here is missing or very quiet (${homeIds.slice(0, 3).join(", ")}). Bring it up, or add a part / layer that fills ${RANGE[b.key]}.`,
+      };
+    } else if (notes.length) action = notes[0];
+    if (action && action === notes[0]) notes.shift();
+    return { key: b.key, label: b.label, range: RANGE[b.key], freq: FREQ[b.key], mix: { off, status: mixSt }, action, parts, notes };
+  });
+}
+
+/** The quickest way through: the most important move of each band, worst first. */
+export function fixList(rows: BandRow[], max = 6): (BandNote & { band: string; range: string })[] {
+  const rank = { high: 0, medium: 1, low: 2 };
+  return rows.filter(r => r.action).map(r => ({ ...r.action!, band: r.label, range: r.range, w: rank[r.action!.severity] * 100 - Math.abs(r.mix.off) }))
+    .sort((a, b) => a.w - b.w).slice(0, max).map(({ w: _w, ...x }) => { void _w; return x; });
 }
 
 // ── storage (per session) ──────────────────────────────────────────────────

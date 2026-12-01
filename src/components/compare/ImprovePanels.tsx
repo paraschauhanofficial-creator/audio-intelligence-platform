@@ -7,9 +7,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, ChevronRight, Play, Square, Trash2, RotateCcw, Layers, ListChecks, Mic2, Info, Swords, Wand2, Loader2 } from "lucide-react";
 import type { LiveAnalyser, LiveState } from "@/intelligence/compare/live";
 import { STEPS, evaluateSteps, loadWorkflow, saveWorkflow, type StepId, type StepResult, type Workflow } from "@/intelligence/compare/improve";
-import { INSTRUMENTS, analyseInstrument, soloCheck, detectInstrument, instrumentById, loadCaptures, maskingPairs, saveCaptures, type InstrumentCapture, type InstrumentId } from "@/intelligence/compare/instruments";
+import { INSTRUMENTS, analyseInstrument, soloCheck, detectInstrument, detectAmong, bandMap, fixList, type BandPart, type BandRow, type FixKind, instrumentById, loadCaptures, maskingPairs, saveCaptures, type InstrumentCapture, type InstrumentId } from "@/intelligence/compare/instruments";
 import { Ring, scoreColor } from "./Charts";
-import { PICK, type PickProgress } from "@/intelligence/compare/pickOut";
+import type { PickProgress } from "@/intelligence/compare/pickOut";
 import type { BandKey } from "@/intelligence/compare/analyze";
 
 const LIVE = "#2DD4BF";
@@ -42,7 +42,9 @@ export function StepByStep({ st, genre, session, captures }: { st: LiveState; ge
   const songReady = st.song.status === "ready" && st.song.now;
   const profile = songReady ? st.song.now!.profile : st.profile;
   const source = songReady ? `whole song map (${Math.round(st.song.seconds)} s, latest reading of every second)` : st.profile ? "the current view (record the song map in Whole song for a whole-song reading)" : null;
-  const results = useMemo(() => (profile ? evaluateSteps(profile, genre, captures) : null), [profile, genre, captures]);
+  // "who lives here": the whole-mix breakdown when there is one (one reading of every part), else the soloed captures
+  const caps = useMemo(() => (captures.some(c => c.batch) ? captures.filter(c => c.batch) : captures), [captures]);
+  const results = useMemo(() => (profile ? evaluateSteps(profile, genre, caps) : null), [profile, genre, caps]);
   if (!results) return <section className="rounded-2xl p-5 text-sm" style={card}>Play your song once (Whole song) — the steps need a reading to work from.</section>;
 
   const idx = STEPS.findIndex(s => s.id === wf.current);
@@ -188,7 +190,7 @@ export function InstrumentCheck({ an, st, genre, session, captures, onCaptures }
   const [type, setType] = useState<InstrumentId | "auto">("auto");
   const [redo, setRedo] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  // solo = the part is soloed in the DAW; mix = play the full mix and pick the part out in the browser
+  // solo = one part soloed in the DAW; mix = the whole mix, every part pulled out in the browser
   const [mode, setModeS] = useState<"solo" | "mix">(() => { try { return localStorage.getItem(MODE_KEY) === "mix" ? "mix" : "solo"; } catch { return "solo"; } });
   const setMode = (m: "solo" | "mix") => { setModeS(m); try { localStorage.setItem(MODE_KEY, m); } catch { /* */ } };
   const [work, setWork] = useState<PickProgress | null>(null);
@@ -202,33 +204,55 @@ export function InstrumentCheck({ an, st, genre, session, captures, onCaptures }
 
   const begin = (again?: InstrumentCapture) => {
     setErr(null);
-    const m = again ? (again.from === "mix" ? "mix" : "solo") : mode;
-    if (again) { setRedo(again.id); setName(again.name); setType(again.type); setMode(m); } else setRedo(null);
-    if (m === "mix" && !again && type === "auto") { setErr("Pick the instrument first — the page needs to know what to pull out of the mix."); return; }
+    const m = again ? (again.batch ? "mix" : "solo") : mode;
+    if (again && !again.batch) { setRedo(again.id); setName(again.name); setType(again.type); } else setRedo(null);
+    if (again) setMode(m);
     finishing.current = false;
     an.startCapture(m === "mix");
   };
+
+  /** Whole mix: pull every part out of the capture, measure each, judge each against exactly this mix. */
+  const finishMix = async () => {
+    an.stopCapture();
+    const rec = await an.takeRecording();
+    if (!rec || rec.left.length < rec.sr * 6) { setErr("Too little audio — play at least 8 seconds of the full song."); return; }
+    try {
+      setWork({ stage: "separate", pct: 0, text: "Starting…" });
+      const whole = await an.measureAudio(rec.left, rec.right, rec.sr);
+      if (!whole) throw new Error("Too little audio in what you played — play the song (not silence) and try again.");
+      const mixRef = { bands: whole.bands, loudness: Math.round(whole.loudness * 10) / 10, source: `this ${whole.seconds.toFixed(0)} s capture` };
+      const { pickAll } = await import("@/intelligence/compare/pickOut");
+      const parts = await pickAll(rec.left, rec.right, rec.sr, setWork);
+      const batch = `${Date.now()}`;
+      const prevBatch = captures.filter(c => c.batch);
+      const made: InstrumentCapture[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        setWork({ stage: "measure", pct: Math.round(((i + 1) / parts.length) * 100), text: `Measuring every part… ${i + 1} of ${parts.length}` });
+        const res = await an.measureAudio(part.left, part.right, part.sr);
+        if (!res) continue;
+        const p = res.profile;
+        const base = { share: p.bands, crest: Math.round(p.crest * 10) / 10, width: Math.round(Math.max(-60, p.width) * 10) / 10 };
+        const t: InstrumentId = part.type === "bassstem" ? detectAmong(base, ["sub808", "bass"]) : part.type === "otherstem" ? detectAmong(base, ["pad", "leadsynth", "strings", "brass"]) : part.type;
+        const prev = prevBatch.find(c => c.type === t);
+        made.push({
+          id: `${batch}-${t}`, name: "", type: t, detected: "sound", t: Date.now(), seconds: res.seconds, bands: res.bands, ...base,
+          lowMonoOk: p.lowMonoOk, loudness: Math.round(res.loudness * 10) / 10, truePeak: Math.round(p.truePeak * 10) / 10,
+          from: "mix", picked: part.label, ...(part.unsure?.length ? { unsure: part.unsure } : {}), batch, mixRef,
+          ...(prev ? { before: (({ before: _b, id: _i, ...rest }) => { void _b; void _i; return rest; })(prev) } : {}),
+        });
+      }
+      if (!made.length) throw new Error("No instruments could be pulled out of that — play a part of the song where several instruments play.");
+      onCaptures([...captures.filter(c => !c.batch), ...made]);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setWork(null); }
+  };
+
   const finish = async () => {
     if (finishing.current) return;
     finishing.current = true;
-    const picking = mode === "mix";
-    const raw = an.stopCapture();
-    const rec = picking ? await an.takeRecording() : null;
-    let res = raw;
-    let picked: string | undefined, unsure: BandKey[] | undefined;
-    if (picking) {
-      if (!raw || !rec) { setErr("Too little audio — play at least 8 seconds of the song where the instrument plays."); return; }
-      const t = type as InstrumentId;
-      try {
-        setWork({ stage: "separate", pct: 0, text: "Starting…" });
-        const { pickOut } = await import("@/intelligence/compare/pickOut");
-        const out = await pickOut(t, rec.left, rec.right, rec.sr, setWork);
-        res = await an.measureAudio(out.left, out.right, out.sr);
-        picked = out.label + (out.hits ? ` (${out.hits} hits)` : ""); unsure = out.unsure;
-        if (!res) throw new Error("Too little of it in what you played — play a part where it's clearly there.");
-      } catch (e) { setWork(null); setErr(e instanceof Error ? e.message : String(e)); return; }
-      setWork(null);
-    }
+    if (mode === "mix") return finishMix();
+    const res = an.stopCapture();
     if (!res) { setErr("Too little audio — solo the instrument in your DAW, press play, and capture at least 3 seconds."); return; }
     const p = res.profile;
     const base = { share: p.bands, crest: Math.round(p.crest * 10) / 10, width: Math.round(Math.max(-60, p.width) * 10) / 10 };
@@ -237,31 +261,37 @@ export function InstrumentCheck({ an, st, genre, session, captures, onCaptures }
     const c: InstrumentCapture = {
       id: prev?.id ?? `${Date.now()}`, name: name.trim(), type: det ? det.type : (type as InstrumentId), detected: det ? det.by : "manual",
       t: Date.now(), seconds: res.seconds, bands: res.bands, ...base, lowMonoOk: p.lowMonoOk, loudness: Math.round(res.loudness * 10) / 10, truePeak: Math.round(p.truePeak * 10) / 10,
-      notSolo: picking ? undefined : soloCheck({ bands: res.bands, loudness: res.loudness }, mix)?.notSolo || undefined,
-      from: picking ? "mix" : "solo", ...(picked ? { picked } : {}), ...(unsure?.length ? { unsure } : {}),
+      notSolo: soloCheck({ bands: res.bands, loudness: res.loudness }, mix)?.notSolo || undefined, from: "solo",
       ...(prev ? { before: (({ before: _b, id: _i, ...rest }) => { void _b; void _i; return rest; })(prev) } : {}),
     };
     onCaptures(prev ? captures.map(x => (x.id === prev.id ? c : x)) : [...captures, c]);
     setRedo(null); setName("");
-    if (c.notSolo) setErr("That sounded like your whole mix, not one instrument — solo just that track in your DAW and capture again.");
+    if (c.notSolo) setErr("That sounded like your whole mix, not one instrument — solo just that track in your DAW and capture again, or use \"Whole mix — every instrument\".");
   };
   // stop on its own after 20 s of audio
   useEffect(() => { if (cap?.active && cap.seconds >= 20) void finish(); }); // eslint-disable-line react-hooks/set-state-in-effect
 
-  const pairs = useMemo(() => maskingPairs(captures), [captures]);
+  const batchCaps = useMemo(() => captures.filter(c => c.batch).sort((a, b) => BAND_ORDER.indexOf(a.type) - BAND_ORDER.indexOf(b.type)), [captures]);
+  const soloCaps = useMemo(() => captures.filter(c => !c.batch), [captures]);
+  const pairs = useMemo(() => maskingPairs(soloCaps), [soloCaps]);
   const field = "w-full px-3 py-2 rounded-lg border text-sm";
   const fs = { borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" };
+  const minSec = mode === "mix" ? 8 : 3;
+  const card1 = (c: InstrumentCapture) => (
+    <InstrumentCard key={c.id} c={c} genre={genre} mix={c.mixRef ?? mix} busy={!!cap || !!work} folded={!!c.batch || soloCaps.length > 2} onAgain={() => begin(c)} onDelete={() => onCaptures(captures.filter(x => x.id !== c.id))}
+      onType={t => onCaptures(captures.map(x => (x.id === c.id ? { ...x, type: t, detected: "manual" } : x)))} />
+  );
 
   return (
     <div className="flex flex-col gap-4">
       <section className="rounded-2xl p-4 sm:p-5" style={{ ...card, borderColor: `${LIVE}66` }}>
         <h2 className="text-base font-bold flex items-center gap-2"><Mic2 size={16} style={{ color: LIVE }} />Instrument check</h2>
         <p className="text-xs mt-1 mb-3" style={{ color: "var(--text-muted)" }}>
-          Measure one instrument: whether it&rsquo;s a good sound for the job, what it&rsquo;s lacking or overpowering, and how it sits in the full mix.
+          Is each instrument a good sound for the job, what is it lacking or overpowering, and how does it sit in the full mix — band by band, with the fix.
         </p>
         <div className="grid sm:grid-cols-2 gap-2 mb-3" role="radiogroup" aria-label="How to capture">
-          {([["solo", Mic2, "Solo it in your DAW", "Exact. Solo the track (S in Pro Tools), press Capture, play 5–15 s."],
-             ["mix", Wand2, "Pick it out of the full mix", "No soloing. Choose the instrument, play 10–20 s of the full song — the stem engine pulls it out on this computer. Close, not exact."]] as const).map(([m, Icon, t, d]) => (
+          {([["mix", Wand2, "Whole mix — every instrument", "No soloing. Play 10–20 s of the busiest part of the song; every instrument is pulled out on this computer and judged band by band. Close, not exact."],
+             ["solo", Mic2, "One instrument, soloed in your DAW", "Exact. Solo the track (S in Pro Tools), press Capture, play 5–15 s."]] as const).map(([m, Icon, t, d]) => (
             <button key={m} role="radio" aria-checked={mode === m} disabled={!!cap || !!work || (m === "mix" && !an.canRecord && st.status !== "idle")} onClick={() => setMode(m)}
               className="text-left rounded-xl px-3 py-2 border disabled:opacity-50" style={{ borderColor: mode === m ? LIVE : "var(--border)", background: mode === m ? `${LIVE}14` : "var(--card)" }}>
               <span className="text-sm font-semibold flex items-center gap-1.5" style={{ color: mode === m ? LIVE : "var(--text)" }}><Icon size={14} />{t}</span>
@@ -269,38 +299,53 @@ export function InstrumentCheck({ an, st, genre, session, captures, onCaptures }
             </button>
           ))}
         </div>
-        <p className="text-[11px] mb-3 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5" style={{ background: "#F59E0B14", color: "#F59E0B" }}><Info size={12} className="mt-0.5 shrink-0" />While this tab is open the whole-song map is paused, so soloed parts don&rsquo;t overwrite it. Un-solo before you go back.</p>
-        <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
-          <label className="text-xs" style={{ color: "var(--text-muted)" }}>Track name in your DAW (optional — helps detection)
-            <input value={name} onChange={e => setName(e.target.value)} disabled={!!cap} placeholder="e.g. Kick, 808, Lead Vox" className={`${field} mt-1`} style={fs} />
-          </label>
-          <label className="text-xs" style={{ color: "var(--text-muted)" }}>Instrument
-            <select value={type} onChange={e => setType(e.target.value as InstrumentId | "auto")} disabled={!!cap} className={`${field} mt-1`} style={fs}>
-              {mode === "solo" && <option value="auto">Detect automatically</option>}
-              {mode === "mix" && type === "auto" && <option value="auto" disabled>Choose the instrument…</option>}
-              {INSTRUMENTS.map(i => <option key={i.id} value={i.id}>{i.label}</option>)}
-            </select>
-          </label>
-          {!cap
-            ? <button onClick={() => begin()} disabled={(st.status !== "listening" && st.status !== "silent") || !!work || (mode === "mix" && type === "auto")} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-40" style={{ background: LIVE, color: "#032024" }}><Play size={14} />Capture</button>
-            : <button onClick={() => void finish()} disabled={cap.seconds < (mode === "mix" ? 8 : 3)} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-50" style={{ background: "#EF4444", color: "#fff" }}><Square size={13} />Stop &amp; analyse · {cap.seconds.toFixed(1)} s</button>}
-        </div>
-        {cap && <p className="text-xs mt-2" style={{ color: LIVE }}>Capturing{redo ? " again (after your fix)" : ""} — {mode === "mix" ? `play the full song where the ${instrumentById(type === "auto" ? "kick" : type).label.toLowerCase()} plays` : "play the soloed part"}. {cap.seconds < (mode === "mix" ? 8 : 3) ? `Need at least ${mode === "mix" ? 8 : 3} s of audio.` : "Stop any time; it stops itself at 20 s."}</p>}
-        {work && (
-          <div className="mt-2">
-            <p className="text-xs flex items-center gap-1.5" style={{ color: LIVE }}><Loader2 size={13} className="animate-spin" />{work.text}{work.pct > 0 && work.pct < 100 ? ` ${work.pct}%` : ""}</p>
-            <div className="h-1.5 rounded-full mt-1 overflow-hidden" style={{ background: "var(--border)" }}><div className="h-full rounded-full transition-all" style={{ width: `${work.stage === "measure" ? 100 : work.pct}%`, background: LIVE }} /></div>
+        <p className="text-[11px] mb-3 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5" style={{ background: "#F59E0B14", color: "#F59E0B" }}><Info size={12} className="mt-0.5 shrink-0" />While this tab is open the whole-song map is paused{mode === "solo" ? ", so soloed parts don't overwrite it. Un-solo before you go back." : "."}</p>
+        {mode === "solo" ? (
+          <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
+            <label className="text-xs" style={{ color: "var(--text-muted)" }}>Track name in your DAW (optional — helps detection)
+              <input value={name} onChange={e => setName(e.target.value)} disabled={!!cap} placeholder="e.g. Kick, 808, Lead Vox" className={`${field} mt-1`} style={fs} />
+            </label>
+            <label className="text-xs" style={{ color: "var(--text-muted)" }}>Instrument
+              <select value={type} onChange={e => setType(e.target.value as InstrumentId | "auto")} disabled={!!cap} className={`${field} mt-1`} style={fs}>
+                <option value="auto">Detect automatically</option>
+                {INSTRUMENTS.map(i => <option key={i.id} value={i.id}>{i.label}</option>)}
+              </select>
+            </label>
+            {!cap
+              ? <button onClick={() => begin()} disabled={(st.status !== "listening" && st.status !== "silent") || !!work} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-40" style={{ background: LIVE, color: "#032024" }}><Play size={14} />Capture</button>
+              : <button onClick={() => void finish()} disabled={cap.seconds < minSec} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-50" style={{ background: "#EF4444", color: "#fff" }}><Square size={13} />Stop &amp; analyse · {cap.seconds.toFixed(1)} s</button>}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            {!cap
+              ? <button onClick={() => begin()} disabled={(st.status !== "listening" && st.status !== "silent") || !!work} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-40" style={{ background: LIVE, color: "#032024" }}><Play size={14} />{batchCaps.length ? "Capture the whole mix again" : "Capture the whole mix"}</button>
+              : <button onClick={() => void finish()} disabled={cap.seconds < minSec} className="h-10 px-4 rounded-xl text-sm font-bold flex items-center gap-2 disabled:opacity-50" style={{ background: "#EF4444", color: "#fff" }}><Square size={13} />Stop &amp; break it down · {cap.seconds.toFixed(1)} s</button>}
+            {!cap && !work && <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>Every part — kick, snare, hi-hats, 808/bass, vocals, guitar, keys, synths — measured against this same mix. Nothing is uploaded.{batchCaps.length ? " Capturing again keeps the last one as \"before\"." : ""}</span>}
           </div>
         )}
-        {mode === "mix" && type !== "auto" && !cap && !work && <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>Will use the {PICK[type as InstrumentId].label}{PICK[type as InstrumentId].exact ? "" : " — a close reading, not as exact as soloing"}. Nothing is uploaded.</p>}
+        {cap && <p className="text-xs mt-2" style={{ color: LIVE }}>Capturing{redo ? " again (after your fix)" : ""} — {mode === "mix" ? "play the full song, ideally a part where everything plays" : "play the soloed part"}. {cap.seconds < minSec ? `Need at least ${minSec} s of audio.` : "Stop any time; it stops itself at 20 s."}</p>}
+        {work && (
+          <div className="mt-2">
+            <p className="text-xs flex items-center gap-1.5" style={{ color: LIVE }}><Loader2 size={13} className="animate-spin" />{work.text}{work.stage !== "measure" && work.pct > 0 && work.pct < 100 ? ` ${work.pct}%` : ""}</p>
+            <div className="h-1.5 rounded-full mt-1 overflow-hidden" style={{ background: "var(--border)" }}><div className="h-full rounded-full transition-all" style={{ width: `${work.pct}%`, background: LIVE }} /></div>
+          </div>
+        )}
         {err && <p className="text-xs mt-2 flex items-center gap-1.5" style={{ color: "#F87171" }}><AlertTriangle size={13} />{err}</p>}
-        {!mix && <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>Record the song map (Whole song) first to also see how each instrument sits in the full mix.</p>}
+        {mode === "solo" && !mix && <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>Record the song map (Whole song) first to also see how each instrument sits in the full mix.</p>}
       </section>
 
-      {captures.map(c => <InstrumentCard key={c.id} c={c} genre={genre} mix={mix} busy={!!cap} onAgain={() => begin(c)} onDelete={() => onCaptures(captures.filter(x => x.id !== c.id))}
-        onType={t => onCaptures(captures.map(x => (x.id === c.id ? { ...x, type: t, detected: "manual" } : x)))} />)}
+      {batchCaps.length > 0 && batchCaps[0].mixRef && (
+        <>
+          <BandByBand caps={batchCaps} genre={genre} mix={batchCaps[0].mixRef} when={batchCaps[0].t} />
+          <h3 className="text-sm font-bold mt-1 flex items-center gap-2"><Layers size={15} style={{ color: LIVE }} />Every instrument in the mix <span className="font-normal text-xs" style={{ color: "var(--text-muted)" }}>· low to high</span></h3>
+          {batchCaps.map(card1)}
+        </>
+      )}
 
-      {captures.length >= 2 && (
+      {soloCaps.length > 0 && <h3 className="text-sm font-bold mt-1 flex items-center gap-2"><Mic2 size={15} style={{ color: LIVE }} />Captured on their own</h3>}
+      {soloCaps.map(card1)}
+
+      {soloCaps.length >= 2 && (
         <section className="rounded-2xl p-4 sm:p-5" style={card}>
           <h3 className="text-base font-bold flex items-center gap-2 mb-2"><Swords size={16} style={{ color: "#F59E0B" }} />Who fights whom</h3>
           {pairs.length ? (
@@ -320,16 +365,139 @@ export function InstrumentCheck({ an, st, genre, session, captures, onCaptures }
   );
 }
 
-function InstrumentCard({ c, genre, mix, busy, onAgain, onDelete, onType }: {
-  c: InstrumentCapture; genre: string; mix: ReturnType<LiveAnalyser["mixBands"]>; busy: boolean; onAgain: () => void; onDelete: () => void; onType: (t: InstrumentId) => void;
+// low → high, so the parts read in the order of the bands they live in
+const BAND_ORDER: InstrumentId[] = ["sub808", "kick", "bass", "snare", "perc", "keys", "guitar", "leadvox", "bgvox", "pad", "strings", "brass", "leadsynth", "fx", "hats"];
+const PART_COL: Record<InstrumentId, string> = {
+  kick: "#F97316", sub808: "#EF4444", bass: "#F43F5E", snare: "#EAB308", hats: "#A3E635", perc: "#FACC15", leadvox: "#A78BFA", bgvox: "#C4B5FD",
+  keys: "#38BDF8", guitar: "#2DD4BF", pad: "#94A3B8", leadsynth: "#60A5FA", strings: "#34D399", brass: "#FB923C", fx: "#64748B",
+};
+
+const KIND: Record<FixKind, { t: string; c: string }> = {
+  cut: { t: "CUT", c: "#F59E0B" }, boost: { t: "BOOST", c: "#38BDF8" }, replace: { t: "REPLACE", c: "#EF4444" }, pan: { t: "WIDTH", c: "#A78BFA" },
+  level: { t: "FADER", c: "#EAB308" }, sidechain: { t: "SIDECHAIN", c: "#2DD4BF" }, add: { t: "ADD", c: "#22C55E" },
+};
+const SHORT: Record<BandKey, string> = { sub: "Sub", low: "Low", bass: "Bass", lowmid: "Lo-mid", mud: "Body", mid: "Mid", uppermid: "Up-mid", presence: "Presence", brilliance: "Brilliance", air: "Air" };
+const Kind = ({ k }: { k: FixKind }) => <span className="text-[9px] font-bold tracking-wide rounded px-1.5 py-0.5 shrink-0" style={{ background: `${KIND[k].c}22`, color: KIND[k].c }}>{KIND[k].t}</span>;
+
+/** The whole mix, band by band: what's off in the mix there, who causes it, the one move to make — worst first on top. */
+function BandByBand({ caps, genre, mix, when }: { caps: InstrumentCapture[]; genre: string; mix: NonNullable<InstrumentCapture["mixRef"]>; when: number }) {
+  const results = useMemo(() => caps.map(c => analyseInstrument(c, genre, mix)), [caps, genre, mix]);
+  const rows = useMemo(() => bandMap(caps, results, mix, genre), [caps, results, mix, genre]);
+  const todo = useMemo(() => fixList(rows), [rows]);
+  // open on the band that needs the most work
+  const [band, setBand] = useState<BandKey | null>(null);
+  const cur = rows.find(r => r.key === band) ?? rows.find(r => r.action?.severity === "high") ?? rows.find(r => r.action) ?? rows[0];
+  const label = (c: InstrumentCapture) => c.name || instrumentById(c.type).label;
+  const sev = { high: "#EF4444", medium: "#F59E0B", low: "#38BDF8" };
+  const okBands = rows.filter(r => r.mix.status === "good").length;
+  const mark = (p: BandPart) => p.status === "over" ? { t: `▲${f1(p.diff)}`, c: "#F59E0B", tip: "more than a typical one has here (dB)" }
+    : p.status === "lacking" ? { t: `▼${f1(p.diff)}`, c: "#38BDF8", tip: "less than a typical one has here (dB)" }
+    : p.status === "unsure" ? { t: "?", c: "var(--text-muted)", tip: "not judged — other drums playing at the same moment leak in here" }
+    : { t: "✓", c: "#22C55E", tip: p.home ? "right for this band — it's one of its jobs" : "fine here" };
+  const mixPill = (r: BandRow) => r.mix.status === "good"
+    ? <span className="text-[11px] font-semibold" style={{ color: "#22C55E" }}>✓ in standard</span>
+    : <span className="text-[11px] font-bold font-mono" style={{ color: r.mix.status === "over" ? "#F59E0B" : "#38BDF8" }}>{r.mix.status === "over" ? "▲ too much" : "▼ too little"} {f1(r.mix.off)} dB</span>;
+  return (
+    <section className="rounded-2xl p-4 sm:p-5" style={card}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h3 className="text-base font-bold flex items-center gap-2"><ListChecks size={16} style={{ color: LIVE }} />Whole mix · band by band</h3>
+        <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>{caps.length} instruments found · {mix.source} · {new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+      </div>
+      <p className="text-xs mt-1 mb-3" style={{ color: okBands === rows.length ? "#22C55E" : "var(--text-muted)" }}>
+        {okBands}/{rows.length} bands of the mix are in the {genre && genre !== "other" ? genre : "commercial"} standard{todo.length ? ` · ${todo.length} move${todo.length === 1 ? "" : "s"} to make, most important first` : " · nothing to fix"}.
+      </p>
+
+      {todo.length > 0 && (
+        <div className="rounded-xl p-3 mb-4" style={{ background: `${LIVE}10`, border: `1px solid ${LIVE}55` }}>
+          <p className="text-sm font-bold mb-2">Fix these first</p>
+          <ol className="flex flex-col gap-2">
+            {todo.map((x, i) => (
+              <li key={i} className="flex gap-2.5 items-start cursor-pointer" onClick={() => setBand(rows.find(r => r.label === x.band)?.key ?? null)} title="Open this band below">
+                <span className="w-5 h-5 rounded-full grid place-items-center text-[11px] font-bold shrink-0" style={{ background: sev[x.severity], color: "#fff" }}>{i + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm flex flex-wrap items-center gap-1.5"><Kind k={x.kind} /><b>{x.who}</b><span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>{x.band} · {x.range}</span></p>
+                  <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>{x.title}</p>
+                  <p className="text-xs mt-0.5"><span style={{ color: LIVE }}>Do:</span> {x.fix}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-x-3 gap-y-1 mb-2">
+        {caps.map(c => <span key={c.id} className="text-[11px] flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: PART_COL[c.type] }} />{label(c)}</span>)}
+      </div>
+      {/* one tab per band: the status shows on the tab, the details only for the band you open */}
+      <div className="grid grid-cols-5 sm:grid-cols-10 gap-1" role="tablist" aria-label="Frequency bands">
+        {rows.map(r => {
+          const on = r.key === cur.key, col = r.mix.status === "good" ? "#22C55E" : r.mix.status === "over" ? "#F59E0B" : "#38BDF8";
+          return (
+            <button key={r.key} role="tab" aria-selected={on} onClick={() => setBand(r.key)} title={`${r.label} (${r.range})`}
+              className="rounded-lg px-1 py-1.5 text-center border relative" style={{ borderColor: on ? LIVE : "var(--border)", background: on ? `${LIVE}1A` : "var(--card)" }}>
+              {r.action && <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full" style={{ background: sev[r.action.severity] }} />}
+              <span className="block text-[11px] font-semibold truncate" style={{ color: on ? LIVE : "var(--text)" }}>{SHORT[r.key]}</span>
+              <span className="block text-[10px] font-mono" style={{ color: col }}>{r.mix.status === "good" ? "✓" : `${r.mix.status === "over" ? "▲" : "▼"}${Math.abs(r.mix.off).toFixed(1)}`}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="rounded-xl p-3 mt-2" style={{ background: "var(--card)", borderLeft: `3px solid ${cur.action ? sev[cur.action.severity] : cur.mix.status === "good" ? "#22C55E" : "#F59E0B"}` }} role="tabpanel">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 mb-2">
+          <p className="text-sm font-bold">{cur.label} <span className="text-[11px] font-mono font-normal" style={{ color: "var(--text-muted)" }}>{cur.range}</span></p>
+          {mixPill(cur)}
+        </div>
+        <div className="h-3 rounded-full overflow-hidden flex" style={{ background: "var(--border)" }} role="img" aria-label={`${cur.label}: ${cur.parts.map(p => `${p.name} ${p.share}%`).join(", ") || "nothing"}`}>
+          {cur.parts.map(p => <span key={p.id} title={`${p.name}: ${p.share}% of the mix here`} style={{ width: `${Math.min(100, p.share)}%`, background: PART_COL[p.type] }} />)}
+        </div>
+        {cur.action && (
+          <div className="mt-2.5 text-sm flex gap-1.5 items-start">
+            <Kind k={cur.action.kind} />
+            <span><b>{cur.action.who}</b>: {cur.action.title}.<br /><span style={{ color: LIVE }}>Do:</span> {cur.action.fix}</span>
+          </div>
+        )}
+        <p className="text-xs font-semibold mt-3 mb-1">Who plays here</p>
+        {cur.parts.length ? (
+          <ul className="flex flex-col gap-1">
+            {cur.parts.map(p => { const m = mark(p), role = instrumentById(p.type).role[cur.key]; return (
+              <li key={p.id} className="text-xs grid grid-cols-[auto_1fr_auto] gap-2 items-center">
+                <span className="w-2.5 h-2.5 rounded-sm" style={{ background: PART_COL[p.type] }} />
+                <span className="min-w-0"><b style={{ color: p.home ? LIVE : "var(--text)" }}>{p.name}</b> <span style={{ color: "var(--text-muted)" }}>· {p.share}% of the mix here · {role ? `its ${role}` : p.home ? "one of its jobs" : "not its job"} · {m.tip}</span></span>
+                <span className="font-mono font-semibold" style={{ color: m.c }}>{m.t}</span>
+              </li>); })}
+          </ul>
+        ) : <p className="text-xs" style={{ color: "var(--text-muted)" }}>Nothing much here.</p>}
+        {cur.notes.length > 0 && (
+          <>
+            <p className="text-xs font-semibold mt-3 mb-1">Also in this band</p>
+            <ul className="flex flex-col gap-1.5">
+              {cur.notes.map((n, i) => (
+                <li key={i} className="text-xs flex gap-1.5 items-start">
+                  <Kind k={n.kind} />
+                  <span><b>{n.who}</b>: {n.title}. <span style={{ color: LIVE }}>Do:</span> {n.fix}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function InstrumentCard({ c, genre, mix, busy, onAgain, onDelete, onType, folded = false }: {
+  c: InstrumentCapture; genre: string; mix: ReturnType<LiveAnalyser["mixBands"]>; busy: boolean; onAgain: () => void; onDelete: () => void; onType: (t: InstrumentId) => void; folded?: boolean;
 }) {
+  const [open, setOpen] = useState(!folded);
   const r = analyseInstrument(c, genre, mix);
   const before = c.before ? analyseInstrument({ ...c.before, id: c.id }, genre, mix) : null;
   const sev = { high: "#EF4444", medium: "#F59E0B", low: "#38BDF8" };
+  const top = r.issues[0];
   return (
-    <section className="rounded-2xl p-4 sm:p-5" style={card}>
+    <section className={`rounded-2xl ${open ? "p-4 sm:p-5" : "px-4 py-3"}`} style={card}>
       <div className="flex flex-wrap items-start gap-4">
-        {r.solo?.notSolo
+        {!open ? <div className="w-12 h-12 shrink-0 rounded-full grid place-items-center text-sm font-bold font-mono" style={{ border: `4px solid ${r.solo?.notSolo ? "#F59E0B" : scoreColor(r.score)}`, color: r.solo?.notSolo ? "#F59E0B" : scoreColor(r.score) }}>{r.solo?.notSolo ? "?" : r.score.toFixed(1)}</div>
+        : r.solo?.notSolo
           ? <div className="w-20 h-20 shrink-0 rounded-full grid place-items-center text-2xl font-bold" style={{ border: "10px solid #F59E0B55", color: "#F59E0B" }} aria-label="Can't rate">?</div>
           : <Ring value={r.score} small />}
         <div className="min-w-0 flex-1">
@@ -342,16 +510,19 @@ function InstrumentCard({ c, genre, mix, busy, onAgain, onDelete, onType }: {
           </div>
           <p className="text-sm font-semibold mt-0.5" style={{ color: scoreColor(r.score) }}>{r.verdict}</p>
           {before && !r.solo?.notSolo && !before.solo?.notSolo && <p className="text-xs font-mono mt-0.5"><span style={{ color: "var(--text-muted)" }}>before your fix {before.score.toFixed(1)} → </span><b style={{ color: scoreColor(r.score) }}>{r.score.toFixed(1)}</b> <span style={{ color: r.score >= before.score ? "#22C55E" : "#F87171" }}>{f1(r.score - before.score)}</span></p>}
-          <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>
+          {!open && top && <p className="text-xs mt-1 truncate"><span style={{ color: sev[top.severity] }}>●</span> {top.title}{r.issues.length > 1 ? <span style={{ color: "var(--text-muted)" }}> · +{r.issues.length - 1} more</span> : null}</p>}
+          <p className={`text-xs mt-1 ${open ? "" : "hidden sm:block"}`} style={{ color: "var(--text-muted)" }}>
             Attack {c.crest.toFixed(1)} dB · {c.width <= -40 ? "mono" : `width ${c.width.toFixed(1)} dB`}{r.levelVsMix != null ? ` · ${r.levelVsMix > 0 ? "+" : ""}${r.levelVsMix} dB vs the mix (usual ≈ ${r.levelTarget} dB)` : ""}
           </p>
         </div>
         <div className="flex gap-1.5">
+          <button onClick={() => setOpen(o => !o)} aria-expanded={open} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text)" }}>{open ? "Hide details" : "Details"}<ChevronRight size={12} style={{ transform: open ? "rotate(90deg)" : "none" }} /></button>
           <button onClick={onAgain} disabled={busy} className="h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40" style={{ borderColor: LIVE, color: LIVE }} title="After you change something, capture it again to compare"><RotateCcw size={12} />Capture again</button>
           <button onClick={onDelete} className="h-8 w-8 rounded-lg border grid place-items-center" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }} aria-label="Remove"><Trash2 size={13} /></button>
         </div>
       </div>
 
+      {open && <>
       {r.solo?.notSolo && (
         <p className="mt-3 text-xs flex items-start gap-1.5 rounded-lg px-3 py-2" style={{ background: "#F59E0B14", color: "#F59E0B" }}>
           <AlertTriangle size={13} className="mt-0.5 shrink-0" />The tone chart and fixes are hidden: they would describe your whole mix, not this {r.def.label.toLowerCase()}.
@@ -398,6 +569,7 @@ function InstrumentCard({ c, genre, mix, busy, onAgain, onDelete, onType }: {
           </ul>
         </div>
       </div>
+      </>}
     </section>
   );
 }
