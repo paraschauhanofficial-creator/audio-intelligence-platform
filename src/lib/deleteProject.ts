@@ -31,6 +31,8 @@ export async function deleteProjectCompletely(projectId: string): Promise<{ remo
   }
   // DAW session backup kept in this browser
   try { window.localStorage.removeItem(`nokashi-daw-v1:${projectId}`); } catch { /* */ }
+  // Vocal Surgeon "where you left off" (corrected takes kept in this browser)
+  try { const { forgetWork } = await import("@/intelligence/vocal/workcache"); await forgetWork(projectId); } catch { /* */ }
 
   return { removedFiles: data.removedFiles ?? paths.length };
 }

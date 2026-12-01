@@ -37,6 +37,7 @@ import { TimingEditor, PitchEditor, clampView, ROSE, GOOD, WARN, BAD, ORIG, GUID
 import { DropCard, Slider, Chips, Card, Stepper, BeforeAfter, OffsetHistogram, Legend, fmtTime, fmtMs, pct, scoreCol, type Loaded } from "@/components/vocal/parts";
 import { VocalPlayer, type Layer } from "@/components/vocal/player";
 import { trackEngine } from "@/lib/engineTelemetry";
+import { loadWork, saveWork, packBuffer, unpackBuffer, stableKey, type PackedBuffer } from "@/intelligence/vocal/workcache";
 
 const STORE = "nokashi-vocal-surgeon-v2";
 const COI_FLAG = "nokashi-vocal-coi-reload";
@@ -70,6 +71,35 @@ async function decode(file: File, sr?: number): Promise<AudioBuffer> {
   const ctx = new AudioContext();
   try { return await ctx.decodeAudioData(await file.arrayBuffer()); } finally { ctx.close(); }
 }
+
+// ── where you left off: kept in this browser (see intelligence/vocal/workcache.ts) ──
+type PackedSong = Omit<SongContext, "refVocal">; // the singer's audio is rebuilt from refVocalBlob
+interface PackedTake {
+  tplan: TimingPlan | null; anchors: Anchor[]; timed: PackedBuffer | null; tAfter: TimingStats | null; tDirty: boolean;
+  pplan: PitchPlan | null; notes: Note[]; pSrc: "timed" | "buf" | null; tuned: PackedBuffer | null; afterTrack: PitchTrack | null; pAfter: PitchStats | null; pDirty: boolean;
+}
+const packTake = (t: Take): PackedTake => ({
+  tplan: t.tplan, anchors: t.anchors, timed: packBuffer(t.timed), tAfter: t.tAfter, tDirty: t.tDirty,
+  pplan: t.pplan, notes: t.notes, pSrc: !t.pSrc ? null : t.pSrc === t.timed ? "timed" : t.pSrc === t.buf ? "buf" : null,
+  tuned: packBuffer(t.tuned), afterTrack: t.afterTrack, pAfter: t.pAfter, pDirty: t.pDirty,
+});
+function unpackTake(t: Take, p: PackedTake): Partial<Take> {
+  const timed = unpackBuffer(p.timed);
+  const pSrc = p.pSrc === "timed" ? timed : p.pSrc === "buf" ? t.buf : null;
+  return {
+    tplan: p.tplan, anchors: p.anchors, timed, tAfter: p.tAfter, tDirty: p.tDirty,
+    pplan: p.pSrc === null && p.pplan ? null : p.pplan, notes: p.pSrc === null && p.pplan ? [] : p.notes, pSrc,
+    tuned: unpackBuffer(p.tuned), afterTrack: p.afterTrack, pAfter: p.pAfter, pDirty: p.pDirty,
+    status: "done", error: undefined, savedEdits: undefined,
+  };
+}
+/** What a take's finished work was made from: its saved settings + hand edits + file. */
+const takeSigOf = (entry: Omit<SavedTake, "file">, path: string | undefined) => stableKey({ s: { ...entry, moves: entry.moves ?? [] }, f: path ?? null });
+/** The parts of a take that make up its finished work (compared by identity) + its signature last. */
+const workRefs = (t: Take, sig: string): unknown[] => [t.tplan, t.anchors, t.timed, t.tAfter, t.tDirty, t.pplan, t.notes, t.pSrc, t.tuned, t.afterTrack, t.pAfter, t.pDirty, sig];
+/** What the song analysis was made from. */
+const songSigOf = (o: { refHasSinger: boolean; bpmText: string; manualKey: { tonic: number; scale: ScaleId } | null; ref?: string; guide?: string; takes: [string, Role, string | undefined][] }) =>
+  stableKey({ ...o, takes: [...o.takes].sort((a, b) => (a[0] < b[0] ? -1 : 1)) }); // take order on screen doesn't matter
 
 export default function VocalSurgeonPage() {
   const router = useRouter();
@@ -109,6 +139,10 @@ export default function VocalSurgeonPage() {
   const [stale, setStale] = useState<string[]>([]); // saved files replaced or removed since the last save
   const pendingFix = useRef(false);
   const [restoring, setRestoring] = useState(false);
+  const [restoreTodo, setRestoreTodo] = useState(0);
+  // what was last written to this device's work cache, per take (object identities + signature)
+  const workSent = useRef(new Map<string, unknown[]>());
+  const songSent = useRef<SongContext | null>(null);
   const [secMode, setSecMode] = useState(false);
   const [section, setSection] = useState<{ a: number; b: number } | null>(null);
   const [pendingMs, setPendingMs] = useState(0);
@@ -270,12 +304,13 @@ export default function VocalSurgeonPage() {
   // ── save / open (Supabase, cache-first) ──
   const sessionState = () => ({
     refHasSinger, bpmText, manualKey, refLane: lane ?? "auto",
-    takes: takes.map(t => ({
+    takes: takes.map(takeState),
+  });
+  const takeState = (t: Take): Omit<SavedTake, "file"> => ({
       id: t.id, name: t.name, role: t.role, timingRef: t.timingRef, pitchMode: t.pitchMode, tset: t.tset, autoSlip: t.autoSlip, tune: t.tune, pFromTimed: t.pFromTimed,
       anchorEdits: t.savedEdits && !t.tplan ? t.savedEdits.anchors : t.anchors.filter(a => a.manual).map(a => ({ src: +a.src.toFixed(4), target: +a.target.toFixed(4), enabled: a.enabled })),
       noteEdits: t.savedEdits && !t.pplan ? t.savedEdits.notes : t.pplan ? t.notes.filter(n => n.shift || n.bypass || n.amount != null).map(n => ({ time: +t.pplan!.track.times[n.start].toFixed(3), shift: n.shift, amount: n.amount, bypass: n.bypass })) : [],
       fixed: !!finalOf(t) || !!t.savedEdits, moves: t.moves,
-    })),
   });
   const blobList = () => [
     ...(reference ? [{ id: "reference", blob: reference.file as Blob, name: reference.name }] : []),
@@ -339,17 +374,42 @@ export default function VocalSurgeonPage() {
       if (st.guide) files.guide = st.guide;
       if (st.refVocal) files.refvocal = st.refVocal;
       for (const t of st.takes) files[`take:${t.id}`] = t.file;
+      // where you left off on this device: the song analysis and each take's finished work
+      let cachedSong: SongContext | null = null, reused = 0;
+      setBusy({ label: "Picking up where you left off…", pct: 1 });
+      const work = await loadWork<PackedSong, PackedTake>(id);
+      const sSig = songSigOf({ refHasSinger: st.refHasSinger, bpmText: st.bpmText, manualKey: st.manualKey, ref: st.reference?.path, guide: st.guide?.path, takes: st.takes.map(t => [t.id, t.role, t.file.path]) });
+      if (work.meta?.song && work.meta.songSig === sSig) {
+        const ps = work.meta.song;
+        let refVocal: AudioBuffer | null = null;
+        if (ps.refVocalBlob) { try { refVocal = await new OfflineAudioContext(1, 1, ps.sr).decodeAudioData(await ps.refVocalBlob.arrayBuffer()); } catch { refVocal = null; } }
+        if (!ps.refVocalBlob || refVocal) {
+          cachedSong = { ...ps, refVocal };
+          for (let i = 0; i < restored.length; i++) {
+            const r = restored[i], entry = st.takes.find(x => x.id === r.id), w = work.takes.find(x => x.takeId === r.id);
+            if (!entry || !w) continue;
+            const { file: _f, ...rest } = entry; void _f;
+            if (w.sig !== takeSigOf(rest, entry.file.path)) continue;
+            restored[i] = { ...r, ...unpackTake(r, w.data) };
+            reused++;
+          }
+        }
+      }
       setTakes(restored.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])); setSelId(restored[0]?.id ?? null);
       setReference(ref); setGuide(gd); setRefHasSinger(st.refHasSinger); setBpmText(st.bpmText); setManualKey(st.manualKey);
       setLane(st.refLane && st.refLane !== "auto" ? (st.refLane as LaneKind) : null);
       setSavedRefVocal(st.refVocal ? blobs[st.refVocal.path] : null);
-      if (ref && st.refVocal) void rememberReferenceVocal(ref.file, blobs[st.refVocal.path]); setSong(null); setWithRef(!!ref);
+      if (ref && st.refVocal) void rememberReferenceVocal(ref.file, blobs[st.refVocal.path]); setSong(cachedSong); setWithRef(!!ref);
       setProjectId(id); setProjectName(p.name); setSavedFiles(files); setStale([]); setSavedSig(null);
       const span = Math.min(window.innerWidth < 640 ? 5 : 10, restored[0]?.buf.duration ?? 8); setTView({ start: 0, span }); setPView({ start: 0, span });
       if (new URLSearchParams(window.location.search).get("project") !== id) window.history.replaceState(null, "", `?project=${id}`);
-      // always re-make the corrected takes on open (the fixed audio isn't stored), with the hand edits re-applied
-      pendingFix.current = restored.length > 0; setRestoring(restored.length > 0);
-      if (!restored.length) setSavedSig("restore");
+      // re-make only the takes whose finished work isn't on this device (or changed elsewhere), hand edits re-applied
+      const todo = restored.length - reused;
+      workSent.current.clear();
+      for (const t of restored) if (t.status === "done") workSent.current.set(t.id, workRefs(t, takeSigOf(takeState(t), files[`take:${t.id}`]?.path)));
+      songSent.current = cachedSong;
+      pendingFix.current = todo > 0; setRestoring(todo > 0); setRestoreTodo(todo);
+      if (!todo) setSavedSig("restore");
     } catch (e) { setError(`Couldn't open the project: ${errMsg(e)}`); } finally { setBusy(null); }
   };
   const showSaved = async () => { setOpenMenu(o => !o); if (!savedList) setSavedList(await listVocalProjects()); };
@@ -409,13 +469,14 @@ export default function VocalSurgeonPage() {
     return out;
   };
 
-  const fixAll = async () => {
+  const fixAll = async (onlyPending = false) => {
     setError(""); stop();
     try {
       const s = await ensureSong();
       const order = [...takes].sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
       let leadTimed: AudioBuffer | null = null;
       for (const t of order) {
+        if (onlyPending && t.status === "done") { if (t.role === "lead" && !leadTimed) leadTimed = finalOf(t); continue; } // picked up from this device
         patch(t.id, { status: "working" });
         try {
           const p = await processTake(t, s, leadTimed);
@@ -429,8 +490,31 @@ export default function VocalSurgeonPage() {
   useEffect(() => {
     if (!pendingFix.current || !takes.length || busy) return;
     pendingFix.current = false;
-    void fixAll().then(() => { setSavedSig("restore"); setRestoring(false); });
+    void fixAll(true).then(() => { setSavedSig("restore"); setRestoring(false); });
   });
+  // keep "where you left off" on this device: the song analysis + each finished take (changed ones only)
+  useEffect(() => {
+    if (!projectId || restoring || busy || !song || takes.some(t => t.status === "working")) return;
+    const pid = projectId;
+    const id = setTimeout(() => {
+      const changed: { takeId: string; sig: string; data: PackedTake }[] = [];
+      for (const t of takes) {
+        if (t.status !== "done") continue;
+        const refs = workRefs(t, takeSigOf(takeState(t), savedFiles[`take:${t.id}`]?.path));
+        const prev = workSent.current.get(t.id);
+        if (prev && prev.length === refs.length && prev.every((v, i) => v === refs[i])) continue;
+        changed.push({ takeId: t.id, sig: refs[refs.length - 1] as string, data: packTake(t) });
+        workSent.current.set(t.id, refs);
+      }
+      const songChanged = songSent.current !== song;
+      if (!changed.length && !songChanged) return;
+      songSent.current = song;
+      const sSig = songSigOf({ refHasSinger, bpmText, manualKey, ref: savedFiles.reference?.path, guide: savedFiles.guide?.path, takes: takes.map(t => [t.id, t.role, savedFiles[`take:${t.id}`]?.path]) });
+      const { refVocal: _rv, ...ps } = song; void _rv;
+      void saveWork<PackedSong, PackedTake>(pid, sSig, songChanged ? ps : undefined, changed, takes.map(t => t.id));
+    }, 1500);
+    return () => clearTimeout(id);
+  }, [projectId, restoring, busy, song, takes, savedFiles, refHasSinger, bpmText, manualKey]);
   // a saved project keeps itself saved: edits and settings auto-save (a small database update, no uploads)
   // the separated reference singer is uploaded automatically too, so it never has to be separated again
   const onlyDerivedMissing = blobList().every(b => savedFiles[b.id] || b.id === "refvocal");
@@ -730,7 +814,7 @@ export default function VocalSurgeonPage() {
           <div className="flex flex-wrap items-center gap-2 mb-3">
             <h2 className="text-lg font-bold mr-auto">2 · Vocals{takes.length ? ` (${takes.length})` : ""}</h2>
             {takes.length > 0 && (
-              <button onClick={fixAll} disabled={working} className="flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm disabled:opacity-50" style={{ backgroundColor: ROSE, color: "#fff" }}>
+              <button onClick={() => void fixAll()} disabled={working} className="flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm disabled:opacity-50" style={{ backgroundColor: ROSE, color: "#fff" }}>
                 {working ? <Loader2 size={16} className="animate-spin" /> : <Wand2 size={16} />}
                 {doneCount ? "Fix all again" : takes.length > 1 ? `Fix all ${takes.length} takes` : "Fix this take"}
               </button>
@@ -793,7 +877,7 @@ export default function VocalSurgeonPage() {
         )}
         {restoring && (
           <p className="mb-4 text-xs rounded-xl px-3 py-2" style={{ backgroundColor: `${ROSE}14`, color: "var(--text)" }}>
-            Restoring your saved session — the engines are re-making the corrected takes with your hand edits. This takes a few seconds per take.
+            Restoring your saved session — {restoreTodo < takes.length ? `${takes.length - restoreTodo} take${takes.length - restoreTodo === 1 ? "" : "s"} picked up from this computer; ` : ""}the engines are re-making {restoreTodo === 1 ? "1 take" : `${restoreTodo} takes`} with your hand edits{restoreTodo < takes.length ? " (changed since, or new on this computer)" : ""}. This takes a few seconds per take.
           </p>
         )}
         {error && <p className="mb-4 text-sm" style={{ color: BAD }} role="alert">{error}</p>}
