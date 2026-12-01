@@ -92,6 +92,10 @@ export interface InstrumentCapture {
   lowMonoOk: boolean;
   loudness: number;           // LUFS while soloed
   truePeak: number;
+  notSolo?: boolean;          // measured as the whole mix (nothing was soloed) — left out of steps and clashes
+  from?: "solo" | "mix";      // solo = soloed in the DAW; mix = picked out of the full mix in the browser
+  picked?: string;            // how it was picked out (e.g. "drum stem, kick hits only")
+  unsure?: BandKey[];         // bands other parts leak into when picked out of the mix — not judged
   before?: Omit<InstrumentCapture, "before" | "id">; // the previous capture of the same part (after a fix)
 }
 
@@ -154,10 +158,11 @@ function normalise(curve: Curve): Record<BandKey, number> {
   return out;
 }
 
-export interface BandVerdict { key: BandKey; label: string; range: string; mine: number; target: number; diff: number; status: "good" | "lacking" | "over"; home: boolean; clean: boolean }
+export interface BandVerdict { key: BandKey; label: string; range: string; mine: number; target: number; diff: number; status: "good" | "lacking" | "over" | "unsure"; home: boolean; clean: boolean }
 export interface InstrumentIssue { severity: "high" | "medium" | "low"; title: string; detail: string; fix: string }
 export interface InstrumentResult {
   def: InstrumentDef; hints: MixerSlotHints;
+  solo: SoloCheck | null;     // notSolo → the capture is the full mix; nothing else in the result means anything
   score: number; verdict: string;
   tone: BandVerdict[];
   levelVsMix: number | null; levelTarget: number;
@@ -165,6 +170,24 @@ export interface InstrumentResult {
   buried: { key: BandKey; label: string; range: string; share: number }[];
   issues: InstrumentIssue[];
   good: string[];
+}
+
+export interface SoloCheck { notSolo: boolean; shape: number; level: number }
+/**
+ * Was anything soloed? A soloed part has its own tone shape (a kick has almost
+ * nothing above 5 kHz, a vocal almost nothing below 100 Hz) and sits several dB
+ * under the mix. A capture whose band shape is within ~3 dB of the full mix and
+ * whose level is within 6 dB of it is the full mix, not one instrument.
+ */
+export function soloCheck(c: Pick<InstrumentCapture, "bands" | "loudness">, mix: MixBands | null): SoloCheck | null {
+  if (!mix) return null;
+  const keys = BANDS.map(b => b.key).filter(k => mix.bands[k] > -100 && c.bands[k] > -100);
+  if (keys.length < 6) return null;
+  const tot = (r: Record<BandKey, number>) => db(keys.reduce((s, k) => s + Math.pow(10, r[k] / 10), 0));
+  const ct = tot(c.bands), mt = tot(mix.bands);
+  const shape = Math.sqrt(keys.reduce((s, k) => s + Math.pow((c.bands[k] - ct) - (mix.bands[k] - mt), 2), 0) / keys.length);
+  const level = c.loudness - mix.loudness;
+  return { notSolo: shape < 3 && level > -6, shape: r1(shape), level: r1(level) };
 }
 
 /** Judge one captured instrument against its typical sound, the genre and the full mix. */
@@ -183,7 +206,7 @@ export function analyseInstrument(c: InstrumentCapture, genreId: string, mix: Mi
     const lowW: Partial<Record<BandKey, number>> = { sub: 0.8, low: 1, bass: 0.6 }, highW: Partial<Record<BandKey, number>> = { presence: 0.3, brilliance: 0.7, air: 1 };
     for (const b of BANDS) tgt[b.key] += (lowW[b.key] ?? 0) * g.master.lowTilt * 0.6 + (highW[b.key] ?? 0) * g.master.highTilt * 0.6;
     const keys = BANDS.map(b => b.key);
-    const align = (def.home.length ? def.home : keys);
+    const align = (def.home.length ? def.home : keys).filter(k => !c.unsure?.includes(k));
     const offs = align.map(k => c.share[k] - tgt[k]).sort((a, b) => a - b);
     const off = offs[offs.length >> 1];
     let sq = 0, n = 0;
@@ -192,12 +215,13 @@ export function analyseInstrument(c: InstrumentCapture, genreId: string, mix: Mi
       const home = def.home.includes(b.key), clean = def.clean.includes(b.key);
       // tolerance: tight where it must speak, loose where it barely plays, one-sided where it should stay clean
       const tol = home ? 3.5 : clean ? 5 : 4.5;
-      const status: BandVerdict["status"] = d > tol ? "over" : d < -tol && !clean && target > -30 ? "lacking" : "good";
+      const status: BandVerdict["status"] = c.unsure?.includes(b.key) ? "unsure" : d > tol ? "over" : d < -tol && !clean && target > -30 ? "lacking" : "good";
       tone.push({ key: b.key, label: b.label, range: RANGE[b.key], mine: r1(mine), target: r1(target), diff: r1(d), status, home, clean });
+      if (status === "unsure") continue;
       const ex = status === "good" ? 0 : Math.abs(d) - tol;
       sq += ex * ex * (home ? 1.4 : 1); n += home ? 1.4 : 1;
     }
-    toneScore = 10 * Math.exp(-Math.sqrt(sq / n) / 4.5);
+    toneScore = n ? 10 * Math.exp(-Math.sqrt(sq / n) / 4.5) : 10;
     const over = tone.filter(t => t.status === "over").sort((a, b) => b.diff - a.diff);
     const lack = tone.filter(t => t.status === "lacking" && t.home).sort((a, b) => a.diff - b.diff);
     for (const t of over.slice(0, 3)) {
@@ -263,6 +287,7 @@ export function analyseInstrument(c: InstrumentCapture, genreId: string, mix: Mi
         fix: `Fader ${f1(-d * 0.7)} dB to start, then judge by ear in context.` });
     }
     for (const b of BANDS) {
+      if (c.unsure?.includes(b.key)) continue;
       const s = Math.pow(10, (c.bands[b.key] - mix.bands[b.key]) / 10);
       if (!Number.isFinite(s) || mix.bands[b.key] < -100) continue;
       const share = Math.min(1, s);
@@ -274,10 +299,16 @@ export function analyseInstrument(c: InstrumentCapture, genreId: string, mix: Mi
     for (const x of buried.slice(0, 2)) issues.push({ severity: "medium", title: `Buried in ${x.label.toLowerCase()} (${x.range})`, detail: `Only ~${x.share}% of the mix's ${x.label.toLowerCase()} is this ${def.label.toLowerCase()}${def.role[x.key] ? ` — that's its ${def.role[x.key]}` : ""}; other parts are covering it.`, fix: `Cut 2–3 dB at ~${FREQ[x.key]} on the parts that fight it (see "Who fights whom"), or boost it there 2 dB.` });
   }
 
+  const solo = c.from === "mix" ? null : soloCheck(c, mix);
+  if (c.from !== "mix" && (solo?.notSolo || (c.notSolo && !solo))) {
+    const why = solo ? `Its tone shape is within ${solo.shape} dB of your full mix and it reads ${solo.level > 0 ? "+" : ""}${solo.level} dB against it — a soloed ${def.label.toLowerCase()} would look nothing like the mix and sit several dB under it.` : "When it was captured it matched your full mix.";
+    return { def, hints, solo: solo ?? { notSolo: true, shape: 0, level: 0 }, score: 0, verdict: "Can't judge — this capture is the whole mix", tone, levelVsMix, levelTarget: hints.levelVsMix, dominates: [], buried: [],
+      issues: [{ severity: "high", title: "Nothing was soloed", detail: why, fix: `In your DAW, solo only the ${def.label.toLowerCase()} track (Pro Tools: click its S button), check that only it plays, then press Capture again.` }], good: [] };
+  }
   const score = r1(0.55 * toneScore + 0.15 * dynScore + 0.15 * stScore + 0.15 * lvScore);
   const verdict = score >= 8.5 ? "Great sound for the job" : score >= 7 ? "Good — a couple of tweaks" : score >= 5 ? "Needs work" : "Wrong sound for the job — consider a different sample or patch";
   const rank = { high: 0, medium: 1, low: 2 };
-  return { def, hints, score, verdict, tone, levelVsMix, levelTarget: hints.levelVsMix, dominates, buried, issues: issues.sort((a, b) => rank[a.severity] - rank[b.severity]), good };
+  return { def, hints, solo, score, verdict, tone, levelVsMix, levelTarget: hints.levelVsMix, dominates, buried, issues: issues.sort((a, b) => rank[a.severity] - rank[b.severity]), good };
 }
 
 function hpfFor(def: InstrumentDef, hints: MixerSlotHints, key: BandKey): number {
@@ -287,10 +318,12 @@ function hpfFor(def: InstrumentDef, hints: MixerSlotHints, key: BandKey): number
 
 /** Pairs of instruments that both carry a lot in the same band, where at least one of them belongs there. */
 export function maskingPairs(caps: InstrumentCapture[]): { a: string; b: string; key: BandKey; label: string; range: string; fix: string }[] {
+  caps = caps.filter(c => !c.notSolo);
   const out: { a: string; b: string; key: BandKey; label: string; range: string; fix: string; w: number }[] = [];
   const name = (c: InstrumentCapture) => c.name || instrumentById(c.type).label;
   for (let i = 0; i < caps.length; i++) for (let j = i + 1; j < caps.length; j++) {
     const A = caps[i], B = caps[j], da = instrumentById(A.type), dbb = instrumentById(B.type);
+    if (A.type === B.type && name(A) === name(B)) continue; // the same part captured twice (e.g. soloed and picked out)
     for (const b of BANDS) {
       const la = A.bands[b.key], lb = B.bands[b.key];
       if (Math.abs(la - lb) > 6) continue;                // one clearly wins — no fight

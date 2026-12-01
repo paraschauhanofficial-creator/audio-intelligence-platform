@@ -70,6 +70,8 @@ interface Tick {
 
 /** Band powers for one tick (computed in the nk-live worklet). */
 interface Spec { bands: number[]; third: number[]; wMid: number[]; wSide: number[]; lowMid: number; lowSide: number; total: number; cNum: number }
+/** One message from the nk-live worklet (every 100 ms of audio). */
+interface TickMsg { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number; frame?: number; spec?: Spec }
 
 // a tick packed into a Float32Array row for the song map
 const NB = BANDS.length, NT = THIRD_OCTAVES.length, NW = WIDTH_BANDS.length, NE = 10;
@@ -166,6 +168,7 @@ export class LiveAnalyser {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private node: AudioWorkletNode | null = null;
+  private rec: AudioWorkletNode | null = null; // raw audio of an instrument capture (stays on this device)
   private aMid: AnalyserNode | null = null;
   private aSide: AnalyserNode | null = null;
   private fMid = new Float32Array(FFT / 2);
@@ -332,6 +335,10 @@ export class LiveAnalyser {
     // keep everything pulled by the graph, silently (never play the input back → no feedback)
     const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination);
     node.connect(mute); this.aMid.connect(mute); this.aSide.connect(mute);
+    try {
+      const rec = new AudioWorkletNode(ctx, "nk-rec", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit" });
+      src.connect(rec); rec.connect(mute); this.rec = rec;
+    } catch { this.rec = null; } // an old cached worklet file without nk-rec: picking out of the mix is unavailable
     this.prepareBins(ctx.sampleRate);
     // the spectrum is computed in the worklet, in step with each tick (see nk-live)
     node.port.postMessage({ t: "bins", N: FFT, binHz: this.binHz, bands: this.binsBands, third: this.binsThird, width: this.binsWidth, bin120: this.bin120 });
@@ -418,7 +425,70 @@ export class LiveAnalyser {
   setSongHold(on: boolean) { this.state = { ...this.state, songHold: on }; this.emit(); }
 
   /** Start measuring a soloed instrument. */
-  startCapture() { this.state = { ...this.state, capture: { active: true, since: Date.now(), seconds: 0 } }; this.emit(); }
+  startCapture(record = false) {
+    if (record) this.rec?.port.postMessage({ t: "rec", on: true, max: 30 });
+    this.state = { ...this.state, capture: { active: true, since: Date.now(), seconds: 0 } }; this.emit();
+  }
+
+  /** Can this connection keep the raw audio of a capture (needed to pick an instrument out of the mix)? */
+  get canRecord() { return !!this.rec; }
+
+  /** Stop recording and hand over the raw audio of the capture (null if nothing was recorded). */
+  takeRecording(): Promise<{ left: Float32Array; right: Float32Array; sr: number } | null> {
+    const rec = this.rec;
+    if (!rec) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const done = (v: { left: Float32Array; right: Float32Array; sr: number } | null) => { rec.port.removeEventListener("message", on); clearTimeout(to); resolve(v); };
+      const on = (e: MessageEvent) => { if (e.data?.t === "pcm") done(e.data.l.length ? { left: e.data.l, right: e.data.r, sr: e.data.sr } : null); };
+      const to = setTimeout(() => done(null), 5000);
+      rec.port.addEventListener("message", on); rec.port.start();
+      rec.port.postMessage({ t: "rec", on: false });
+    });
+  }
+
+  /**
+   * Measure any audio exactly the way the live input is measured (same worklet,
+   * same FFT, same band scale), offline and faster than real time. Used for an
+   * instrument picked out of the full mix.
+   */
+  async measureAudio(left: Float32Array, right: Float32Array, sr: number): Promise<CaptureResult | null> {
+    const liveSr = this.ctx?.sampleRate ?? sr;
+    const tail = Math.round(liveSr * 0.5); // lets the last spectrum finish (it is spread over later render quanta)
+    const len = Math.ceil((left.length / sr) * liveSr) + tail;
+    const octx = new OfflineAudioContext(2, len, liveSr);
+    await ensureWorklets(octx);
+    const buf = octx.createBuffer(2, left.length, sr);
+    buf.copyToChannel(new Float32Array(left), 0); buf.copyToChannel(new Float32Array(right), 1);
+    const src = octx.createBufferSource(); src.buffer = buf;
+    if (this.binHz !== liveSr / FFT) this.prepareBins(liveSr);
+    const bins = { t: "bins", N: FFT, binHz: this.binHz, bands: this.binsBands, third: this.binsThird, width: this.binsWidth, bin120: this.bin120 };
+    const node = new AudioWorkletNode(octx, "nk-live", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit", processorOptions: { bins } });
+    const msgs: TickMsg[] = [];
+    node.port.onmessage = e => { if (e.data?.t === "tick") msgs.push(e.data); };
+    src.connect(node); node.connect(octx.destination); src.start();
+    await octx.startRendering();
+    await new Promise(r => setTimeout(r, 300)); // the last port messages arrive after rendering ends
+    const t0 = Date.now();
+    const ticks = msgs.filter(d => d.spec).map((d, i) => this.tickFrom(d, d.spec as Spec, t0 + i * 100)).filter(t => !t.silent);
+    if (ticks.length < 20) return null;
+    const acc = new LoudnessAccumulator();
+    for (const t of ticks) acc.pushSubBlock([t.ms], t.tp, t.sp);
+    const profile = this.profileOf(ticks, "pass", acc);
+    profile.name = "Instrument (picked out of the mix)";
+    return { seconds: ticks.length / 10, profile, bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length) };
+  }
+
+  private tickFrom(d: TickMsg, sp: Spec, t: number): Tick {
+    const ms = d.ms[0] + d.ms[1];
+    const silent = powerToLufs(ms) < -60;
+    const tick: Tick = {
+      t, silent, ms, sq: (d.sq[0] + d.sq[1]) / 2, sqL: d.sq[0], sqR: d.sq[1], lr: d.lr, tp: d.tp, sp: d.sp,
+      bands: sp.bands, third: sp.third, wMid: sp.wMid, wSide: sp.wSide,
+      lowMid: sp.lowMid, lowSide: sp.lowSide, total: sp.total, cNum: sp.cNum, low: d.low, high: d.high, f: null,
+    };
+    if (!silent) tick.f = [db10(ms), ...tick.bands.map(v => db10(v))];
+    return tick;
+  }
 
   /** Stop and return what was measured (null if there was too little audio). */
   stopCapture(): CaptureResult | null {
@@ -454,7 +524,7 @@ export class LiveAnalyser {
   async disconnect(markIdle = true) {
     this.link?.close(); this.link = null; this.linkSrc = null; this.linkSr = 0; this.maps = [];
     this.stream?.getTracks().forEach(t => t.stop());
-    this.stream = null; this.node = null; this.aMid = null; this.aSide = null;
+    this.stream = null; this.node = null; this.rec = null; this.aMid = null; this.aSide = null;
     if (this.ctx) { try { await this.ctx.close(); } catch { /* closed */ } }
     this.ctx = null;
     if (markIdle) { this.state = { ...this.state, status: "idle" }; this.emit(); }
@@ -481,7 +551,7 @@ export class LiveAnalyser {
     this.bin120 = Math.ceil(120 / binHz);
   }
 
-  private onTick(d: { ms: number[]; sq: number[]; lr: number; tp: number; sp: number; low: number[]; high: number[]; chans: number; frame?: number; spec?: Spec }) {
+  private onTick(d: TickMsg) {
     if (!this.aMid || !this.aSide || this.paused) return;
     const ms = d.ms[0] + d.ms[1];
     const silent = powerToLufs(ms) < -60;
@@ -495,12 +565,7 @@ export class LiveAnalyser {
       for (let k = 1; k < pm.length; k++) { const v = Math.pow(10, pm[k] / 10); total += v; cNum += v * k * this.binHz; }
       sp = { bands: this.binsBands.map(r => P(pm, r)), third: this.binsThird.map(r => P(pm, r)), wMid: this.binsWidth.map(r => P(pm, r)), wSide: this.binsWidth.map(r => P(ps, r)), lowMid: P(pm, [1, this.bin120]), lowSide: P(ps, [1, this.bin120]), total, cNum };
     }
-    const tick: Tick = {
-      t: Date.now(), silent, ms, sq: (d.sq[0] + d.sq[1]) / 2, sqL: d.sq[0], sqR: d.sq[1], lr: d.lr, tp: d.tp, sp: d.sp,
-      bands: sp.bands, third: sp.third, wMid: sp.wMid, wSide: sp.wSide,
-      lowMid: sp.lowMid, lowSide: sp.lowSide, total: sp.total, cNum: sp.cNum, low: d.low, high: d.high, f: null,
-    };
-    if (!silent) tick.f = [db10(ms), ...tick.bands.map(v => db10(v))];
+    const tick = this.tickFrom(d, sp, Date.now());
     this.ticks.push(tick);
     if (this.ticks.length > 6000) this.ticks.splice(0, this.ticks.length - 6000); // keep 10 minutes of detail
     if (!silent) this.acc.pushSubBlock(d.ms, d.tp, d.sp);

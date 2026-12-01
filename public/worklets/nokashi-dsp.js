@@ -394,7 +394,7 @@ registerProcessor("nk-comp", NkComp);
 // plain mean squares, L·R correlation sums, and ten 10 ms envelopes of the low
 // band (≤ 120 Hz) and high band (≥ 5 kHz) for punch / buried-kick detection.
 class NkLive extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.k = kWeightingCoeffs(sampleRate);
     this.st = [new Float64Array(8), new Float64Array(8)];
@@ -412,6 +412,9 @@ class NkLive extends AudioWorkletProcessor {
       if (d && d.t === "reset") this.reset();
       else if (d && d.t === "bins") this.setupFft(d);
     };
+    // offline measuring passes the FFT bins up front (a port message can arrive after rendering has run)
+    const pb = options && options.processorOptions && options.processorOptions.bins;
+    if (pb) this.setupFft(pb);
   }
   reset() {
     this.n = 0; this.e = 0; this.kAcc = [0, 0]; this.sq = [0, 0]; this.lr = 0; this.tpB = 0; this.spB = 0;
@@ -558,3 +561,34 @@ class NkLinkSrc extends AudioWorkletProcessor {
   }
 }
 registerProcessor("nk-link-src", NkLinkSrc);
+
+// ── nk-rec: keeps the raw stereo audio of an instrument capture ──────────────
+// Only while asked ({t:"rec", on:true}); stops itself at `max` seconds. On
+// {t:"rec", on:false} it posts the recording ({t:"pcm", l, r, sr}) and forgets it.
+// The audio never leaves this device — it is only used to pick one instrument
+// out of the full mix (stem separation in the browser).
+class NkRec extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.on = false; this.l = []; this.r = []; this.n = 0; this.max = Math.round(sampleRate * 30);
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (!d || d.t !== "rec") return;
+      if (d.on) { this.on = true; this.l = []; this.r = []; this.n = 0; if (d.max) this.max = Math.round(sampleRate * d.max); return; }
+      this.on = false;
+      const L = new Float32Array(this.n), R = new Float32Array(this.n);
+      let o = 0;
+      for (let i = 0; i < this.l.length; i++) { L.set(this.l[i], o); R.set(this.r[i], o); o += this.l[i].length; }
+      this.l = []; this.r = []; this.n = 0;
+      this.port.postMessage({ t: "pcm", l: L, r: R, sr: sampleRate }, [L.buffer, R.buffer]);
+    };
+  }
+  process(inputs) {
+    if (!this.on || this.n >= this.max) return true;
+    const inp = inputs[0];
+    if (!inp || !inp[0]) return true;
+    this.l.push(new Float32Array(inp[0])); this.r.push(new Float32Array(inp[1] || inp[0])); this.n += inp[0].length;
+    return true;
+  }
+}
+registerProcessor("nk-rec", NkRec);

@@ -27,15 +27,8 @@ function cacheKey(filePath: string): string {
 }
 
 const hasCacheApi = () => typeof caches !== "undefined";
-
-if (typeof window !== "undefined") {
-  // One-time cleanup of the old route-relative cache
-  if (hasCacheApi()) caches.delete("nokashi-audio-v1").catch(() => {});
-  // Ask the browser not to evict the working copies (granted silently in most cases)
-  void requestPersistentStorage();
-}
-
 let persistAsked: Promise<boolean> | null = null;
+
 /** Ask once per page load for persistent storage. Resolves to whether it is persistent. */
 export function requestPersistentStorage(): Promise<boolean> {
   if (typeof navigator === "undefined" || !navigator.storage?.persist) return Promise.resolve(false);
@@ -180,4 +173,12 @@ export async function deviceStorageInfo(): Promise<{ usedBytes: number; quotaByt
     const persistent = navigator.storage.persisted ? await navigator.storage.persisted() : false;
     return { usedBytes: e.usage ?? 0, quotaBytes: e.quota ?? 0, persistent };
   } catch { return null; }
+}
+
+// Runs last, once everything above is defined.
+if (typeof window !== "undefined") {
+  // One-time cleanup of the old route-relative cache
+  if (hasCacheApi()) caches.delete("nokashi-audio-v1").catch(() => {});
+  // Ask the browser not to evict the working copies (granted silently in most cases)
+  void requestPersistentStorage();
 }

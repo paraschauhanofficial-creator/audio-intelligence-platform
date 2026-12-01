@@ -104,7 +104,7 @@ export function evaluateSteps(p: TrackProfile, genreId: string, caps: Instrument
     if (!fixes.length) checks.push({ ok: true, text: `Inside the ${gname} standard — nothing to fix here` });
 
     // which captured instruments carry this region (energy share among the captured parts)
-    const pw = caps.map(c => ({ c, p: def.keys.reduce((s, k) => s + Math.pow(10, c.bands[k] / 10), 0) }));
+    const pw = caps.filter(c => !c.notSolo).map(c => ({ c, p: def.keys.reduce((s, k) => s + Math.pow(10, c.bands[k] / 10), 0) }));
     const tot = pw.reduce((s, x) => s + x.p, 0);
     const who = tot > 0 ? pw.map(x => ({ name: x.c.name || instrumentById(x.c.type).label, share: Math.round((x.p / tot) * 100), home: instrumentById(x.c.type).home.some(k => def.keys.includes(k)) }))
       .filter(x => x.share >= 5).sort((a, b) => b.share - a.share) : [];
