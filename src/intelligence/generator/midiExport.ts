@@ -26,6 +26,9 @@ const INSTRUMENT_PROGRAM: Record<string, number> = {
   "Veena":       104, // Sitar (closest GM)
   "Saxophone":   65,  // Alto Sax
   "Oud":         105, // Banjo (closest GM)
+  "Synth Bass":  38,  // Synth Bass 1
+  "808 Bass":    38,  // Synth Bass 1 (GM has no 808)
+  "Electric Piano": 4, // Electric Piano 1
   // Rhythm instruments — map to MIDI channel 10 (drums)
   "Tabla":        0,
   "Dhol":         0,
@@ -79,8 +82,10 @@ interface MidiEvent {
 }
 
 function buildTrack(events: MidiEvent[]): number[] {
-  // Sort by tick
-  events.sort((a, b) => a.tick - b.tick);
+  // Whole ticks, sorted; at the same tick a note-off goes before a note-on (so repeated notes re-trigger)
+  for (const e of events) e.tick = Math.max(0, Math.round(e.tick));
+  const isOff = (d: number[]) => (d[0] & 0xF0) === 0x80;
+  events.sort((a, b) => a.tick - b.tick || (isOff(b.data) ? 1 : 0) - (isOff(a.data) ? 1 : 0));
 
   // Convert to delta time
   const bytes: number[] = [];
@@ -107,7 +112,14 @@ function buildTrack(events: MidiEvent[]): number[] {
 // MELODY → MIDI
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function melodyToMidi(notes: MelodyNote[], tempo: number, instrument: string): Blob {
+/** "7/8" → MIDI time-signature bytes (numerator, log2 denominator). */
+function tsBytes(ts?: string): number[] {
+  const [n, d] = (ts ?? "4/4").split("/").map(Number);
+  const num = Number.isFinite(n) && n > 0 ? n : 4, den = Number.isFinite(d) && d > 0 ? d : 4;
+  return [0xFF, 0x58, 0x04, num, Math.round(Math.log2(den)), 24, 8];
+}
+
+export function melodyToMidi(notes: MelodyNote[], tempo: number, instrument: string, timeSignature?: string): Blob {
   const PPQ      = 480;   // pulses per quarter note
   const uspb     = Math.round(60_000_000 / tempo); // microseconds per beat
 
@@ -117,8 +129,8 @@ export function melodyToMidi(notes: MelodyNote[], tempo: number, instrument: str
 
   // Tempo event
   midiEvents.push({ tick: 0, data: [0xFF, 0x51, 0x03, (uspb >> 16) & 0xFF, (uspb >> 8) & 0xFF, uspb & 0xFF] });
-  // Time signature 4/4
-  midiEvents.push({ tick: 0, data: [0xFF, 0x58, 0x04, 4, 2, 24, 8] });
+  // Time signature
+  midiEvents.push({ tick: 0, data: tsBytes(timeSignature) });
   // Program change
   midiEvents.push({ tick: 0, data: [0xC0 | channel, program] });
 
@@ -126,9 +138,19 @@ export function melodyToMidi(notes: MelodyNote[], tempo: number, instrument: str
   for (const n of notes) {
     if (n.isRest || n.note === "rest") { tick += Math.round(n.duration * PPQ); continue; }
 
-    const midiNote = (NOTE_MIDI[n.note] ?? 0) + (n.octave * 12);
+    // MIDI note numbers: C4 = 60 → (octave + 1) × 12 (V3 fix — was an octave low)
+    const midiNote = (NOTE_MIDI[n.note] ?? 0) + ((n.octave + 1) * 12);
     const velocity = Math.round(Math.min(127, n.velocity * 127));
     const durTicks = Math.round(n.duration * PPQ);
+    // V3: chords / pads write every chord tone, two-hand writes the left hand too
+    const extra: { m: number; v: number }[] = [];
+    if ((n.playingStyle === "chords" || n.playingStyle === "pad") && n.chordNotes?.length)
+      n.chordNotes.forEach(c => { const m = (NOTE_MIDI[c.note] ?? 0) + (c.octave + 1) * 12; if (m !== midiNote) extra.push({ m, v: Math.round(velocity * 0.9) }); });
+    if (n.bassNote) extra.push({ m: (NOTE_MIDI[n.bassNote.note] ?? 0) + (n.bassNote.octave + 1) * 12, v: Math.round(velocity * 0.75) });
+    for (const x of extra) {
+      midiEvents.push({ tick, data: [0x90 | channel, x.m, x.v] });
+      midiEvents.push({ tick: tick + durTicks, data: [0x80 | channel, x.m, 0] });
+    }
 
     // Gamak: add a slight pitch bend if isGamak (simulate andolan/oscillation)
     // MIDI pitch bend: center = 0x2000
@@ -160,16 +182,19 @@ export function melodyToMidi(notes: MelodyNote[], tempo: number, instrument: str
 // RHYTHM → MIDI
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function rhythmToMidi(events: RhythmEvent[], tempo: number, instrument: string): Blob {
+// V3 drum voices → General MIDI drum notes
+const VOICE_GM: Record<string, number> = { kick: 36, snare: 38, clap: 39, rim: 37, chh: 42, ohh: 46, perc: 64, shaker: 70 };
+
+export function rhythmToMidi(events: RhythmEvent[], tempo: number, instrument: string, timeSignature?: string): Blob {
   const PPQ  = 480;
   const uspb = Math.round(60_000_000 / tempo);
 
   const midiEvents: MidiEvent[] = [];
-  const channel = 9; // MIDI channel 10 (0-indexed as 9) = drums
+  // MIDI channel 10 (0-indexed as 9) = drums
 
   // Tempo + time sig
   midiEvents.push({ tick: 0, data: [0xFF, 0x51, 0x03, (uspb >> 16) & 0xFF, (uspb >> 8) & 0xFF, uspb & 0xFF] });
-  midiEvents.push({ tick: 0, data: [0xFF, 0x58, 0x04, 4, 2, 24, 8] });
+  midiEvents.push({ tick: 0, data: tsBytes(timeSignature) });
 
   const noteMap = RHYTHM_MIDI_NOTES[instrument] ?? { bass: 36, treble: 42, mid: 38 };
 
@@ -177,10 +202,12 @@ export function rhythmToMidi(events: RhythmEvent[], tempo: number, instrument: s
     const tick     = Math.round(ev.beat * PPQ);
     const durTicks = Math.round(ev.duration * PPQ * 0.9); // slight staccato
     const velocity = Math.round(Math.min(127, ev.velocity * 127));
-    const midiNote = ev.element === "bass" ? noteMap.bass : ev.element === "treble" ? noteMap.treble : noteMap.mid;
+    const midiNote = ev.voice && !RHYTHM_MIDI_NOTES[instrument]?.bass ? VOICE_GM[ev.voice] ?? noteMap.mid
+      : ev.voice && ["Kick+Snare+Hat", "Drum Machine"].includes(instrument) ? VOICE_GM[ev.voice] ?? noteMap.mid
+      : ev.element === "bass" ? noteMap.bass : ev.element === "treble" ? noteMap.treble : noteMap.mid;
 
-    // Sam (beat 1) gets an accent note too
-    if (ev.isSam) {
+    // Sam (beat 1) gets an accent note too — old-style patterns only (grooves already place their own kick)
+    if (ev.isSam && !ev.voice) {
       midiEvents.push({ tick,             data: [0x99, noteMap.bass, Math.min(127, velocity + 15)] });
       midiEvents.push({ tick: tick + durTicks, data: [0x89, noteMap.bass, 0] });
     }

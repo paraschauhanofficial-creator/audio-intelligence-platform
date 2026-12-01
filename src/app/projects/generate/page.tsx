@@ -6,9 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
 import AudioBackground from "@/components/AudioBackground";
-import { generateRhythmPattern, generateMelodyPattern } from "@/intelligence/generator/patternGenerator";
-import { synthMelodyToWav, synthRhythmToWav } from "@/intelligence/generator/wavSynthesis";
-import { melodyToMidi, rhythmToMidi } from "@/intelligence/generator/midiExport";
+import { GROOVES, type GrooveId } from "@/intelligence/generator/patternGenerator";
+import { generateClip, clipWav, clipMidi, newSeed, defaultOctaves, MELODIC_INSTRUMENTS as GEN_MELODIC, RHYTHM_INSTRUMENTS as GEN_RHYTHM, type ClipSpec } from "@/intelligence/generator/clip";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SCALE & TAAL DATA
@@ -67,8 +66,9 @@ const TAALS = [
 ];
 
 const WESTERN_TS = ["2/4","3/4","4/4","5/4","6/8","7/8","9/8","11/8","12/8","3/8","5/8"];
-const MELODIC_INSTRUMENTS = ["Piano","Sitar","Flute","Violin","Guitar","Synth Pad","Synth Lead","Cello","Sarangi","Santoor","Harmonium","Veena","Saxophone","Oud"];
-const RHYTHM_INSTRUMENTS  = ["Tabla","Dhol","Mridangam","Dholak","Kick+Snare+Hat","Cajon","Congas","Drum Machine","Khol","Pakhawaj","Djembe"];
+// V3 — shared with the DAW (src/intelligence/generator/clip.ts)
+const MELODIC_INSTRUMENTS = GEN_MELODIC;
+const RHYTHM_INSTRUMENTS  = GEN_RHYTHM;
 const ROOTS = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
 
 function getScaleNotes(rootIndex: number, intervals: number[]): string[] {
@@ -108,6 +108,9 @@ export default function GenerateInstrumentsPage() {
   const [tempo,            setTempo]             = useState(120);
   const [rhythmElements,   setRhythmElements]    = useState<"bass"|"treble"|"all">("all");
   const [rhythmInstrument, setRhythmInstrument]  = useState("Tabla");
+  const [groove,           setGroove]            = useState<GrooveId>("pop");
+  const [rhythmBars,       setRhythmBars]        = useState(8);
+  const [humanize,         setHumanize]          = useState(0.35);
 
   // Melody state
   const [selectedRoot,     setSelectedRoot]      = useState("C");
@@ -117,7 +120,8 @@ export default function GenerateInstrumentsPage() {
   const [activeNotes,      setActiveNotes]       = useState<string[]>([]);
   const [melodyInstrument, setMelodyInstrument]  = useState("Piano");
   const [pianoType,        setPianoType]        = useState<"grand"|"rhodes"|"honkytonk"|"upright">("grand");
-  const [playingStyle,     setPlayingStyle]     = useState<"melody"|"chords"|"arpeggiated"|"two-hand">("melody");
+  const [playingStyle,     setPlayingStyle]     = useState<"melody"|"chords"|"arpeggiated"|"two-hand"|"bassline"|"pad">("melody");
+  const [extensions,       setExtensions]       = useState(false);
   const [octaveRange,      setOctaveRange]       = useState<[number,number]>([3,5]);
   const [phraseLength,     setPhraseLength]      = useState(4);
 
@@ -128,6 +132,8 @@ export default function GenerateInstrumentsPage() {
   const [wavBlob,       setWavBlob]       = useState<Blob | null>(null);
   const [midiBlob,      setMidiBlob]      = useState<Blob | null>(null);
   const [generateError, setGenerateError] = useState("");
+  const [seed,          setSeed]          = useState<number>(() => newSeed());
+  const [previewUrl,    setPreviewUrl]    = useState<string | null>(null);
 
   useEffect(() => {
     const saved = localStorage.getItem("nokashi-theme");
@@ -186,98 +192,46 @@ export default function GenerateInstrumentsPage() {
     return true;
   });
 
-  const handleGenerate = async () => {
+  /** The part as one shared spec (same engine as the DAW's "Generate instrument" track). */
+  const currentSpec = (variation: number): ClipSpec | string => {
+    if (type === "rhythm") {
+      const taalId = style === "indian" ? selectedTaal : undefined;
+      const timeSignature = style === "western" ? (selectedWesternTS === "Custom" ? customTS : selectedWesternTS) : "4/4";
+      if (style === "indian" && !taalId) return "Please select a Taal before generating.";
+      return { kind: "rhythm", instrument: rhythmInstrument, style, tempo, meter: timeSignature || "4/4", bars: rhythmBars, seed: variation,
+        taalId, groove: style === "western" ? groove : undefined, elements: rhythmElements, humanize };
+    }
+    if (!selectedScaleId) return "Please select a scale or raga before generating.";
+    if (activeNotes.length === 0) return "Please select at least one note.";
+    return { kind: "melody", instrument: melodyInstrument, style, tempo, meter: "4/4", bars: phraseLength, seed: variation,
+      root: selectedRoot, scaleId: selectedScaleId, activeNotes, playingStyle, pianoType, octaveRange, extensions, groove };
+  };
+
+  const handleGenerate = async (variation = seed) => {
     setGenerating(true);
     setGenerated(false);
     setGenerateError("");
     setWavBlob(null);
     setMidiBlob(null);
-
     try {
-      if (type === "rhythm") {
-        const taalId        = style === "indian" ? selectedTaal : undefined;
-        const timeSignature = style === "western"
-          ? (selectedWesternTS === "Custom" ? customTS : selectedWesternTS)
-          : undefined;
-
-        if (style === "indian" && !taalId) {
-          setGenerateError("Please select a Taal before generating.");
-          setGenerating(false);
-          return;
-        }
-
-        const pattern = generateRhythmPattern({
-          style,
-          taalId,
-          timeSignature,
-          tempo,
-          elements: rhythmElements,
-          bars: 8,
-        });
-
-        if (pattern.length === 0) {
-          setGenerateError("Pattern generation failed — please check your settings.");
-          setGenerating(false);
-          return;
-        }
-
-        const wav = await synthRhythmToWav(pattern, tempo, rhythmInstrument);
-        setWavBlob(wav);
-
-        if (canMidi && (outputFormat === "midi" || outputFormat === "both")) {
-          const midi = rhythmToMidi(pattern, tempo, rhythmInstrument);
-          setMidiBlob(midi);
-        }
-
-      } else if (type === "melody") {
-        if (!selectedScaleId) {
-          setGenerateError("Please select a scale or raga before generating.");
-          setGenerating(false);
-          return;
-        }
-        if (activeNotes.length === 0) {
-          setGenerateError("Please select at least one note.");
-          setGenerating(false);
-          return;
-        }
-
-        const pattern = generateMelodyPattern({
-          style,
-          rootNote:     selectedRoot,
-          activeNotes,
-          scaleId:      selectedScaleId,
-          intervals:    selectedScale?.intervals ?? [],
-          phraseLength,
-          octaveRange,
-          instrument:   melodyInstrument,
-          playingStyle,
-          pianoType,
-        });
-
-        if (pattern.length === 0) {
-          setGenerateError("Melody generation failed — please check your settings.");
-          setGenerating(false);
-          return;
-        }
-
-        const wav = await synthMelodyToWav(pattern, tempo, melodyInstrument, pianoType);
-        setWavBlob(wav);
-
-        if (canMidi && (outputFormat === "midi" || outputFormat === "both")) {
-          const midi = melodyToMidi(pattern, tempo, melodyInstrument);
-          setMidiBlob(midi);
-        }
-      }
-
+      const spec = currentSpec(variation);
+      if (typeof spec === "string") { setGenerateError(spec); return; }
+      const clip = generateClip(spec);
+      if (!(clip.notes?.length || clip.events?.length)) { setGenerateError("Generation failed — please check your settings."); return; }
+      const wav = await clipWav(clip);
+      setWavBlob(wav);
+      setPreviewUrl(prev => { if (prev) URL.revokeObjectURL(prev); return URL.createObjectURL(wav); });
+      if (canMidi && (outputFormat === "midi" || outputFormat === "both")) setMidiBlob(clipMidi(clip));
       setGenerated(true);
-
-    } catch (err: any) {
+    } catch (err) {
       console.error("Generation failed:", err);
-      setGenerateError(err?.message ?? "Something went wrong. Please try again.");
+      setGenerateError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
     } finally {
       setGenerating(false);
     }
   };
+  /** Same settings, a different take. */
+  const newVariation = () => { const v = newSeed(); setSeed(v); void handleGenerate(v); };
 
   const downloadWav = () => {
     if (!wavBlob) return;
@@ -449,6 +403,42 @@ export default function GenerateInstrumentsPage() {
                       </div>
                     </>
                   )}
+                </SectionCard>
+
+                {/* Groove (western 4/4) + length + feel — V3 */}
+                <SectionCard className="mb-5">
+                  {style === "western" && (
+                    <>
+                      <Label>Groove {selectedWesternTS !== "4/4" && <span className="normal-case font-normal">(4/4 only — other meters use the classic pattern)</span>}</Label>
+                      <div className="flex flex-wrap gap-2 mb-4">
+                        {(Object.keys(GROOVES) as GrooveId[]).map(g => (
+                          <button key={g} onClick={() => setGroove(g)} disabled={selectedWesternTS !== "4/4"}
+                            className="px-3 py-2 rounded-lg border text-sm transition disabled:opacity-40"
+                            style={{ borderColor: groove === g ? accentColor : "var(--border)", backgroundColor: groove === g ? accentColor + "15" : "transparent", color: groove === g ? accentColor : "var(--text)" }}>
+                            {GROOVES[g].label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    <div>
+                      <Label>{style === "indian" ? "Cycles" : "Bars"}</Label>
+                      <div className="flex gap-2">
+                        {[2, 4, 8, 16].map(n => (
+                          <button key={n} onClick={() => setRhythmBars(n)} className="flex-1 py-2 rounded-lg border text-sm font-mono transition"
+                            style={{ borderColor: rhythmBars === n ? accentColor : "var(--border)", backgroundColor: rhythmBars === n ? accentColor + "15" : "transparent", color: rhythmBars === n ? accentColor : "var(--text)" }}>{n}</button>
+                        ))}
+                      </div>
+                    </div>
+                    {style === "western" && (
+                      <div>
+                        <div className="flex items-center justify-between mb-2"><Label>Human feel</Label><span className="text-sm font-bold" style={{ color: accentColor }}>{Math.round(humanize * 100)}%</span></div>
+                        <input type="range" min={0} max={1} step={0.05} value={humanize} onChange={e => setHumanize(+e.target.value)} className="w-full cursor-pointer" style={{ accentColor }} />
+                        <p className="text-[10px] mt-1" style={{ color: "var(--text-muted)" }}>Tiny timing and velocity differences, like a real drummer. 0 = on the grid.</p>
+                      </div>
+                    )}
+                  </div>
                 </SectionCard>
 
                 {/* Tempo */}
@@ -663,7 +653,7 @@ export default function GenerateInstrumentsPage() {
                       <Label>Instrument</Label>
                       <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
                         {MELODIC_INSTRUMENTS.map(inst => (
-                          <button key={inst} onClick={() => setMelodyInstrument(inst)}
+                          <button key={inst} onClick={() => { setMelodyInstrument(inst); if (/bass/i.test(inst)) { setPlayingStyle("bassline"); setOctaveRange(defaultOctaves(inst, "bassline")); } }}
                             className="px-2 py-2 rounded-lg border text-xs text-left transition"
                             style={{
                               borderColor:     melodyInstrument === inst ? accentColor : "var(--border)",
@@ -709,8 +699,10 @@ export default function GenerateInstrumentsPage() {
                             { id: "chords",      label: "Block Chords" },
                             { id: "arpeggiated", label: "Arpeggiated" },
                             { id: "two-hand",    label: "Two Hand" },
+                            { id: "bassline",    label: "Bassline / 808" },
+                            { id: "pad",         label: "Sustained Pad" },
                           ] as const).map(s => (
-                            <button key={s.id} onClick={() => setPlayingStyle(s.id)}
+                            <button key={s.id} onClick={() => { setPlayingStyle(s.id); setOctaveRange(defaultOctaves(melodyInstrument, s.id)); }}
                               className="px-2 py-2 rounded-lg border text-xs text-left transition"
                               style={{
                                 borderColor:     playingStyle === s.id ? accentColor : "var(--border)",
@@ -724,6 +716,24 @@ export default function GenerateInstrumentsPage() {
                       </div>
                     </div>
                     <div className="space-y-5">
+                      {(playingStyle === "chords" || playingStyle === "pad" || playingStyle === "arpeggiated") && (
+                        <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: "var(--text)" }}>
+                          <input type="checkbox" checked={extensions} onChange={e => setExtensions(e.target.checked)} style={{ accentColor }} />
+                          7th chords <span className="text-xs" style={{ color: "var(--text-muted)" }}>(9ths on pads) — richer, R&amp;B / jazz / lo-fi colour</span>
+                        </label>
+                      )}
+                      {playingStyle === "bassline" && (
+                        <div>
+                          <Label>Bass groove</Label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(Object.keys(GROOVES) as GrooveId[]).map(g => (
+                              <button key={g} onClick={() => setGroove(g)} className="px-2 py-1.5 rounded-lg border text-xs transition"
+                                style={{ borderColor: groove === g ? accentColor : "var(--border)", backgroundColor: groove === g ? accentColor + "15" : "transparent", color: groove === g ? accentColor : "var(--text-muted)" }}>{GROOVES[g].label}</button>
+                            ))}
+                          </div>
+                          <p className="text-[10px] mt-1" style={{ color: "var(--text-muted)" }}>Follows the chord roots; 808 slides between notes on Trap.</p>
+                        </div>
+                      )}
                       <div>
                         <div className="flex items-center justify-between mb-2">
                           <Label>Phrase Length</Label>
@@ -812,7 +822,13 @@ export default function GenerateInstrumentsPage() {
                     </p>
                   </div>
                 </div>
+                {previewUrl && <audio controls src={previewUrl} className="w-full mb-4" />}
                 <div className="flex flex-wrap gap-3 mb-4">
+                  <button onClick={newVariation} disabled={generating}
+                    className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm border disabled:opacity-50"
+                    style={{ borderColor: accentColor, color: accentColor }}>
+                    {generating ? "Generating…" : "🎲 New variation"}
+                  </button>
                   {wavBlob && (
                     <button onClick={downloadWav}
                       className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm"
@@ -839,7 +855,7 @@ export default function GenerateInstrumentsPage() {
               <>
                 {generateError && <p className="text-sm mb-3 px-1" style={{ color: "#FF6B4A" }}>{generateError}</p>}
                 <button
-                  onClick={handleGenerate}
+                  onClick={() => void handleGenerate()}
                   disabled={generating ||
                     (type === "rhythm" && style === "indian" && !selectedTaal) ||
                     (type === "melody" && !selectedScaleId) ||

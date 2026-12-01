@@ -13,14 +13,17 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Download, Pause, Play, RotateCcw, SkipBack, Square, Upload, Sparkles, Check, CloudOff, Loader2 } from "lucide-react";
+import { ArrowLeft, Download, Pause, Play, RotateCcw, SkipBack, Square, Upload, Sparkles, Check, CloudOff, Loader2, Wand2, Dices, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import DawProjectSwitcher from "@/components/DawProjectSwitcher";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked } from "@/lib/usageTracking";
 import { getCachedAudio, setCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
 import { SLOT_LABELS } from "@/intelligence/stems/stemsIdentifier";
 import { DawEngine } from "@/intelligence/daw/engine";
-import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, type MasterSettings } from "@/intelligence/daw/types";
+import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, type MasterSettings, type GeneratedTrack } from "@/intelligence/daw/types";
+import { generateClip, renderClip, shiftBuffer, clipHash, newSeed, beatsPerBarOf, clipLabel, type Clip } from "@/intelligence/generator/clip";
+import { audioBufferToWav } from "@/intelligence/generator/wavSynthesis";
+import { GenerateTrack } from "@/components/daw/GenerateTrack";
 import { loadState, saveState, makeAiSnapshot, freshState, masterFromColumns, type SaveResult } from "@/intelligence/daw/session";
 import type { MixDecisionSnapshot, FxSettings } from "@/intelligence/daw/types";
 import { GENRES, genreById, resolveGenre } from "@/intelligence/genre/profiles";
@@ -40,7 +43,28 @@ import MasterRack from "@/components/daw/MasterRack";
 import Waveform from "@/components/daw/Waveform";
 import { DAW, SECTION_COLORS, fmtDb, fmtLufs, fmtTime } from "@/components/daw/ui";
 
-interface Track { id: string; name: string; section: string; color: string; filePath: string; record?: any }
+interface Track { id: string; name: string; section: string; color: string; filePath: string; record?: any; gen?: GeneratedTrack }
+const GEN_COLOR = "#38BDF8";
+/** Where a generated part starts on the timeline, in seconds (its own tempo / meter). */
+const genStartSec = (g: GeneratedTrack) => g.startBar * beatsPerBarOf(g.clip.spec.meter) * 60 / g.clip.spec.tempo;
+/**
+ * A generated part's audio: its render is kept on this device (browser audio cache, keyed by the
+ * recipe + notes), so reopening the DAW is instant; otherwise it is rendered here. Never Supabase.
+ */
+async function genAudio(g: GeneratedTrack, ctx: BaseAudioContext): Promise<AudioBuffer> {
+  const clip: Clip = { spec: g.clip.spec, notes: g.clip.notes, events: g.clip.events };
+  const key = `gen/${clipHash(clip, ctx.sampleRate)}`;
+  const hit = await getCachedAudio(key);
+  let part: AudioBuffer | null = null;
+  if (hit) { try { part = await ctx.decodeAudioData(await hit.arrayBuffer()); } catch { part = null; } }
+  if (!part) { part = await renderClip(clip, { sampleRate: ctx.sampleRate, offsetSec: 0 }); void setCachedAudio(key, audioBufferToWav(part)); }
+  return shiftBuffer(part, genStartSec(g));
+}
+const keepGenAudio = (clip: Clip, part: AudioBuffer) => void setCachedAudio(`gen/${clipHash(clip, part.sampleRate)}`, audioBufferToWav(part));
+const genTrack = (g: GeneratedTrack): Track => ({ id: g.id, name: g.name, section: "generated", color: GEN_COLOR, filePath: "", gen: g });
+/** What has to be saved: mixer + master + the generated parts (their recipes). */
+const saveKey = (st: { channels: unknown; master: unknown; generated?: GeneratedTrack[] }) =>
+  JSON.stringify({ c: st.channels, m: st.master, g: (st.generated ?? []).map(g => `${g.id}:${g.clip.spec.seed}:${g.startBar}:${g.name}`) });
 type SaveUi = "idle" | "dirty" | "saving" | "saved" | "local" | "error";
 type MobileTab = "arrange" | "mixer" | "master" | "loudness";
 
@@ -132,7 +156,7 @@ export default function DAWPage() {
   const doSave = useCallback(async () => {
     const st = stateRef.current;
     if (!st) { setSaveUi("idle"); return; }
-    const key = JSON.stringify({ c: st.channels, m: st.master });
+    const key = saveKey(st);
     if (key === lastSaved.current && !saveTimer.current) { setSaveUi("saved"); return; }
     setSaveUi("saving");
     const r: SaveResult = await saveState(projectId, st);
@@ -231,6 +255,7 @@ export default function DAWPage() {
 
         // Session — DB or newer browser copy; rebuild the AI decisions if missing.
         let st = loadState(projectId, proj.daw_state);
+        const keptGenerated = st?.generated ?? [];
         // Sessions saved before the genre engine (AI v4) are re-planned once with
         // the project's genre. If nobody had edited them, the new mix replaces
         // them; if they had, their edits stay and only "Reset to AI" changes.
@@ -244,7 +269,18 @@ export default function DAWPage() {
             : outdated && untouched ? { ...freshState(ai), lastExport: st.lastExport ?? null }
             : { ...st, ai, genre: ai.genre };
           if (!st.channels || Object.keys(st.channels).length === 0) st.channels = structuredClone(ai.channels);
+          st.generated = keptGenerated; // a rebuilt AI mix never drops the generated parts
         }
+        // generated instrument tracks: re-made on this device from their saved notes (zero egress)
+        for (const g of st.generated ?? []) {
+          setStatus(`Rendering generated track · ${g.name}`);
+          try {
+            bufs[g.id] = await genAudio(g, engine.ctx);
+            loaded.push(genTrack(g));
+          } catch (e) { console.error("[DAW] generated track failed:", g.name, e); }
+          if (cancelled) return;
+        }
+        if (st.generated?.length) { setTracks([...list, ...(st.generated ?? []).filter(g => bufs[g.id]).map(genTrack)]); setBuffers({ ...bufs }); }
         // every track gets a channel (AI default if it has one)
         for (const t of loaded) {
           if (!st.channels[t.id]) st.channels[t.id] = normaliseChannel(st.ai?.channels[t.id] ?? defaultChannel());
@@ -255,7 +291,7 @@ export default function DAWPage() {
         await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id] })), st.channels, st.master, st.fx);
         if (cancelled) return;
         setDuration(engine.duration);
-        lastSaved.current = proj.daw_state ? JSON.stringify({ c: proj.daw_state.channels, m: proj.daw_state.master }) : "";
+        lastSaved.current = proj.daw_state ? saveKey(proj.daw_state) : "";
         setState(st);
         setSelected(loaded.length === 1 ? loaded[0].id : "master");
         setEngineSr(engine.sampleRate);
@@ -387,13 +423,74 @@ export default function DAWPage() {
     engineRef.current?.pause(); setPlaying(false);
     setRemixing(g.label);
     try {
-      const ai = await planAi(isStems, live, buffers, g.label, songInfo?.tempo ?? project.tempo ?? null);
-      update(s => ({ ...s, genre: ai.genre, ai, channels: structuredClone(ai.channels), master: structuredClone(ai.master), fx: { ...ai.fx } }));
+      const ai = await planAi(isStems, live.filter(t => !t.gen), buffers, g.label, songInfo?.tempo ?? project.tempo ?? null);
+      update(s => {
+        // generated tracks aren't part of the AI mix: keep their channel settings
+        const keep = Object.fromEntries((s.generated ?? []).filter(x => s.channels[x.id]).map(x => [x.id, s.channels[x.id]]));
+        const aiAll = { ...ai, channels: { ...ai.channels, ...structuredClone(keep) } };
+        return { ...s, genre: ai.genre, ai: aiAll, channels: { ...structuredClone(ai.channels), ...keep }, master: structuredClone(ai.master), fx: { ...ai.fx } };
+      });
       setProject((p: any) => ({ ...p, genre: g.label }));
       supabase.from("projects").update({ genre: g.label }).eq("id", projectId).then(({ error }: { error: any }) => { if (error) console.warn("[DAW] genre not saved:", error.message); });
       setFullReport(null);
     } catch (err) { console.error(err); window.alert("Couldn't re-mix — please try again."); }
     finally { setRemixing(""); }
+  };
+
+  // ── generated instrument tracks ────────────────────────────────────────────
+  const [genOpen, setGenOpen] = useState(false);
+  const [genBusy, setGenBusy] = useState<string | null>(null);
+  const addGenerated = (clip: Clip, startBar: number, buffer: AudioBuffer) => {
+    const e = engineRef.current; if (!e) return;
+    const n = (stateRef.current?.generated ?? []).filter(g => g.clip.spec.instrument === clip.spec.instrument).length;
+    const g: GeneratedTrack = {
+      id: `gen-${Date.now()}`, name: `${clip.spec.instrument}${n ? ` ${n + 1}` : ""}`, startBar,
+      clip: { spec: clip.spec, notes: clip.notes, events: clip.events }, createdAt: new Date().toISOString(),
+    };
+    // new parts sit a little under the mix (−6 dB); the AI snapshot gets the same so "changed from AI" stays honest
+    const ch: ChannelSettings = { ...defaultChannel(), gainDb: -6, reverbSend: clip.spec.kind === "melody" && clip.spec.playingStyle !== "bassline" ? 0.12 : 0 };
+    e.addTrack({ id: g.id, buffer }, ch);
+    // keep the un-shifted render on this device so the next open is instant
+    const pad = Math.round(genStartSec(g) * buffer.sampleRate);
+    if (buffer.length > pad) { const part = new AudioBuffer({ numberOfChannels: 2, length: buffer.length - pad, sampleRate: buffer.sampleRate }); for (let c = 0; c < 2; c++) part.copyToChannel(buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)).subarray(pad), c); keepGenAudio(clip, part); }
+    setBuffers(b => ({ ...b, [g.id]: buffer }));
+    setTracks(t => [...t, genTrack(g)]);
+    update(s => ({ ...s, generated: [...(s.generated ?? []), g], channels: { ...s.channels, [g.id]: ch }, ai: s.ai ? { ...s.ai, channels: { ...s.ai.channels, [g.id]: { ...ch } } } : s.ai }));
+    setDuration(e.duration);
+    setSelected(g.id);
+    setGenOpen(false);
+  };
+  /** Re-render a generated track (new variation and/or a new start bar). */
+  const redoGenerated = async (id: string, change: { seed?: number; startBar?: number }) => {
+    const e = engineRef.current, g0 = stateRef.current?.generated?.find(g => g.id === id); if (!e || !g0) return;
+    setGenBusy(id);
+    try {
+      const spec = { ...g0.clip.spec, seed: change.seed ?? g0.clip.spec.seed };
+      const clip = change.seed != null ? generateClip(spec) : { spec, notes: g0.clip.notes, events: g0.clip.events };
+      const g: GeneratedTrack = { ...g0, startBar: Math.max(0, change.startBar ?? g0.startBar), clip: { spec: clip.spec, notes: clip.notes, events: clip.events } };
+      const buffer = await genAudio(g, e.ctx); // moving a part reuses its kept render; a new variation renders once
+      e.replaceTrack({ id, buffer });
+      setBuffers(b => ({ ...b, [id]: buffer }));
+      setTracks(t => t.map(x => (x.id === id ? genTrack(g) : x)));
+      update(s => ({ ...s, generated: (s.generated ?? []).map(x => (x.id === id ? g : x)) }));
+      setDuration(e.duration);
+    } catch (err) { console.error(err); }
+    finally { setGenBusy(null); }
+  };
+  const removeGenerated = (id: string) => {
+    const g = stateRef.current?.generated?.find(x => x.id === id);
+    if (!g || !window.confirm(`Remove the generated track "${g.name}"?`)) return;
+    const e = engineRef.current;
+    e?.removeTrack(id);
+    setTracks(t => t.filter(x => x.id !== id));
+    setBuffers(b => { const { [id]: _gone, ...rest } = b; void _gone; return rest; });
+    update(s => {
+      const { [id]: _c, ...channels } = s.channels; void _c;
+      const ai = s.ai ? (() => { const { [id]: _a, ...ac } = s.ai!.channels; void _a; return { ...s.ai!, channels: ac }; })() : s.ai;
+      return { ...s, generated: (s.generated ?? []).filter(x => x.id !== id), channels, ai };
+    });
+    if (e) setDuration(e.duration);
+    setSelected(sel => (sel === id ? "master" : sel));
   };
 
   const measureFull = async () => {
@@ -489,7 +586,11 @@ export default function DAWPage() {
     <section className="rounded-xl border flex flex-col min-h-0 overflow-hidden h-full" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Arrange">
       <div className="flex items-center gap-2 px-3 h-8 border-b shrink-0" style={{ borderColor: "var(--border)" }}>
         <span className="text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: "var(--text-muted)" }}>Arrange</span>
-        <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>{live.length} track{live.length === 1 ? "" : "s"} · click a lane to move the playhead</span>
+        <span className="text-[10px] hidden sm:inline" style={{ color: "var(--text-muted)" }}>{live.length} track{live.length === 1 ? "" : "s"} · click a lane to move the playhead</span>
+        <button onClick={() => setGenOpen(o => !o)} className="ml-auto h-6 px-2 rounded-md border text-[10px] font-bold flex items-center gap-1" style={{ borderColor: `${GEN_COLOR}88`, color: GEN_COLOR, background: genOpen ? `${GEN_COLOR}1A` : "transparent" }}
+          title="Add a new track made by the Generate Instrument engine — at the song's BPM, key and time signature">
+          <Wand2 size={11} />Generate instrument
+        </button>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto">
         {/* ruler */}
@@ -509,7 +610,20 @@ export default function DAWPage() {
           return (
             <div key={t.id} className="flex border-b" style={{ borderColor: "var(--border)", background: selected === t.id ? `${t.color}10` : undefined }}>
               <div className="w-[120px] sm:w-[160px] shrink-0 border-r px-2 py-1.5 flex flex-col justify-center gap-1 cursor-pointer" style={{ borderColor: "var(--border)", borderLeft: `3px solid ${t.color}` }} onClick={() => selectTrack(t.id)}>
-                <div className="text-[11px] font-semibold truncate" title={t.name}>{t.name}</div>
+                <div className="text-[11px] font-semibold truncate flex items-center gap-1" title={t.gen ? `${t.name} — generated: ${clipLabel(t.gen.clip.spec)} · starts bar ${t.gen.startBar + 1}` : t.name}>
+                  {t.gen && <Wand2 size={10} className="shrink-0" style={{ color: GEN_COLOR }} />}{t.name}
+                </div>
+                {t.gen && (
+                  <div className="flex items-center gap-0.5" onClick={e => e.stopPropagation()}>
+                    {genBusy === t.id ? <Loader2 size={11} className="animate-spin" style={{ color: GEN_COLOR }} /> : <>
+                      <button onClick={() => void redoGenerated(t.id, { seed: newSeed() })} title="New variation (same settings)" className="w-5 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: GEN_COLOR }}><Dices size={9} /></button>
+                      <button onClick={() => void redoGenerated(t.id, { startBar: t.gen!.startBar - 1 })} disabled={t.gen.startBar === 0} title="Move one bar earlier" className="w-4 h-4 grid place-items-center rounded border disabled:opacity-30" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronLeft size={9} /></button>
+                      <span className="text-[9px] font-mono px-0.5" style={{ color: "var(--text-muted)" }}>bar {t.gen.startBar + 1}</span>
+                      <button onClick={() => void redoGenerated(t.id, { startBar: t.gen!.startBar + 1 })} title="Move one bar later" className="w-4 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronRight size={9} /></button>
+                      <button onClick={() => removeGenerated(t.id)} title="Remove this track" className="w-4 h-4 grid place-items-center rounded border ml-auto" style={{ borderColor: "var(--border)", color: DAW.bad }}><Trash2 size={9} /></button>
+                    </>}
+                  </div>
+                )}
                 <div className="flex items-center gap-1">
                   <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, mute: !s.mute }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.mute ? { background: "#f59e0b", borderColor: "#f59e0b", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
                   <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, solo: !s.solo }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.solo ? { background: "#22c55e", borderColor: "#22c55e", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
@@ -767,6 +881,12 @@ export default function DAWPage() {
         </>
       )}
       {PlugWin}
+      {genOpen && phase === "ready" && (
+        <GenerateTrack
+          song={{ tempo: songInfo?.tempo ?? project?.tempo ?? null, key: songInfo?.key ?? null, scale: songInfo?.scale ?? null, meter: songInfo?.meter ?? null }}
+          playheadSec={engineRef.current?.position ?? 0} sampleRate={engineSr}
+          onAdd={addGenerated} onClose={() => setGenOpen(false)} />
+      )}
     </div>
   );
 }

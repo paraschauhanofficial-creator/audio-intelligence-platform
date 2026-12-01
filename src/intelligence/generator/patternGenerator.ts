@@ -1,5 +1,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// PATTERN GENERATOR — V2.1
+// PATTERN GENERATOR — V3 (1 Dec 2026)
+// V3: seeded variations (seedPatterns), genre grooves with swing + humanize
+// (GROOVES), modern drum voices (voice), bassline / 808 (with glides) and pad
+// styles, 7th / 9th chords (extensions), any bar length (beatsPerBar), more
+// progressions, raga drone pad/bass. V2.1 notes below still apply.
+//
+// (was: PATTERN GENERATOR — V2.1)
 // Pure TypeScript — no audio, no DOM. Takes user inputs, produces structured
 // note/beat sequences that the synthesis and MIDI layers consume.
 //
@@ -34,7 +40,11 @@ export interface RhythmEvent {
   bol?:      string;   // Indian bol name if applicable
   isSam?:    boolean;  // first beat of cycle (strongest)
   isKhali?:  boolean;  // empty beat (softer, often muted)
+  /** V3 — finer drum voice for modern kits (old consumers keep using `element`):
+   *  kick/snare/clap/rim/chh (closed hat)/ohh (open hat)/perc/shaker. */
+  voice?:    DrumVoiceId;
 }
+export type DrumVoiceId = "kick" | "snare" | "clap" | "rim" | "chh" | "ohh" | "perc" | "shaker";
 
 export type Articulation = "legato" | "staccato" | "tenuto";
 
@@ -54,6 +64,7 @@ export interface MelodyNote {
   // V2.1 — performance marks (optional, additive)
   articulation?: Articulation; // how the note is touched
   pedal?:        boolean;      // sustain pedal held through this note
+  glide?:        boolean;      // V3 — slide into this note from the previous one (808 / lead portamento)
 }
 
 // Sounding-length multiplier for an articulation mark. The synthesis layer
@@ -95,12 +106,22 @@ const RAGA_RULES: Record<string, {
 
 const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
 
-function rand(min: number, max: number) { return Math.random() * (max - min) + min; }
+// ── Seeded randomness (V3) — the same seed gives the same pattern, so a
+// "variation" can be stored as a number and re-made exactly. null = unseeded.
+let R: () => number = Math.random;
+function mulberry32(a: number): () => number {
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+/** Seed the generator (call before generate*). Pass null to go back to Math.random. */
+export function seedPatterns(seed: number | null) { R = seed === null ? Math.random : mulberry32(seed); }
+export const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+
+function rand(min: number, max: number) { return R() * (max - min) + min; }
 function randInt(min: number, max: number) { return Math.floor(rand(min, max + 1)); }
 function pick<T>(arr: T[]): T { return arr[randInt(0, arr.length - 1)]; }
 function weighted<T>(items: T[], weights: number[]): T {
   const total = weights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * total;
+  let r = R() * total;
   for (let i = 0; i < items.length; i++) { r -= weights[i]; if (r <= 0) return items[i]; }
   return items[items.length - 1];
 }
@@ -117,6 +138,69 @@ export interface RhythmParams {
   tempo:      number;
   elements:   "bass" | "treble" | "all";
   bars:       number;            // how many cycles/bars to generate
+  /** V3 — genre groove (western 4/4). Omitted = the classic pop/rock pattern. */
+  groove?:    GrooveId;
+  /** V3 — 0 straight … 0.33 heavy (16th-note swing). Omitted = the groove's own swing. */
+  swing?:     number;
+  /** V3 — 0 … 1 human timing / velocity variation. Default 0.35. */
+  humanize?:  number;
+}
+
+// ── V3 genre grooves — 16-step templates (one bar of 4/4) ─────────────────
+// Each voice: a 16-char string per step: "X" accent, "x" normal, "g" ghost,
+// "?" maybe (played ~45%), "." rest. Variations alternate on bars 2/4, and
+// every 4th bar ends in the groove's own fill.
+export type GrooveId = "pop" | "boombap" | "trap" | "house" | "reggaeton" | "afrobeat" | "lofi" | "dnb" | "rnb";
+interface Groove { label: string; swing: number; kick: string[]; snare: string[]; snareVoice: DrumVoiceId; hat: string[]; ohh?: string[]; perc?: string[]; percVoice?: DrumVoiceId; rolls?: boolean }
+export const GROOVES: Record<GrooveId, Groove> = {
+  pop:       { label: "Pop / rock",     swing: 0,    kick: ["X.......x.x.....", "X.......x...x..."], snare: ["....X.......X..."], snareVoice: "snare", hat: ["x.x.x.x.x.x.x.x."] },
+  boombap:   { label: "Boom bap",       swing: 0.17, kick: ["X.....x...x.....", "X..x......x..x.."], snare: ["....X.......X..g", "....X..g....X..."], snareVoice: "snare", hat: ["x.x.x.x.x.x.x.x?"] },
+  trap:      { label: "Trap",           swing: 0,    kick: ["X......x..x.....", "X.....x....x..x."], snare: ["........X.......", "........X......."], snareVoice: "clap", hat: ["x.x.x.x.x.x.x.x.", "x.x.xxx.x.x.x.xx"], rolls: true },
+  house:     { label: "House",          swing: 0.08, kick: ["X...X...X...X..."], snare: ["....X.......X..."], snareVoice: "clap", hat: ["g.g.g.g.g.g.g.g."], ohh: ["..x...x...x...x."] },
+  reggaeton: { label: "Reggaeton / dembow", swing: 0, kick: ["X...X...X...X..."], snare: ["...x..x....x..x."], snareVoice: "rim", hat: ["x.x.x.x.x.x.x.x."] },
+  afrobeat:  { label: "Afrobeats",      swing: 0.1,  kick: ["X......x..x.....", "X..x...x..x....."], snare: ["....x..x....x..?"], snareVoice: "rim", hat: ["x.xxx.xxx.xxx.xx"], perc: ["..x..x....x..x.."], percVoice: "shaker" },
+  lofi:      { label: "Lo-fi",          swing: 0.24, kick: ["X......?..x.....", "X.x.......x....."], snare: ["....X.......X..."], snareVoice: "rim", hat: ["g.x.g.x.g.x.g.x."] },
+  dnb:       { label: "Drum & bass",    swing: 0,    kick: ["X.........x.....", "X.........x..x.."], snare: ["....X.......X...", "....X..g....X..."], snareVoice: "snare", hat: ["x.x.x.x.x.x.x.x."] },
+  rnb:       { label: "R&B",            swing: 0.14, kick: ["X......x.x......", "X..x....x......."], snare: ["....X.......X..."], snareVoice: "clap", hat: ["x.xgx.xgx.xgx.xg"], perc: ["...........x...."], percVoice: "rim" },
+};
+const STEP_VEL: Record<string, number> = { X: 0.95, x: 0.78, g: 0.32, "?": 0.6 };
+
+function grooveBars(params: RhythmParams, g: Groove): RhythmEvent[] {
+  const out: RhythmEvent[] = [];
+  const swing = params.swing ?? g.swing;
+  const hum = params.humanize ?? 0.35;
+  const want = (el: "bass" | "treble" | "mid") => params.elements === "all" || el === params.elements || el === "mid";
+  const place = (bar: number, step: number, el: RhythmEvent["element"], voice: DrumVoiceId, ch: string, dur = 0.25) => {
+    if (ch === "." || (ch === "?" && R() > 0.45)) return;
+    // swing pushes the off-16ths late; humanize nudges timing (±~8 ms at 120 BPM) and velocity
+    const sw = step % 2 === 1 ? swing * 0.25 : 0;
+    const jitter = (R() - 0.5) * 0.03 * hum * (voice === "kick" ? 0.4 : 1);
+    const vel = clamp01(STEP_VEL[ch] * (1 + (R() - 0.5) * 0.18 * hum) * (step % 4 === 0 ? 1 : 0.94));
+    out.push({ beat: Math.max(0, bar * 4 + step * 0.25 + sw + jitter), duration: dur, velocity: vel, element: el, voice, isSam: step === 0 });
+  };
+  for (let bar = 0; bar < params.bars; bar++) {
+    const alt = bar % 2;
+    const fillBar = (bar + 1) % 4 === 0 && params.bars >= 4;
+    const k = g.kick[alt % g.kick.length], sn = g.snare[alt % g.snare.length], h = g.hat[alt % g.hat.length];
+    for (let st = 0; st < 16; st++) {
+      if (want("bass")) place(bar, st, "bass", "kick", k[st], 0.5);
+      if (want("treble") && !(fillBar && st >= 12)) place(bar, st, "treble", g.snareVoice, sn[st]);
+      if (want("mid")) {
+        if (g.rolls && h[st] !== "." && R() < (fillBar ? 0.5 : 0.18)) {
+          // trap roll: 1/32 or 1/16-triplet burst on this step
+          const n = R() < 0.5 ? 2 : 3;
+          for (let r = 0; r < n; r++) out.push({ beat: bar * 4 + st * 0.25 + (r * 0.25) / n, duration: 0.25 / n, velocity: clamp01(0.45 + r * 0.12 + (R() - 0.5) * 0.1), element: "mid", voice: "chh" });
+        } else place(bar, st, "mid", "chh", h[st]);
+        if (g.ohh) place(bar, st, "mid", "ohh", g.ohh[alt % g.ohh.length][st], 0.5);
+        if (g.perc) place(bar, st, "mid", g.percVoice ?? "perc", g.perc[alt % g.perc.length][st]);
+      }
+    }
+    if (fillBar && want("treble")) {
+      // fill: last beat — snare/tom run crescendo into the next downbeat
+      for (let f = 0; f < 4; f++) out.push({ beat: bar * 4 + 3 + f * 0.25, duration: 0.25, velocity: 0.5 + f * 0.12, element: "treble", voice: f === 3 && g.snareVoice === "clap" ? "clap" : "snare" });
+    }
+  }
+  return out;
 }
 
 const TAAL_DATA: Record<string, { beats: number; divisions: number[]; bol: string[]; khali: number[] }> = {
@@ -152,7 +236,7 @@ function vibhagStarts(divisions: number[]): number[] {
 // Natural accent groupings for odd meters, in beats — 5 → 3+2, 7 → 2+2+3, etc.
 function meterGroups(num: number): number[] {
   switch (num) {
-    case 5:  return Math.random() > 0.5 ? [3, 2] : [2, 3];
+    case 5:  return R() > 0.5 ? [3, 2] : [2, 3];
     case 7:  return pick([[2, 2, 3], [3, 2, 2], [2, 3, 2]]);
     case 9:  return [3, 3, 3];
     case 10: return [3, 3, 2, 2];
@@ -198,7 +282,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
         }
 
         // Ghost subdivision on non-khali beats — soft "&" stroke for flow
-        if (!isKhali && !isSam && Math.random() > 0.68 && wants("mid")) {
+        if (!isKhali && !isSam && R() > 0.68 && wants("mid")) {
           events.push({
             beat: beatOffset + 0.5, duration: 0.5, velocity: vel * 0.4,
             element: "mid", bol: "Ne", isSam: false, isKhali: false,
@@ -209,7 +293,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
       // TiRaKiTa fill — sixteenths on the beat before the next Sam.
       // More likely on later cycles (the pattern "opens up" over time).
       const fillChance = 0.25 + (cycle / Math.max(params.bars - 1, 1)) * 0.35;
-      if (Math.random() < fillChance && wants("treble")) {
+      if (R() < fillChance && wants("treble")) {
         const fillBols = ["Ti", "Ra", "Ki", "Ta"];
         const fillBeat = cycle * taal.beats + taal.beats - 1;
         fillBols.forEach((fb, fi) => {
@@ -223,6 +307,8 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
       }
     }
 
+  } else if (params.groove && GROOVES[params.groove] && (params.timeSignature ?? "4/4") === "4/4") {
+    events.push(...grooveBars(params, GROOVES[params.groove]));
   } else {
     // Western rhythm generation — kick (bass) / snare (treble) / hat (mid)
     const ts = params.timeSignature ?? "4/4";
@@ -245,11 +331,11 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
         if (num === 4 || num === 2) {
           // Beat 3 kick (rock/pop), occasional syncopated push on the "& of 2"
           if (num === 4) events.push({ beat: barStart + 2, duration: 1, velocity: rand(0.72, 0.82), element: "bass" });
-          if (Math.random() > 0.6) events.push({ beat: barStart + (num === 4 ? 2.5 : 1.5), duration: 0.5, velocity: rand(0.55, 0.68), element: "bass" });
+          if (R() > 0.6) events.push({ beat: barStart + (num === 4 ? 2.5 : 1.5), duration: 0.5, velocity: rand(0.55, 0.68), element: "bass" });
         } else if (isCompound) {
           // Compound meter — kick on each dotted-quarter group start
           for (let g = 1.5; g < beatsPerBar; g += 1.5) {
-            if (Math.random() > 0.35) events.push({ beat: barStart + g, duration: 0.5, velocity: rand(0.6, 0.75), element: "bass" });
+            if (R() > 0.35) events.push({ beat: barStart + g, duration: 0.5, velocity: rand(0.6, 0.75), element: "bass" });
           }
         } else if (groups.length > 0) {
           // Odd meter — kick anchors each grouping (5 = 3+2, 7 = 2+2+3 …)
@@ -260,7 +346,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
           });
         } else if (num === 3) {
           // Waltz — occasional pickup kick on beat 3
-          if (Math.random() > 0.7) events.push({ beat: barStart + 2.5, duration: 0.5, velocity: rand(0.5, 0.6), element: "bass" });
+          if (R() > 0.7) events.push({ beat: barStart + 2.5, duration: 0.5, velocity: rand(0.5, 0.6), element: "bass" });
         }
       }
 
@@ -281,7 +367,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
           events.push({ beat: barStart + beforeLast * (den === 8 ? eighth : 1), duration: 1, velocity: rand(0.74, 0.82), element: "treble" });
         }
         // Ghost snare — soft grace on the "e" or "a" for pocket (4/4 only)
-        if (num === 4 && Math.random() > 0.65) {
+        if (num === 4 && R() > 0.65) {
           events.push({ beat: barStart + pick([0.75, 2.75, 3.5]), duration: 0.25, velocity: rand(0.2, 0.3), element: "treble" });
         }
       }
@@ -291,7 +377,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
         const step   = eighth;
         const hatEnd = isFillBar ? beatsPerBar - 1 : beatsPerBar; // leave room for fill
         for (let h = 0; h < hatEnd - 0.01; h += step) {
-          if (Math.random() > 0.92) continue; // rare gap — breathing room
+          if (R() > 0.92) continue; // rare gap — breathing room
           const onBeat = Math.abs(h % 1) < 0.01;
           events.push({
             beat: barStart + h, duration: step,
@@ -321,7 +407,7 @@ export function generateRhythmPattern(params: RhythmParams): RhythmEvent[] {
 // MELODY GENERATOR — Rule-based for Indian Ragas, harmony-aware for Western
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type PlayingStyle = "melody" | "chords" | "arpeggiated" | "two-hand";
+export type PlayingStyle = "melody" | "chords" | "arpeggiated" | "two-hand" | "bassline" | "pad";
 export type PianoType    = "grand" | "rhodes" | "honkytonk" | "upright";
 
 export interface MelodyParams {
@@ -335,6 +421,12 @@ export interface MelodyParams {
   instrument:   string;
   playingStyle?: PlayingStyle; // default: "melody"
   pianoType?:    PianoType;    // only used when instrument is Piano
+  /** V3 — beats per bar (quarter notes): 4/4 → 4, 3/4 → 3, 6/8 → 3, 7/8 → 3.5. Default 4. */
+  beatsPerBar?:  number;
+  /** V3 — 7th chords (and 9ths on pads) instead of plain triads. */
+  extensions?:   boolean;
+  /** V3 — genre groove id, shapes the bassline rhythm (trap → 808 slides, house → offbeat…). */
+  groove?:       GrooveId;
 }
 
 interface PoolNote { note: string; octave: number; interval: number; pitch: number }
@@ -360,11 +452,18 @@ const PROGRESSIONS_MAJOR: number[][] = [
   [0, 3, 4, 0],   // I  IV V  I
   [0, 5, 3, 4],   // I  vi IV V
   [0, 3, 0, 4],   // I  IV I  V
+  [0, 3, 5, 4],   // I  IV vi V
+  [5, 3, 0, 4],   // vi IV I  V  (the "sensitive" loop)
+  [0, 2, 3, 4],   // I  iii IV V
+  [1, 4, 0, 0],   // ii V  I  I  (jazz cadence)
 ];
 const PROGRESSIONS_MINOR: number[][] = [
   [0, 5, 2, 6],   // i  VI III VII (natural minor flavour)
   [0, 3, 4, 0],   // i  iv v  i
   [0, 6, 5, 4],   // i  VII VI v
+  [0, 5, 6, 0],   // i  VI VII i  (epic / cinematic)
+  [0, 3, 6, 2],   // i  iv VII III
+  [0, 0, 5, 6],   // i  i  VI VII (trap / drill loop)
 ];
 
 function buildNotePool(params: MelodyParams, rules?: typeof RAGA_RULES[string]): PoolNote[] {
@@ -385,10 +484,10 @@ function buildNotePool(params: MelodyParams, rules?: typeof RAGA_RULES[string]):
 // Build a diatonic triad on a given scale degree by stacking scale thirds.
 // Works for any scale length ≥ 5 (pentatonics included). Returns root-position
 // tones voiced ascending from a base octave, respecting deselected notes.
-function buildTriad(degree: number, scale: number[], pool: PoolNote[], baseOctave: number): PoolNote[] {
+function buildTriad(degree: number, scale: number[], pool: PoolNote[], baseOctave: number, voices = 3): PoolNote[] {
   const len = scale.length;
   const tones: PoolNote[] = [];
-  for (let stack = 0; stack < 3; stack++) {
+  for (let stack = 0; stack < voices; stack++) {
     const degIdx   = (degree + stack * 2) % len;
     const wrapped  = Math.floor((degree + stack * 2) / len);
     const interval = scale[degIdx];
@@ -449,14 +548,31 @@ export function generateMelodyPattern(params: MelodyParams): MelodyNote[] {
   const pool  = buildNotePool(params, rules);
   if (pool.length === 0) return [];
 
+  if (rules && (style === "pad" || style === "bassline")) return ragaDrone(params, rules, pool, style);
   if (rules) return generateRagaMelody(params, rules, pool, style);
   return generateWesternMelody(params, pool, style);
 }
 
 // ── WESTERN — harmony-aware, motif-structured, voice-led ─────────────────────
+// Rhythm cells that fill a bar of any length (quarter-note beats): 4 uses the
+// classic cells; others are built from 2- and 3-beat groups (+ a half beat for 7/8).
+function cellsFor(beats: number, cadence = false): number[] {
+  if (Math.abs(beats - 4) < 0.01) return pick(cadence ? CELLS_CADENCE : CELLS_WESTERN);
+  const parts: number[] = [];
+  let left = beats;
+  const g2 = [[1, 1], [0.5, 0.5, 1], [1.5, 0.5], [2]], g3 = [[1, 1, 1], [2, 1], [1, 0.5, 0.5, 1], [1.5, 1.5], [3]];
+  while (left > 0.01) {
+    if (left >= 3 && (left !== 4 || R() < 0.5)) { parts.push(...(cadence && left === 3 ? [3] : pick(g3))); left -= 3; }
+    else if (left >= 2) { parts.push(...(cadence && left === 2 ? [2] : pick(g2))); left -= 2; }
+    else { parts.push(left); left = 0; }
+  }
+  return parts;
+}
+
 function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: PlayingStyle): MelodyNote[] {
   const notes: MelodyNote[] = [];
   const bars  = Math.max(1, params.phraseLength);
+  const bpb   = params.beatsPerBar ?? 4;
   const scale = [...new Set(params.intervals.map(i => i % 12))].sort((a, b) => a - b);
   const isMinor = scale.includes(3) && !scale.includes(4);
 
@@ -471,8 +587,9 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
   let prevVoicing: PoolNote[] | null = null;
   for (let b = 0; b < bars; b++) {
     const degree = b === bars - 1 ? 0 : progRaw[b % progRaw.length];
-    let rootPos  = buildTriad(degree, scale, pool, midOct);
-    if (rootPos.length < 2) rootPos = buildTriad(0, scale, pool, midOct);
+    const voices = params.extensions ? (style === "pad" ? 5 : 4) : 3;
+    let rootPos  = buildTriad(degree, scale, pool, midOct, voices);
+    if (rootPos.length < 2) rootPos = buildTriad(0, scale, pool, midOct, voices);
     const voicing = nearestVoicing(rootPos, prevVoicing, pool);
     chords.push({ voicing, root: rootPos[0] });
     prevVoicing = voicing;
@@ -480,12 +597,12 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
 
   // ── Style: block chords — comping with voice leading and pedal ──
   if (style === "chords") {
-    const compCells = [[2, 2], [1, 1, 2], [2, 1, 1], [1.5, 1.5, 1], [4]];
+    const compCells = Math.abs(bpb - 4) < 0.01 ? [[2, 2], [1, 1, 2], [2, 1, 1], [1.5, 1.5, 1], [4]] : [cellsFor(bpb), cellsFor(bpb), [bpb]];
     const cellA = pick(compCells);
     for (let b = 0; b < bars; b++) {
       const { voicing, root } = chords[b];
       const isLastBar = b === bars - 1;
-      const cell = isLastBar ? [4] : b % 4 === 2 ? pick(compCells) : cellA; // A A B A form
+      const cell = isLastBar ? [bpb] : b % 4 === 2 ? pick(compCells) : cellA; // A A B A form
       cell.forEach((dur, slot) => {
         const lastSlot = slot === cell.length - 1;
         // Pedal holds through the harmony, lifts on the bar's last slot so
@@ -493,7 +610,7 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
         const pedal = isLastBar ? true : !lastSlot;
         const artic: Articulation | undefined =
           isLastBar ? "tenuto"
-          : slot > 0 && dur <= 1 && Math.random() < 0.35 ? "staccato"
+          : slot > 0 && dur <= 1 && R() < 0.35 ? "staccato"
           : undefined;
         notes.push({
           note: root.note, octave: root.octave, duration: dur,
@@ -515,26 +632,88 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
       const bottom = voicing[0];
       const top    = pool.find(p => p.interval % 12 === bottom.interval % 12 && p.pitch === bottom.pitch + 12);
       const shape  = top ? [...voicing, top] : [...voicing, voicing[voicing.length - 1]];
-      const order  = [0, 1, 2, 3, 2, 1, 0, 1].map(i => Math.min(i, shape.length - 1));
+      const eighths = Math.round(bpb * 2);
+      const order  = Array.from({ length: eighths }, (_, k) => [0, 1, 2, 3, 2, 1, 0, 1][k % 8]).map(i => Math.min(i, shape.length - 1));
       order.forEach((idx, s) => {
         const n = shape[idx];
-        const t = (b + s / 8) / bars;
+        const t = (b + s / eighths) / bars;
         notes.push({
           note: n.note, octave: n.octave, duration: 0.5,
           velocity: clamp01(0.55 + arch(t) * 0.2 + (s === 0 ? 0.1 : 0) + rand(-0.03, 0.03)),
           playingStyle: "arpeggiated",
           chordNotes: s === 0 ? shape.map(x => ({ note: x.note, octave: x.octave })) : undefined,
           articulation: "legato",
-          pedal: s !== 7, // lift on the last eighth so the next harmony is clean
+          pedal: s !== eighths - 1, // lift on the last eighth so the next harmony is clean
         });
       });
     }
     return notes;
   }
 
+  // ── Style: pad — whole-bar sustained chords, voice-led, overlapping (V3) ──
+  if (style === "pad") {
+    for (let b = 0; b < bars; b++) {
+      const { voicing, root } = chords[b];
+      notes.push({
+        note: root.note, octave: root.octave, duration: bpb, velocity: clamp01(0.62 + arch((b + 0.5) / bars) * 0.12 + rand(-0.03, 0.03)),
+        chordNotes: voicing.map(t => ({ note: t.note, octave: t.octave })), playingStyle: "pad", articulation: "legato",
+      });
+    }
+    return notes;
+  }
+
+  // ── Style: bassline — follows the chord roots; rhythm from the groove (V3) ──
+  if (style === "bassline") {
+    const g = params.groove ?? "pop";
+    const is808 = /808/.test(params.instrument);
+    const bassOct = Math.max(0, Math.min(2, params.octaveRange[0] - 1));
+    const rootAt = (b: number, octShift = 0) => {
+      const r = chords[b].root;
+      return { note: r.note, octave: bassOct + octShift, iv: r.interval % 12 };
+    };
+    const fifthOf = (b: number) => { const r = rootAt(b); const iv = (r.iv + 7) % 12; const p = pool.find(x => x.interval % 12 === iv); return p ? { note: p.note, octave: bassOct } : null; };
+    // per-groove one-bar rhythms in 16ths: [step, length-in-steps, which] — which: r root, o octave, f fifth, a approach
+    const RH: Record<string, [number, number, string][][]> = {
+      pop:       [[[0, 4, "r"], [6, 2, "r"], [8, 4, "r"], [12, 2, "f"], [14, 2, "r"]], [[0, 6, "r"], [6, 2, "r"], [8, 6, "f"], [14, 2, "a"]]],
+      boombap:   [[[0, 3, "r"], [6, 2, "r"], [10, 4, "f"], [14, 2, "a"]], [[0, 6, "r"], [10, 3, "r"], [13, 3, "o"]]],
+      trap:      [[[0, 10, "r"], [10, 6, "r"]], [[0, 7, "r"], [7, 3, "o"], [11, 5, "r"]]],
+      house:     [[[2, 2, "r"], [6, 2, "r"], [10, 2, "r"], [14, 2, "o"]], [[2, 2, "r"], [6, 2, "o"], [10, 2, "r"], [14, 2, "f"]]],
+      reggaeton: [[[0, 3, "r"], [3, 3, "r"], [8, 3, "f"], [11, 5, "r"]]],
+      afrobeat:  [[[0, 3, "r"], [3, 4, "r"], [10, 2, "f"], [12, 4, "o"]], [[0, 6, "r"], [7, 3, "f"], [10, 6, "r"]]],
+      lofi:      [[[0, 6, "r"], [8, 4, "f"], [14, 2, "a"]]],
+      dnb:       [[[0, 6, "r"], [10, 6, "r"]], [[0, 3, "r"], [3, 7, "o"], [10, 6, "r"]]],
+      rnb:       [[[0, 5, "r"], [6, 2, "o"], [8, 5, "f"], [14, 2, "a"]]],
+    };
+    const variants = RH[g] ?? RH.pop;
+    const stepsPerBar = Math.round(bpb * 4);
+    let prevPitch = -1;
+    for (let b = 0; b < bars; b++) {
+      const pat = Math.abs(bpb - 4) < 0.01 ? variants[(b % 2) % variants.length] : [[0, Math.max(2, stepsPerBar - 4), "r"], [stepsPerBar - 4, 4, "f"]] as [number, number, string][];
+      let cursor = 0;
+      for (const [st, len, which] of pat) {
+        if (st > cursor) { notes.push({ note: "rest", octave: 0, duration: (st - cursor) / 4, velocity: 0, isRest: true }); }
+        const next = b + 1 < bars ? rootAt(b + 1) : rootAt(0);
+        const n = which === "o" ? rootAt(b, 1) : which === "f" ? (fifthOf(b) ?? rootAt(b))
+          : which === "a" ? { note: NOTE_NAMES[(NOTE_NAMES.indexOf(next.note) + 11) % 12], octave: next.octave } // leading-tone approach into the next root
+          : rootAt(b);
+        const pitch = n.octave * 12 + NOTE_NAMES.indexOf(n.note);
+        notes.push({
+          note: n.note, octave: n.octave, duration: len / 4, velocity: clamp01((st === 0 ? 0.9 : 0.74) + rand(-0.04, 0.04)),
+          playingStyle: "bassline", articulation: is808 || len >= 6 ? "tenuto" : len <= 2 ? "staccato" : undefined,
+          glide: is808 && prevPitch >= 0 && pitch !== prevPitch && (which === "o" || R() < 0.25),
+        });
+        prevPitch = pitch;
+        cursor = st + len;
+      }
+      if (cursor < stepsPerBar) notes.push({ note: "rest", octave: 0, duration: (stepsPerBar - cursor) / 4, velocity: 0, isRest: true });
+    }
+    return notes;
+  }
+
   // ── Styles: single melody / two-hand — motif form A A B A' ──
-  const cellA = pick(CELLS_WESTERN);
-  const cellB = pick(CELLS_WESTERN.filter(c => c !== cellA));
+  const fourFour = Math.abs(bpb - 4) < 0.01;
+  const cellA = fourFour ? pick(CELLS_WESTERN) : cellsFor(bpb);
+  const cellB = fourFour ? pick(CELLS_WESTERN.filter(c => c !== cellA)) : cellsFor(bpb);
   let prevPitch = chords[0].root.pitch;
 
   // Melodic motif for the A bars: scale-degree offsets from each bar's chord
@@ -544,18 +723,18 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
   for (let b = 0; b < bars; b++) {
     const isLast  = b === bars - 1;
     const barRole = isLast ? "cadence" : b % 4 === 2 ? "B" : "A";
-    const cell    = barRole === "cadence" ? pick(CELLS_CADENCE) : barRole === "B" ? cellB : cellA;
+    const cell    = barRole === "cadence" ? cellsFor(bpb, true) : barRole === "B" ? cellB : cellA;
     const { voicing, root } = chords[b];
     const chordPitches = new Set(voicing.map(t => t.interval % 12));
     let beatInBar = 0;
     let fifthAttached = false;
 
     cell.forEach((dur, slot) => {
-      const t = (b + beatInBar / 4) / bars;
+      const t = (b + beatInBar / bpb) / bars;
       const strong = beatInBar % 2 === 0; // beats 1 and 3
 
       // Occasional breath — rest on a weak slot, never on the downbeat
-      if (!strong && slot > 0 && !isLast && Math.random() > 0.9) {
+      if (!strong && slot > 0 && !isLast && R() > 0.9) {
         notes.push({ note: "rest", octave: 0, duration: dur, velocity: 0, isRest: true });
         beatInBar += dur;
         return;
@@ -609,7 +788,7 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
         (isLast && slot === cell.length - 1) ? "tenuto"
         : dur <= 0.5 ? "legato"
         : dur >= 1.5 ? "tenuto"
-        : (!strong && Math.random() < 0.22) ? "staccato"
+        : (!strong && R() < 0.22) ? "staccato"
         : undefined;
 
       // Pedal — engage on long notes and landings, never under staccato
@@ -645,6 +824,27 @@ function generateWesternMelody(params: MelodyParams, pool: PoolNote[], style: Pl
   return notes;
 }
 
+// ── INDIAN — drone pad / bass (V3): Sa with Pa (or the vadi when Pa is forbidden).
+// Triads would break raga grammar, so the harmonic bed is the tanpura's: Sa–Pa–Sa'.
+function ragaDrone(params: MelodyParams, rules: typeof RAGA_RULES[string], pool: PoolNote[], style: PlayingStyle): MelodyNote[] {
+  const bpb = params.beatsPerBar ?? 4, lo = params.octaveRange[0];
+  const sa = pool.find(n => n.interval % 12 === 0 && n.octave === lo) ?? pool[0];
+  const fifthIv = rules.forbidden.includes(7) ? rules.vadi : 7;
+  const pa = pool.find(n => n.interval % 12 === fifthIv && n.pitch > sa.pitch) ?? sa;
+  const notes: MelodyNote[] = [];
+  for (let b = 0; b < Math.max(1, params.phraseLength); b++) {
+    if (style === "pad") {
+      notes.push({ note: sa.note, octave: sa.octave, duration: bpb, velocity: clamp01(0.62 + rand(-0.03, 0.03)), playingStyle: "pad", articulation: "legato",
+        chordNotes: [{ note: sa.note, octave: sa.octave }, { note: pa.note, octave: pa.octave }, { note: sa.note, octave: sa.octave + 1 }] });
+    } else {
+      const bo = Math.max(0, lo - 2), half = Math.max(1, Math.floor(bpb / 2));
+      notes.push({ note: sa.note, octave: bo, duration: half, velocity: 0.88, playingStyle: "bassline", articulation: "tenuto" });
+      notes.push({ note: pa.note, octave: bo, duration: bpb - half, velocity: 0.72, playingStyle: "bassline" });
+    }
+  }
+  return notes;
+}
+
 // ── INDIAN — raga-rule walk with pakad restatement ───────────────────────────
 function generateRagaMelody(
   params: MelodyParams,
@@ -653,7 +853,7 @@ function generateRagaMelody(
   style: PlayingStyle,
 ): MelodyNote[] {
   const notes: MelodyNote[] = [];
-  const totalBeats = params.phraseLength * 4;
+  const totalBeats = params.phraseLength * (params.beatsPerBar ?? 4);
 
   let aarohPool  = pool.filter(n => rules.aaroh.includes(n.interval % 12)  || rules.aaroh.includes((n.interval % 12) + 12));
   let avarohPool = pool.filter(n => rules.avaroh.includes(n.interval % 12) || rules.avaroh.includes((n.interval % 12) + 12));
@@ -734,7 +934,7 @@ function generateRagaMelody(
         pushRagaNote(target, dur, 0.80, "tenuto", true); // landings lean and ring
         currentBeat += dur;
         prev = target;
-        if (Math.random() > 0.5 && remaining > 1.5) {
+        if (R() > 0.5 && remaining > 1.5) {
           notes.push({ note: "rest", octave: 0, duration: 0.5, velocity: 0, isRest: true });
           currentBeat += 0.5;
         }
@@ -782,8 +982,8 @@ function generateRagaMelody(
     // Direction change — octave-aware, at the register extremes
     const highest = Math.max(...aarohPool.map(n => n.pitch));
     const lowest  = Math.min(...avarohPool.map(n => n.pitch));
-    if (isAscending  && prev.pitch >= highest - 3 && Math.random() > 0.3) isAscending = false;
-    if (!isAscending && prev.pitch <= lowest  + 3 && Math.random() > 0.4) isAscending = true;
+    if (isAscending  && prev.pitch >= highest - 3 && R() > 0.3) isAscending = false;
+    if (!isAscending && prev.pitch <= lowest  + 3 && R() > 0.4) isAscending = true;
   }
 
   // Closing — return to Sa in the low register (always runs; ≥1 beat reserved)

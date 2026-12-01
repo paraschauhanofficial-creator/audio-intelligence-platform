@@ -8,6 +8,8 @@
  */
 
 import { COMP_OFF, type CompSettings } from "../dsp/compressor";
+import type { ClipSpec } from "../generator/clip";
+import type { MelodyNote, RhythmEvent } from "../generator/patternGenerator";
 export type { CompSettings } from "../dsp/compressor";
 
 export type WidthMode = "normal" | "ms" | "haas";
@@ -107,6 +109,19 @@ export interface MixDecisionSnapshot {
   engine: string;          // e.g. "aura-mixer-v4 + aura-master-v2"
 }
 
+/**
+ * A track made by the Generate Instrument engine inside the DAW. Only the
+ * recipe + notes are saved (a few KB); the audio is rendered on the device
+ * when the session opens — no upload, no download, zero egress.
+ */
+export interface GeneratedTrack {
+  id: string;            // "gen-…" (also the channel key)
+  name: string;
+  startBar: number;      // 0-based bar where the part starts (the clip's own tempo / meter)
+  clip: { spec: ClipSpec; notes?: MelodyNote[]; events?: RhythmEvent[] };
+  createdAt: string;
+}
+
 export interface DawState {
   version: 1;
   genre: string;           // genre profile id used by the AI (see ../genre/profiles)
@@ -115,6 +130,7 @@ export interface DawState {
   fx: FxSettings;
   ai: MixDecisionSnapshot | null;    // what the AI did — "Reset to AI" target
   lastExport?: { at: string; lufs: number; truePeak: number; lra: number | null; path: string } | null;
+  generated?: GeneratedTrack[];      // tracks from "Generate instrument" (see GeneratedTrack)
   updatedAt: string;
 }
 
@@ -198,5 +214,6 @@ export function normaliseState(s: any): DawState | null {
   return {
     version: 1, genre: s.genre ?? ai?.genre ?? "other", channels, master: normaliseMaster(s.master), fx: { ...defaultFx(), ...(s.fx ?? {}) }, ai,
     lastExport: s.lastExport ?? null, updatedAt: s.updatedAt ?? new Date().toISOString(),
+    generated: Array.isArray(s.generated) ? s.generated.filter((g: GeneratedTrack) => g && typeof g.id === "string" && g.clip?.spec) : [],
   };
 }

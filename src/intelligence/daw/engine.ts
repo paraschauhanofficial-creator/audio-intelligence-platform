@@ -112,6 +112,37 @@ export class DawEngine {
     delete this.strips[id];
   }
 
+  // ── tracks added / changed / removed while the session is open ───────────
+  /** Add a track (e.g. a generated instrument). Playback carries on from the same spot. */
+  addTrack(t: EngineTrack, ch: ChannelSettings) {
+    const was = this.playing, pos = this.position;
+    if (was) this.pause();
+    this.channels[t.id] = ch;
+    this.tracks = [...this.tracks.filter(x => x.id !== t.id), t];
+    this.disposeStrip(t.id);
+    this.buildStripFor(t);
+    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    if (was) { this.offset = pos; void this.play(); }
+  }
+  /** Swap a track's audio (new variation, moved part) — same channel strip settings. */
+  replaceTrack(t: EngineTrack) {
+    const was = this.playing, pos = this.position;
+    if (was) this.pause();
+    this.tracks = this.tracks.map(x => (x.id === t.id ? t : x));
+    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    if (was) { this.offset = Math.min(pos, this.duration); void this.play(); }
+  }
+  removeTrack(id: string) {
+    const was = this.playing, pos = this.position;
+    if (was) this.pause();
+    this.tracks = this.tracks.filter(x => x.id !== id);
+    this.disposeStrip(id);
+    delete this.channels[id];
+    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    this.offset = Math.min(was ? pos : this.offset, this.duration);
+    if (was && this.tracks.length) void this.play();
+  }
+
   // ── transport ────────────────────────────────────────────────────────────
   get position(): number {
     if (!this.playing) return this.offset;
