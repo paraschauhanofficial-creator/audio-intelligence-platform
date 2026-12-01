@@ -24,7 +24,7 @@ import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
 import { resolveGenre, GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import Navbar from "@/components/Navbar";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
-import { getCachedAudio, setCachedAudio, hasCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
+import { cacheFirst, setCachedAudio, hasCachedAudio, deleteCachedAudio } from "@/lib/audioCache";
 import { Pipeline, Pill, Card, Compare, ABPlayer, MASTER_GOLD, type Step } from "@/components/project/ProjectParts";
 
 type Live = { stage: "analysing" | "mastering" | "saving"; label: string; startedAt: number };
@@ -81,16 +81,16 @@ export default function ProjectPage() {
 
   /** Cache-first audio: this device → (budget check) → Supabase, then cached. */
   const loadAudio = async (filePath: string, reason: "waveform_load" | "master_waveform_load" | "preview_play" | "download"): Promise<Blob | null> => {
-    const cached = await getCachedAudio(filePath);
-    if (cached) return cached;
-    const budget = await checkEgressBudget();
-    if (!budget.allowed) { setEgressBlocked(true); notifyEgressBlocked(); return null; }
-    const { data, error } = await supabase.storage.from("project-files").createSignedUrl(filePath, 600);
-    if (error || !data) return null;
-    const blob = await fetchAndLogAudio(data.signedUrl, reason, project?.id);
-    checkUsageSlabsAndNotify();
-    await setCachedAudio(filePath, blob);
-    setCachedMap(m => ({ ...m, [filePath]: true }));
+    const blob = await cacheFirst(filePath, async () => {
+      const budget = await checkEgressBudget();
+      if (!budget.allowed) { setEgressBlocked(true); notifyEgressBlocked(); return null; }
+      const { data, error } = await supabase.storage.from("project-files").createSignedUrl(filePath, 600);
+      if (error || !data) return null;
+      const b = await fetchAndLogAudio(data.signedUrl, reason, project?.id);
+      checkUsageSlabsAndNotify();
+      return b;
+    });
+    if (blob) setCachedMap(m => ({ ...m, [filePath]: true }));
     return blob;
   };
 

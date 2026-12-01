@@ -18,7 +18,7 @@
  */
 import { supabase } from "@/lib/supabase";
 import { fetchAndLogAudio, checkEgressBudget, checkUsageSlabsAndNotify, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
-import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
+import { cacheFirst, setCachedAudio } from "@/lib/audioCache";
 import type { Role, TimingRefKind, PitchMode } from "./session";
 import type { TimingSettings } from "./timing";
 import type { TuneSettings, ScaleId } from "./tune";
@@ -157,14 +157,13 @@ export async function listVocalProjects(): Promise<VocalProjectSummary[]> {
 
 /** Cache-first: this device → (playback budget) → Supabase once, then cached. */
 export async function fetchSavedAudio(path: string, projectId?: string): Promise<Blob | null> {
-  const hit = await getCachedAudio(path);
-  if (hit) return hit;
-  const budget = await checkEgressBudget();
-  if (!budget.allowed) { notifyEgressBlocked(); return null; }
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 600);
-  if (error || !data) return null;
-  const blob = await fetchAndLogAudio(data.signedUrl, "preview_play", projectId);
-  checkUsageSlabsAndNotify();
-  await setCachedAudio(path, blob);
-  return blob;
+  return cacheFirst(path, async () => {
+    const budget = await checkEgressBudget();
+    if (!budget.allowed) { notifyEgressBlocked(); return null; }
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 600);
+    if (error || !data) return null;
+    const blob = await fetchAndLogAudio(data.signedUrl, "preview_play", projectId);
+    checkUsageSlabsAndNotify();
+    return blob;
+  });
 }

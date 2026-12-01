@@ -42,10 +42,11 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Apply the saved light/dark theme before the first paint — no flash */}
+        {/* One address for the app (127.0.0.1 → localhost) so every page shares one set of
+            working copies on this device; then apply the saved theme before the first paint */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem("nokashi-theme")==="light")document.documentElement.classList.add("theme-light")}catch(e){}`,
+            __html: `try{if(location.hostname==="127.0.0.1"&&!/[?&]link=1/.test(location.search))location.replace(location.href.replace("//127.0.0.1","//localhost"))}catch(e){}try{if(localStorage.getItem("nokashi-theme")==="light")document.documentElement.classList.add("theme-light")}catch(e){}`,
           }}
         />
       </head>

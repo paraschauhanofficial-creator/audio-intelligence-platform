@@ -18,7 +18,7 @@
 
 import { supabase } from "@/lib/supabase";
 import { fetchAndLogAudio, notifyStorageBlocked } from "@/lib/usageTracking";
-import { getCachedAudio, setCachedAudio } from "@/lib/audioCache";
+import { cacheFirst, setCachedAudio } from "@/lib/audioCache";
 import { deleteProjectCompletely } from "@/lib/deleteProject";
 import { STEM_META, isStemKey, type DecodeFormat, type StemKey } from "./types";
 
@@ -249,14 +249,12 @@ export async function loadDecoderProject(projectId: string): Promise<DecoderProj
  * miss (logged + cached so it's free next time).
  */
 export async function loadSavedAudio(path: string, projectId: string): Promise<Blob> {
-  const cached = await getCachedAudio(path);
-  if (cached) return cached;
-
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 60 * 10);
-  if (error || !data?.signedUrl) throw new Error("Could not open this file.");
-
-  const blob = await fetchAndLogAudio(data.signedUrl, "preview_play", projectId);
-  setCachedAudio(path, blob);
+  const blob = await cacheFirst(path, async () => {
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 60 * 10);
+    if (error || !data?.signedUrl) throw new Error("Could not open this file.");
+    return fetchAndLogAudio(data.signedUrl, "preview_play", projectId);
+  });
+  if (!blob) throw new Error("Could not open this file.");
   return blob;
 }
 

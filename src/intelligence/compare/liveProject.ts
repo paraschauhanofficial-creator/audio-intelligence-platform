@@ -12,7 +12,7 @@
  *     one is removed, so the storage used doesn't grow). Cached in the browser.
  */
 import { supabase } from "@/lib/supabase";
-import { deleteCachedAudio, getCachedAudio, setCachedAudio } from "@/lib/audioCache";
+import { cacheFirst, deleteCachedAudio, setCachedAudio } from "@/lib/audioCache";
 import { checkEgressBudget, checkUsageSlabsAndNotify, fetchAndLogAudio, notifyEgressBlocked, notifyStorageBlocked } from "@/lib/usageTracking";
 import { BANDS, type BandKey } from "./analyze";
 import type { CycleReading, LiveChange, LiveScores } from "./live";
@@ -210,14 +210,13 @@ export async function uploadSongMap(projectId: string, blob: Blob, prevPath: str
 
 /** Cache-first download of the song map (another device: once, within the playback budget). */
 export async function downloadSongMap(path: string, projectId: string): Promise<Blob | null> {
-  const hit = await getCachedAudio(path);
-  if (hit) return hit;
-  const budget = await checkEgressBudget();
-  if (!budget.allowed) { notifyEgressBlocked(); return null; }
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 600);
-  if (error || !data) return null;
-  const blob = await fetchAndLogAudio(data.signedUrl, "daw_stem_load", projectId);
-  checkUsageSlabsAndNotify();
-  await setCachedAudio(path, blob);
-  return blob;
+  return cacheFirst(path, async () => {
+    const budget = await checkEgressBudget();
+    if (!budget.allowed) { notifyEgressBlocked(); return null; }
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 600);
+    if (error || !data) return null;
+    const blob = await fetchAndLogAudio(data.signedUrl, "daw_stem_load", projectId);
+    checkUsageSlabsAndNotify();
+    return blob;
+  });
 }
