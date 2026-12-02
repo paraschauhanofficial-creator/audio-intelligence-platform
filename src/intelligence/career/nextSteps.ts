@@ -261,7 +261,9 @@ export function coach(input: {
 export function genreIdFor(genres: string[]): string {
   const g = genres.join(" ").toLowerCase();
   const rules: [RegExp, string][] = [
-    [/punjabi|bhangra/, "punjabi"], [/bollywood|filmi|hindi/, "bollywood"], [/indian|desi|tamil|telugu|sufi/, "indian"],
+    [/devotional|spiritual|bhajan|kirtan|mantra/, "devotional"], [/sufi|ghazal|qawwali/, "sufi"],
+    [/punjabi|bhangra|haryanvi/, "punjabi"], [/bollywood|filmi|hindi/, "bollywood"], [/tamil/, "tamil"], [/telugu/, "telugu"],
+    [/indian pop|indie pop india/, "indianpop"], [/indian|desi|regional/, "indian"],
     [/hip.?hop|rap|trap|drill/, "hiphop"], [/r&b|rnb|soul/, "rnb"], [/k-?pop|j-?pop|asian/, "kpop"],
     [/latin|reggaeton|urbano/, "latin"], [/afro|amapiano/, "afro"], [/lo.?fi/, "lofi"], [/metal/, "metal"],
     [/house|techno|edm|dance/, "dance"], [/electro/, "electronic"], [/indie|alternative/, "alternative"],

@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Play, ExternalLink, UserRound, Flame, Earth } from "lucide-react";
 import { Card, Chip, Btn, Empty, Notice, timeAgo } from "@/components/grow/ui";
-import { P } from "./theme";
+import { P, alpha } from "./theme";
 import { cachedApi } from "@/lib/music/client";
 import {
   GENRES, REGIONS, SOURCE_LABEL, SOURCE_COLOR, regionFlag, regionLabel, fmtNum,
@@ -192,7 +192,7 @@ function LinkBtn({ href, color, children, title }: { href?: string; color: strin
   if (!href) return null;
   return (
     <a href={href} target="_blank" rel="noreferrer" title={title}
-      className="text-[11px] px-2 py-1 rounded-md border inline-flex items-center gap-1 hover:opacity-80" style={{ borderColor: color + "55", color }}>
+      className="text-[11px] px-2 py-1 rounded-md border inline-flex items-center gap-1 hover:opacity-80" style={{ borderColor: alpha(color, 0.33), color }}>
       {children}
     </a>
   );
@@ -210,7 +210,7 @@ function MergedRow({ t, i, onArtist }: { t: MergedTrack; i: number; onArtist: ()
         <button onClick={onArtist} className="text-sm truncate hover:underline" style={{ color: "var(--text-muted)" }}>{t.artist}</button>
         <div className="flex flex-wrap items-center gap-1.5 mt-1">
           {[...bySrc.entries()].map(([s, r]) => (
-            <span key={s} className="text-[10px] px-1.5 py-0.5 rounded font-semibold" style={{ backgroundColor: SOURCE_COLOR[s] + "22", color: SOURCE_COLOR[s] }}>
+            <span key={s} className="text-[10px] px-1.5 py-0.5 rounded font-semibold" style={{ backgroundColor: alpha(SOURCE_COLOR[s], 0.13), color: SOURCE_COLOR[s] }}>
               {SOURCE_LABEL[s]} #{r}
             </span>
           ))}
@@ -222,7 +222,7 @@ function MergedRow({ t, i, onArtist }: { t: MergedTrack; i: number; onArtist: ()
         <LinkBtn href={t.links.youtube} color={SOURCE_COLOR.youtube} title="Play on YouTube"><Play size={11} /> YouTube</LinkBtn>
         <LinkBtn href={t.links.spotify} color="#1DB954" title="Find on Spotify">Spotify</LinkBtn>
         <LinkBtn href={t.links.apple} color={SOURCE_COLOR.apple} title="Open in Apple Music">Apple</LinkBtn>
-        <button onClick={onArtist} title="Artist page" className="text-[11px] px-2 py-1 rounded-md border inline-flex items-center gap-1" style={{ borderColor: ACCENT + "55", color: ACCENT }}>
+        <button onClick={onArtist} title="Artist page" className="text-[11px] px-2 py-1 rounded-md border inline-flex items-center gap-1" style={{ borderColor: alpha(ACCENT, 0.33), color: ACCENT }}>
           <UserRound size={11} /> Artist
         </button>
       </div>

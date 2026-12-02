@@ -77,7 +77,7 @@ export function FollowPanel({ uid, onMe, onboarding }: { uid: string; onMe?: (id
         <Label>{onboarding ? "Search your artist name, then press This is me" : "Find an artist to follow"}</Label>
         <form onSubmit={e => { e.preventDefault(); search(); }} className="flex gap-2">
           <input value={q} onChange={e => setQ(e.target.value)} placeholder={onboarding ? "Your artist name, as on Spotify / Apple Music" : "Artist name"}
-            className="flex-1 rounded-lg px-3 py-2 text-sm border outline-none"
+            className="flex-1 min-w-0 rounded-lg px-3 py-2 text-sm border outline-none"
             style={{ backgroundColor: "var(--background)", borderColor: "var(--border)", color: "var(--text)" }} />
           <Btn type="submit" color={ACCENT} disabled={searching}><Search size={14} /> {searching ? "Searching…" : "Search"}</Btn>
         </form>

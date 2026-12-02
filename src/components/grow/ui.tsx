@@ -6,12 +6,13 @@ import { UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
-import { P } from "./theme";
+import { P, alpha, petrolVars } from "./theme";
 
+/** Follows the app's light/dark switch (html.theme-light, saved as nokashi-theme). */
 export function useDark() {
   const [dark, setDark] = useState(true);
   useEffect(() => {
-    setDark(localStorage.getItem("nokashi-theme") !== "light");
+    setDark(localStorage.getItem("nokashi-theme") !== "light" && !document.documentElement.classList.contains("theme-light"));
     const ob = new MutationObserver(() => setDark(!document.documentElement.classList.contains("theme-light")));
     ob.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => ob.disconnect();
@@ -24,12 +25,13 @@ export function GrowShell({ accent, title, subtitle, actions, children, wide }: 
   accent: string; title: string; subtitle?: ReactNode; actions?: ReactNode; children: (userId: string) => ReactNode; wide?: boolean;
 }) {
   const router = useRouter();
+  const dark = useDark();
   const [uid, setUid] = useState<string | null>(null);
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) => { if (!user) router.push("/login"); else setUid(user.id); });
   }, [router]);
   return (
-    <div className="min-h-screen relative" style={PETROL_VARS}>
+    <div className="min-h-screen relative" style={petrolVars(dark)}>
       <div className="relative z-50"><Navbar accentColor={accent} /></div>
       <div className={`relative z-10 mx-auto px-4 md:px-8 py-8 ${wide ? "max-w-7xl" : "max-w-6xl"}`}>
         <div className="flex flex-wrap items-end gap-3 justify-between mb-6">
@@ -46,12 +48,6 @@ export function GrowShell({ accent, title, subtitle, actions, children, wide }: 
   );
 }
 
-export const PETROL_VARS = {
-  "--background": P.bg, "--surface": P.surface, "--card": P.surfaceSolid, "--border": P.border,
-  "--text": P.text, "--text-muted": P.muted, "--accent": P.accent,
-  backgroundColor: P.bg, color: P.text,
-  backgroundImage: "radial-gradient(1200px 600px at 85% -10%, rgba(20,184,166,0.18), transparent 60%), radial-gradient(900px 500px at -10% 30%, rgba(15,118,110,0.18), transparent 60%)",
-} as React.CSSProperties;
 
 export const Card = ({ children, className = "", style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) => (
   <div className={`rounded-2xl border p-4 md:p-5 ${className}`} style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", ...style }}>{children}</div>
@@ -65,7 +61,7 @@ export function Chip({ active, color, onClick, children, title }: { active?: boo
   return (
     <button onClick={onClick} title={title}
       className="text-xs px-3 py-1.5 rounded-full border transition whitespace-nowrap"
-      style={{ borderColor: active ? color : "var(--border)", backgroundColor: active ? color + "22" : "transparent", color: active ? color : "var(--text-muted)", fontWeight: active ? 600 : 400 }}>
+      style={{ borderColor: active ? color : "var(--border)", backgroundColor: active ? alpha(color, 0.13) : "transparent", color: active ? color : "var(--text-muted)", fontWeight: active ? 600 : 400 }}>
       {children}
     </button>
   );
@@ -77,7 +73,7 @@ export function Btn({ children, onClick, color, ghost, disabled, title, small, t
   return (
     <button type={type ?? "button"} onClick={onClick} disabled={disabled} title={title}
       className={`${small ? "text-xs px-3 py-1.5" : "text-sm px-4 py-2"} rounded-lg font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5`}
-      style={ghost ? { border: `1px solid ${color}66`, color } : { backgroundColor: color, color: "#0b0b0b" }}>
+      style={ghost ? { border: `1px solid ${alpha(color, 0.4)}`, color } : { backgroundColor: color, color: color === P.accent || color === P.primary ? P.primaryText : "#0b0b0b" }}>
       {children}
     </button>
   );
@@ -85,7 +81,7 @@ export function Btn({ children, onClick, color, ghost, disabled, title, small, t
 
 export function Stat({ label, value, sub, color, delta }: { label: string; value: string; sub?: ReactNode; color: string; delta?: { v: number | null; label: string } }) {
   return (
-    <div className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "rgba(127,127,127,0.04)" }}>
+    <div className="rounded-xl border p-3 min-w-0" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
       <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-semibold" style={{ color: "var(--text-muted)" }}>
         <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: color }} />{label}
       </div>
@@ -117,7 +113,7 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export function Notice({ children, color = "#F0A500" }: { children: ReactNode; color?: string }) {
-  return <div className="text-xs rounded-lg px-3 py-2 border" style={{ borderColor: color + "55", backgroundColor: color + "12", color: "var(--text)" }}>{children}</div>;
+  return <div className="text-xs rounded-lg px-3 py-2 border" style={{ borderColor: alpha(color, 0.33), backgroundColor: alpha(color, 0.07), color: "var(--text)" }}>{children}</div>;
 }
 
 export const timeAgo = (iso: string) => {

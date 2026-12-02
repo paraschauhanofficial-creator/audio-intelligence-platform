@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabase";
 import { GrowShell, Card, Btn, Empty, Notice, Stat, Sparkline, Avatar, timeAgo } from "@/components/grow/ui";
 import { fmtNum, GENRES } from "@/lib/music/types";
 import { growth } from "@/intelligence/career/nextSteps";
-import { P, BRAND } from "@/components/grow/theme";
+import { P, BRAND, alpha } from "@/components/grow/theme";
 import { useArtistData, WATCH_COLS, Steps, YtBars, LinkAccounts, ExtLink, srcName, srcColor, fmtDate, type WatchRow } from "@/components/grow/artist";
 
 const ACCENT = P.accent;
@@ -107,7 +107,7 @@ function Artist({ uid }: { uid: string }) {
           {adhoc ? (
             <>
               <Btn color={ACCENT} onClick={() => track(false)}><Plus size={14} /> Track growth</Btn>
-              <Btn ghost color="#FBBF24" onClick={() => track(true)}><Star size={14} /> This is me</Btn>
+              <Btn ghost color={P.warn} onClick={() => track(true)}><Star size={14} /> This is me</Btn>
             </>
           ) : (
             <Btn ghost small color={ACCENT} onClick={() => setShowLinks(v => !v)}><Link2 size={13} /> Link accounts</Btn>
@@ -155,7 +155,7 @@ function Artist({ uid }: { uid: string }) {
             <p className="font-bold mb-3">Latest releases</p>
             {!latest ? <Empty>No releases found.</Empty> : (
               <>
-                <a href={latest.url} target="_blank" rel="noreferrer" className="flex gap-4 items-center rounded-xl p-3 mb-3 border hover:opacity-90" style={{ borderColor: ACCENT + "55", backgroundColor: ACCENT + "0d" }}>
+                <a href={latest.url} target="_blank" rel="noreferrer" className="flex gap-4 items-center rounded-xl p-3 mb-3 border hover:opacity-90" style={{ borderColor: alpha(ACCENT, 0.33), backgroundColor: alpha(ACCENT, 0.05) }}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   {latest.artwork && <img src={latest.artwork} alt="" className="w-24 h-24 rounded-lg object-cover" />}
                   <div>
@@ -273,7 +273,7 @@ function Artist({ uid }: { uid: string }) {
               <div className="flex flex-wrap gap-1.5">
                 {m.lastfm.similar.map(s => (
                   <button key={s.name} onClick={() => router.push(`/projects/artists/view?name=${encodeURIComponent(s.name)}`)}
-                    className="text-xs px-2.5 py-1 rounded-full border hover:opacity-80" style={{ borderColor: ACCENT + "55", color: ACCENT }}>{s.name}</button>
+                    className="text-xs px-2.5 py-1 rounded-full border hover:opacity-80" style={{ borderColor: alpha(ACCENT, 0.33), color: ACCENT }}>{s.name}</button>
                 ))}
               </div>
             </Card>

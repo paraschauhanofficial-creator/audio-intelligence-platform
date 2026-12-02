@@ -14,7 +14,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { Upload, Send, CalendarClock, Trash2, RotateCcw, SquarePlay as Youtube, Camera as Instagram, ExternalLink, CheckCircle2, XCircle, Loader2, Clock, Film, ImageIcon } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { Card, Btn, Empty, Notice, Label, Chip, timeAgo } from "@/components/grow/ui";
-import { P, BRAND } from "./theme";
+import { P, BRAND, alpha } from "./theme";
 import { api, setNextDue, setReminders } from "@/lib/music/client";
 import type { ScheduledPost, PostTarget, IgKind, YoutubeMeta, TargetResult, PostStatus } from "@/lib/music/types";
 
@@ -66,7 +66,7 @@ export function PublishPanel({ uid, onAccounts }: { uid: string; onAccounts?: (a
       {banner && <Notice color={banner.ok ? ACCENT : "#f43f5e"}>{banner.text}</Notice>}
       {acc?.tableMissing && <Notice>The Publish tables aren&apos;t in Supabase yet. Run <b>supabase/grow-module.sql</b> once in Supabase → SQL Editor.</Notice>}
       <AccountsBar acc={acc} onChange={loadAcc} onMsg={setBanner} />
-      <div className="grid xl:grid-cols-[1fr_420px] gap-4 items-start">
+      <div className="grid xl:grid-cols-[minmax(0,1fr)_420px] gap-4 items-start [&>*]:min-w-0">
         <Composer uid={uid} acc={acc} onDone={(msg, ok) => { setBanner({ text: msg, ok }); loadPosts(); }} />
         <Queue posts={posts} onChange={loadPosts} />
       </div>
@@ -106,7 +106,7 @@ export function AccountsBar({ acc, onChange, onMsg }: { acc: Accounts | null; on
   };
 
   return (
-    <div className="grid md:grid-cols-2 gap-3">
+    <div className="grid md:grid-cols-2 gap-3 [&>*]:min-w-0">
       <Card className="flex items-center gap-3">
         <Youtube size={26} style={{ color: YT }} />
         <div className="flex-1 min-w-0">
@@ -148,7 +148,7 @@ export function AccountsBar({ acc, onChange, onMsg }: { acc: Accounts | null; on
             <p className="text-xs" style={{ color: "var(--text-muted)" }}>
               Or paste an access token for your own account (Meta for Developers → your app → Instagram → API setup with Instagram login → Generate token). It&apos;s stored server-side only.
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <input type="password" value={igToken} onChange={e => setIgToken(e.target.value)} placeholder="IGAA…" autoComplete="off"
                 className="flex-1 rounded-lg px-3 py-2 text-sm border outline-none" style={{ backgroundColor: "var(--background)", borderColor: "var(--border)", color: "var(--text)" }} />
               <Btn small color={IGC} onClick={() => connectIg()} disabled={!igToken.trim() || busy === "ig"}>{busy === "ig" ? "Checking…" : "Save"}</Btn>
@@ -346,7 +346,7 @@ function Composer({ uid, acc, onDone }: { uid: string; acc: Accounts | null; onD
       <input ref={fileRef} type="file" accept="video/mp4,video/quicktime,video/*,image/jpeg,image/png,image/webp" className="hidden" onChange={e => pick(e.target.files?.[0])} />
       {!media ? (
         <button onClick={() => fileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); pick(e.dataTransfer.files?.[0]); }}
-          className="w-full rounded-xl border-2 border-dashed py-10 flex flex-col items-center gap-2 transition hover:opacity-80" style={{ borderColor: ACCENT + "66" }}>
+          className="w-full rounded-xl border-2 border-dashed py-10 flex flex-col items-center gap-2 transition hover:opacity-80" style={{ borderColor: alpha(ACCENT, 0.4) }}>
           <Upload size={26} style={{ color: ACCENT }} />
           <span className="font-semibold">Drop a video or image here</span>
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>MP4/MOV for YouTube + Reels · JPG/PNG for Instagram posts and stories</span>
@@ -370,7 +370,7 @@ function Composer({ uid, acc, onDone }: { uid: string; acc: Accounts | null; onD
       {/* Where */}
       <div className="mt-5">
         <Label>Post to</Label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Chip color={YT} active={targets.includes("youtube")} onClick={() => toggle("youtube")} title={!autoYt ? "Not connected: you'll get a reminder with everything ready to paste" : "Posts automatically"}>
             <Youtube size={12} className="inline -mt-0.5" /> YouTube{acc && !autoYt ? " · you post, we remind" : ""}
           </Chip>
@@ -390,7 +390,7 @@ function Composer({ uid, acc, onDone }: { uid: string; acc: Accounts | null; onD
       {targets.includes("instagram") && (
         <div className="mt-4">
           <Label>Instagram as</Label>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {(media?.kind === "image" ? ["post", "story"] : ["reel", "story"]).map(k => (
               <Chip key={k} color={IGC} active={igKind === k} onClick={() => setIgKind(k as IgKind)}>{k === "reel" ? "Reel" : k === "post" ? "Feed post" : "Story"}</Chip>
             ))}
@@ -399,7 +399,7 @@ function Composer({ uid, acc, onDone }: { uid: string; acc: Accounts | null; onD
       )}
 
       {targets.includes("youtube") && (
-        <div className="mt-5 rounded-xl border p-3 space-y-3" style={{ borderColor: YT + "44" }}>
+        <div className="mt-5 rounded-xl border p-3 space-y-3" style={{ borderColor: alpha(YT, 0.27) }}>
           <div className="flex items-center gap-2 font-semibold text-sm"><Youtube size={15} style={{ color: YT }} /> YouTube details</div>
           <div>
             <Label>Title · {yt.title.length}/100</Label>
@@ -417,7 +417,7 @@ function Composer({ uid, acc, onDone }: { uid: string; acc: Accounts | null; onD
             </div>
             <div>
               <Label>Visibility</Label>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {(["public", "unlisted", "private"] as const).map(p => <Chip key={p} color={YT} active={yt.privacy === p} onClick={() => setYt({ ...yt, privacy: p })}>{p}</Chip>)}
               </div>
             </div>
@@ -585,7 +585,7 @@ function Queue({ posts, onChange }: { posts: ScheduledPost[] | null; onChange: (
     return (
       <div className="py-3 border-b last:border-b-0" style={{ borderColor: "var(--border)" }}>
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: st.color + "22", color: st.color }}>{st.label}</span>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: alpha(st.color, 0.13), color: st.color }}>{st.label}</span>
           <span className="text-xs" style={{ color: "var(--text-muted)" }}>
             {due > now ? `${new Date(due).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : timeAgo(p.scheduled_at)}
           </span>

@@ -8,7 +8,7 @@ import { Card, Btn, Label, timeAgo } from "@/components/grow/ui";
 import { api, cachedApi } from "@/lib/music/client";
 import { fmtNum, GENRES, type ArtistMetrics, type Snapshot, type SnapshotMetrics, type TrendingResponse, type MergedTrack } from "@/lib/music/types";
 import { coach, genreIdFor, growth, AREA_LABEL, type Step } from "@/intelligence/career/nextSteps";
-import { P, BRAND } from "./theme";
+import { P, BRAND, alpha } from "./theme";
 
 const ACCENT = P.accent;
 const C = BRAND;
@@ -121,9 +121,9 @@ export function Steps({ steps }: { steps: Step[] }) {
             <div className="text-[11px] font-bold uppercase tracking-wider mb-1.5" style={{ color: col }}>{label}</div>
             <div className="space-y-2">
               {list.map(s => (
-                <div key={s.id} className="rounded-xl border" style={{ borderColor: open === s.id ? col + "77" : "var(--border)" }}>
+                <div key={s.id} className="rounded-xl border" style={{ borderColor: open === s.id ? alpha(col, 0.47) : "var(--border)" }}>
                   <button onClick={() => setOpen(open === s.id ? null : s.id)} className="w-full text-left px-3 py-2.5 flex items-center gap-2">
-                    <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold flex-shrink-0" style={{ backgroundColor: col + "22", color: col }}>{AREA_LABEL[s.area]}</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold flex-shrink-0" style={{ backgroundColor: alpha(col, 0.13), color: col }}>{AREA_LABEL[s.area]}</span>
                     <span className="font-semibold text-sm flex-1">{s.title}</span>
                     <span className="text-xs" style={{ color: "var(--text-muted)" }}>{open === s.id ? "−" : "+"}</span>
                   </button>
@@ -218,7 +218,7 @@ export function LinkAccounts({ row, onSaved }: { row: WatchRow; onSaved: (r: Wat
 }
 
 export function ExtLink({ href, color, children }: { href: string; color: string; children: React.ReactNode }) {
-  return <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border hover:opacity-80" style={{ borderColor: color + "55", color }}>{children}<ExternalLink size={10} /></a>;
+  return <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border hover:opacity-80" style={{ borderColor: alpha(color, 0.33), color }}>{children}<ExternalLink size={10} /></a>;
 }
 
 export const srcName = (s: string) => s === "spotify" ? "Spotify" : s === "apple" ? "Apple Music" : "Deezer";

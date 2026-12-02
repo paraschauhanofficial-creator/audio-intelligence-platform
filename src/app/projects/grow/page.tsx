@@ -9,8 +9,8 @@ import { useRouter } from "next/navigation";
 import { Play, Upload, Link2, RefreshCw, Check, ExternalLink, Sparkles, CalendarClock, Music2, SquarePlay, Camera, Disc3, ChevronDown } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
-import { Notice, Empty, Sparkline, timeAgo, PETROL_VARS } from "@/components/grow/ui";
-import { P, BRAND } from "@/components/grow/theme";
+import { Notice, Empty, Sparkline, timeAgo, useDark } from "@/components/grow/ui";
+import { P, BRAND, alpha, petrolVars } from "@/components/grow/theme";
 import { useArtistData, resolveYoutubeForMe, WATCH_COLS, Steps, YtBars, LinkAccounts, fmtDate, type WatchRow } from "@/components/grow/artist";
 import { PublishPanel, type Accounts } from "@/components/grow/PublishPanel";
 import { TrendingPanel } from "@/components/grow/TrendingPanel";
@@ -28,8 +28,6 @@ const SECTIONS = [
   { id: "artists", label: "Artists you follow" },
 ];
 
-const THEME = PETROL_VARS;
-
 export default function GrowPage() {
   return <Suspense fallback={null}><Home /></Suspense>;
 }
@@ -39,6 +37,7 @@ function Home() {
   const [uid, setUid] = useState<string | null>(null);
   const [row, setRow] = useState<WatchRow | null | undefined>(undefined);   // undefined = loading, null = not set up
   const [tableMissing, setTableMissing] = useState(false);
+  const dark = useDark();
 
   const loadMe = async (userId: string) => {
     const { data, error } = await supabase.from("artist_watch").select(WATCH_COLS).eq("user_id", userId).eq("is_me", true).maybeSingle();
@@ -60,7 +59,7 @@ function Home() {
   }, [row]);
 
   return (
-    <div className="min-h-screen" style={THEME}>
+    <div className="min-h-screen" style={petrolVars(dark)}>
       <div className="relative z-50"><Navbar accentColor={P.accent} /></div>
       {!uid || row === undefined ? <div className="py-24 text-center text-sm" style={{ color: P.muted }}>Loading your artist home…</div>
         : row === null ? <Onboarding uid={uid} tableMissing={tableMissing} onMe={() => loadMe(uid)} />
@@ -141,9 +140,9 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
           // eslint-disable-next-line @next/next/no-img-element
           <img src={image} alt="" className="absolute right-0 top-0 h-full w-[62%] object-cover" style={{ objectPosition: "center 25%" }} onError={e => { e.currentTarget.style.display = "none"; }} />
         )}
-        <div className="absolute inset-0" style={{ background: `linear-gradient(90deg, ${P.bg} 34%, rgba(6,26,31,0.75) 55%, rgba(6,26,31,0.15) 100%), linear-gradient(180deg, rgba(6,26,31,0) 55%, ${P.bg} 100%)` }} />
+        <div className="absolute inset-0" style={{ background: `linear-gradient(90deg, ${P.bg} 34%, rgba(${P.bgRgb},0.78) 55%, rgba(${P.bgRgb},0.12) 100%), linear-gradient(180deg, rgba(${P.bgRgb},0) 55%, ${P.bg} 100%)` }} />
         <div className="absolute inset-0 mix-blend-color" style={{ background: "rgba(15,118,110,0.35)" }} />
-        <div className="relative max-w-7xl mx-auto px-6 md:px-10 pt-14 pb-8 flex flex-col justify-end" style={{ minHeight: 400 }}>
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 md:px-10 pt-10 sm:pt-14 pb-8 flex flex-col justify-end" style={{ minHeight: 400 }}>
           <div className="flex items-center gap-2 text-sm font-semibold">
             <span className="w-5 h-5 rounded-full flex items-center justify-center" style={{ backgroundColor: P.primary, color: P.primaryText }}><Check size={12} strokeWidth={3} /></span>
             Your artist home
@@ -170,7 +169,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
               action={acc?.instagram.connected ? null : !row.instagram_username ? { label: "Link", run: openLinks } : { label: "Connect to post", run: connectInstagram }} />
             <ConnectChip label="Apple Music" color={BRAND.ap} Icon={Disc3} state={row.itunes_id || m?.links.itunesId ? "linked" : "off"}
               href={m?.links.itunesId ? `https://music.apple.com/artist/${m.links.itunesId}` : undefined} />
-            {m?.genres.slice(0, 2).map(g => <span key={g} className="text-xs px-3 py-1.5 rounded-full border" style={{ borderColor: P.border, color: P.muted, backgroundColor: "rgba(6,26,31,0.5)" }}>{g}</span>)}
+            {m?.genres.slice(0, 2).map(g => <span key={g} className="text-xs px-3 py-1.5 rounded-full border" style={{ borderColor: P.border, color: P.muted, backgroundColor: `rgba(${P.bgRgb},0.55)` }}>{g}</span>)}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 mt-6">
@@ -182,14 +181,14 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
             )}
             <HeroBtn primary onClick={() => go("publish")}><Upload size={15} /> Upload &amp; schedule</HeroBtn>
             <HeroBtn onClick={() => showLinks ? setShowLinks(false) : openLinks()}><Link2 size={15} /> Link accounts</HeroBtn>
-            <HeroBtn onClick={() => load(true)} title="Fetch fresh numbers"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></HeroBtn>
+            <HeroBtn onClick={() => load(true)} title="Fetch fresh numbers" label="Refresh numbers"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></HeroBtn>
           </div>
         </div>
       </header>
 
       {/* ── Section tabs ───────────────────────────────────────── */}
-      <nav className="sticky z-40 border-b" style={{ top: "var(--nav-h, 64px)", backgroundColor: "rgba(6,26,31,0.92)", backdropFilter: "blur(10px)", borderColor: P.border }}>
-        <div className="max-w-7xl mx-auto px-6 md:px-10 py-3 flex gap-1.5 overflow-x-auto">
+      <nav className="sticky z-40 border-b" style={{ top: "var(--nav-h, 64px)", backgroundColor: `rgba(${P.bgRgb},0.92)`, backdropFilter: "blur(10px)", borderColor: P.border }}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 flex gap-1.5 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
           {SECTIONS.map(s => (
             <button key={s.id} onClick={() => go(s.id)} className="text-sm px-4 py-1.5 rounded-full whitespace-nowrap transition"
               style={active === s.id ? { backgroundColor: P.accent, color: P.primaryText, fontWeight: 700 } : { color: P.muted }}>{s.label}</button>
@@ -197,7 +196,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
         </div>
       </nav>
 
-      <main className="max-w-7xl mx-auto px-6 md:px-10 pb-20">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 pb-20">
         <div id="links" style={{ scrollMarginTop: 140 }}>
           {showLinks && <div className="pt-6"><LinkAccounts row={row} onSaved={r => { setRow(r); setShowLinks(false); }} /></div>}
         </div>
@@ -222,8 +221,12 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
             })()}
             <Tile label="Latest release" color={P.accent} value={latest ? timeAgo(latest.date).replace(" ago", "") : "—"} small
               sub={latest ? `“${latest.title}” · ${latest.type}` : "No release found yet"} />
-            <Tile label="Your plan" color={P.warn} value={`${steps.filter(s => s.priority === 1).length} this week`} small
-              sub={`${steps.length} steps in total`} />
+            {(() => {
+              const now = steps.filter(s => s.priority === 1).length, month = steps.filter(s => s.priority === 2).length;
+              return <Tile label="Your plan" color={P.warn} small onClick={() => go("overview-plan")}
+                value={now ? `${now} this week` : month ? `${month} this month` : steps.length ? "On track" : "—"}
+                sub={now ? "tap to see what to do" : month ? "nothing urgent this week" : `${steps.length} tips to keep in mind`} />;
+            })()}
           </div>
 
           <div className="grid lg:grid-cols-[1fr_400px] gap-5 mt-6">
@@ -235,7 +238,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
                   <TrackRow key={v.id} i={i} title={v.title} sub={`${fmtNum(v.views)} views · ${timeAgo(v.publishedAt)}`} href={`https://www.youtube.com/watch?v=${v.id}`} img={v.thumb} />
                 )) : <Empty>{loading ? "Loading…" : "Link Spotify or YouTube to see your popular tracks."}</Empty>}
               </Panel>
-              <Panel title="What to do next" hint="your coach · updates with your numbers" icon={<Sparkles size={16} style={{ color: P.accent }} />}>
+              <Panel id="overview-plan" title="What to do next" hint="your coach · updates with your numbers" icon={<Sparkles size={16} style={{ color: P.accent }} />}>
                 {steps.length ? <Steps steps={steps} /> : <Empty>{loading ? "Thinking…" : "Nothing urgent — keep releasing and posting."}</Empty>}
               </Panel>
             </div>
@@ -243,14 +246,14 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
             <div className="space-y-5">
               <Panel title="Artist pick" hint="your latest release">
                 {latest ? (
-                  <a href={latest.url} target="_blank" rel="noreferrer" className="block rounded-xl overflow-hidden relative group" style={{ aspectRatio: "16/10" }}>
+                  <a href={latest.url} target="_blank" rel="noreferrer" className="block rounded-xl overflow-hidden relative group" style={{ aspectRatio: "16/10", background: "linear-gradient(135deg, #0F766E, #0b2a31 70%)" }}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     {(latest.artwork ?? image) && <img src={(latest.artwork ?? image)!.replace("300x300", "600x600")} alt="" className="absolute inset-0 w-full h-full object-cover transition group-hover:scale-105" onError={e => { e.currentTarget.style.display = "none"; }} />}
                     <div className="absolute inset-0" style={{ background: "linear-gradient(180deg, transparent 35%, rgba(4,20,24,0.92))" }} />
-                    <div className="absolute left-4 bottom-4 right-4">
-                      <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: P.accent }}>{latest.type} · {fmtDate(latest.date)}</div>
+                    <div className="absolute left-4 bottom-4 right-4" style={{ color: "#F0FDFA" }}>
+                      <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "#5EEAD4" }}>{latest.type} · {fmtDate(latest.date)}</div>
                       <div className="text-2xl font-black">{latest.title}</div>
-                      <div className="text-xs" style={{ color: P.muted }}>Open ↗</div>
+                      <div className="text-xs" style={{ color: "rgba(240,253,250,0.75)" }}>Open ↗</div>
                     </div>
                   </a>
                 ) : <Empty>{loading ? "Loading…" : "No releases found yet."}</Empty>}
@@ -259,7 +262,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
               <Panel title="Coming up" hint="posts & reminders" icon={<CalendarClock size={16} style={{ color: P.accent }} />}>
                 {queue.filter(q => ["scheduled", "reminder", "processing", "publishing", "draft"].includes(q.status)).slice(0, 4).map(q => (
                   <div key={q.id} className="flex items-center gap-2 py-2 border-t text-sm first:border-t-0" style={{ borderColor: P.border }}>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: q.status === "reminder" ? "#A78BFA22" : "rgba(45,212,191,0.15)", color: q.status === "reminder" ? "#C4B5FD" : P.accent }}>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: q.status === "reminder" ? alpha("#8B5CF6", 0.16) : P.tint, color: q.status === "reminder" ? "#8B5CF6" : P.accent }}>
                       {q.status === "reminder" ? "Your turn" : q.status === "scheduled" ? "Scheduled" : "Working"}
                     </span>
                     <span className="flex-1 truncate">{q.yt?.title || q.caption?.split("\n")[0] || q.media_name}</span>
@@ -338,6 +341,15 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState(false);
   const picked = useRef(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!menuRef.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    setTimeout(() => document.addEventListener("mousedown", close), 0);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
 
   useEffect(() => {
     if (picked.current) return;
@@ -366,8 +378,8 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
           Latest releases in
           <button onClick={() => setOpen(o => !o)} className="inline-flex items-center gap-1" style={{ color: P.accent }}>{label} <ChevronDown size={22} /></button>
           {open && (
-            <div className="absolute left-0 top-full mt-2 z-30 rounded-xl border p-2 grid grid-cols-2 gap-1 text-sm font-medium w-[360px]" style={{ backgroundColor: P.surfaceSolid, borderColor: P.borderStrong }}>
-              {options.map(o => <button key={o.id} onClick={() => pick(o.id)} className="text-left px-3 py-1.5 rounded-lg" style={genre === o.id ? { backgroundColor: "rgba(45,212,191,0.15)", color: P.accent } : { color: P.text }}>{o.label}</button>)}
+            <div ref={menuRef} className="absolute left-0 top-full mt-2 z-30 rounded-xl border p-2 grid grid-cols-2 gap-1 text-sm font-medium shadow-xl" style={{ width: "min(380px, 88vw)", backgroundColor: P.surfaceSolid, borderColor: P.borderStrong }}>
+              {options.map(o => <button key={o.id} onClick={() => pick(o.id)} className="text-left px-3 py-1.5 rounded-lg" style={genre === o.id ? { backgroundColor: P.tint, color: P.accent } : { color: P.text }}>{o.label}</button>)}
             </div>
           )}
         </h2>
@@ -379,9 +391,9 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
         </div>
       </div>
       <div className="flex gap-2 overflow-x-auto pb-2 mb-4">
-        {options.slice(0, 14).map(o => (
+        {[...options.filter(o => o.id === genre), ...options.filter(o => o.id !== genre)].slice(0, 14).map(o => (
           <button key={o.id} onClick={() => pick(o.id)} className="text-xs px-3 py-1.5 rounded-full border whitespace-nowrap"
-            style={genre === o.id ? { borderColor: P.accent, color: P.accent, backgroundColor: "rgba(45,212,191,0.12)", fontWeight: 700 } : { borderColor: P.border, color: P.muted }}>{o.label}</button>
+            style={genre === o.id ? { borderColor: P.accent, color: P.accent, backgroundColor: P.tint, fontWeight: 700 } : { borderColor: P.border, color: P.muted }}>{o.label}</button>
         ))}
       </div>
       {list === null ? <Empty>Looking for new releases…</Empty> : list.length === 0 ? <Empty>{note || "No new releases charting in this genre right now — try another genre or country."}</Empty> : (
@@ -389,9 +401,10 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
             {shown.map(r => (
               <a key={`${r.title}-${r.artist}`} href={r.url} target="_blank" rel="noreferrer" className="group block">
-                <div className="relative aspect-square rounded-xl overflow-hidden" style={{ backgroundColor: P.surfaceSolid }}>
+                <div className="relative aspect-square rounded-xl overflow-hidden border" style={{ borderColor: P.border, background: `linear-gradient(135deg, ${alpha(P.primary, 0.35)}, ${alpha(P.accent, 0.08)})` }}>
+                  <Disc3 size={34} className="absolute inset-0 m-auto" style={{ color: P.accent, opacity: 0.5 }} />
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  {r.artwork && <img src={r.artwork} alt="" loading="lazy" className="w-full h-full object-cover transition group-hover:scale-105" />}
+                  {r.artwork && <img src={r.artwork} alt="" loading="lazy" className="relative w-full h-full object-cover transition group-hover:scale-105" onError={e => { e.currentTarget.style.display = "none"; }} />}
                   <span className="absolute right-2 bottom-2 w-10 h-10 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition shadow-lg" style={{ backgroundColor: P.primary, color: P.primaryText }}><Play size={16} fill="currentColor" /></span>
                   {Date.now() - Date.parse(r.date) < 8 * 86400_000 && <span className="absolute left-2 top-2 text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: P.accent, color: P.primaryText }}>NEW</span>}
                 </div>
@@ -424,21 +437,21 @@ function Section({ id, title, hint, children }: { id: string; title?: string; hi
   );
 }
 
-function Panel({ title, hint, icon, children }: { title: string; hint?: string; icon?: ReactNode; children: ReactNode }) {
+function Panel({ id, title, hint, icon, children }: { id?: string; title: string; hint?: string; icon?: ReactNode; children: ReactNode }) {
   return (
-    <div className="rounded-2xl border p-5" style={{ backgroundColor: P.surface, borderColor: P.border }}>
+    <div id={id} className="rounded-2xl border p-4 md:p-5" style={{ backgroundColor: P.surface, borderColor: P.border, scrollMarginTop: 140 }}>
       <div className="flex items-center justify-between gap-2 mb-3">
         <h3 className="text-xl font-extrabold flex items-center gap-2">{icon}{title}</h3>
-        {hint && <span className="text-xs" style={{ color: P.muted }}>{hint}</span>}
+        {hint && <span className="hidden sm:inline text-xs text-right" style={{ color: P.muted }}>{hint}</span>}
       </div>
       {children}
     </div>
   );
 }
 
-function Tile({ label, value, color, sub, delta, spark, small }: { label: string; value: string; color: string; sub?: string; delta?: { v: number | null; label: string }; spark?: number[]; small?: boolean }) {
+function Tile({ label, value, color, sub, delta, spark, small, onClick }: { label: string; value: string; color: string; sub?: string; delta?: { v: number | null; label: string }; spark?: number[]; small?: boolean; onClick?: () => void }) {
   return (
-    <div className="rounded-2xl border p-4" style={{ backgroundColor: P.surface, borderColor: P.border }}>
+    <div onClick={onClick} role={onClick ? "button" : undefined} className={`rounded-2xl border p-4 min-w-0 ${onClick ? "cursor-pointer transition hover:brightness-110" : ""}`} style={{ backgroundColor: P.surface, borderColor: P.border }}>
       <div className="flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider font-bold" style={{ color: P.muted }}>
         <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: color }} />{label}
       </div>
@@ -452,23 +465,24 @@ function Tile({ label, value, color, sub, delta, spark, small }: { label: string
 
 function TrackRow({ i, title, sub, href, img, right }: { i: number; title: string; sub: string; href: string; img?: string; right?: string }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer" className="group grid items-center gap-3 px-2 py-2 rounded-lg transition hover:bg-white/5" style={{ gridTemplateColumns: "24px 44px 1fr auto 20px" }}>
+    <a href={href} target="_blank" rel="noreferrer" className="group grid items-center gap-3 px-1 sm:px-2 py-2 rounded-lg transition" style={{ gridTemplateColumns: "20px 44px minmax(0,1fr) auto" }}
+      onMouseEnter={e => { e.currentTarget.style.backgroundColor = P.tint; }} onMouseLeave={e => { e.currentTarget.style.backgroundColor = "transparent"; }}>
       <span className="text-sm text-center tabular-nums" style={{ color: P.muted }}>{i + 1}</span>
       {img
         // eslint-disable-next-line @next/next/no-img-element
         ? <img src={img} alt="" className="w-11 h-11 rounded object-cover" />
-        : <span className="w-11 h-11 rounded flex items-center justify-center" style={{ backgroundColor: "rgba(45,212,191,0.12)", color: P.accent }}><Music2 size={16} /></span>}
+        : <span className="w-11 h-11 rounded flex items-center justify-center" style={{ backgroundColor: P.tint, color: P.accent }}><Music2 size={16} /></span>}
       <span className="min-w-0"><span className="block font-semibold truncate">{title}</span><span className="block text-xs truncate" style={{ color: P.muted }}>{sub}</span></span>
-      {right ? <span className="text-[10px] font-bold px-2 py-0.5 rounded" style={{ backgroundColor: "rgba(45,212,191,0.15)", color: P.accent }}>{right}</span> : <span />}
-      <span className="opacity-0 group-hover:opacity-100" style={{ color: P.accent }}><ExternalLink size={13} /></span>
+      {right ? <span className="text-[10px] font-bold px-2 py-0.5 rounded" style={{ backgroundColor: P.tint, color: P.accent }}>{right}</span>
+        : <span className="opacity-0 group-hover:opacity-100 hidden sm:block" style={{ color: P.accent }}><ExternalLink size={13} /></span>}
     </a>
   );
 }
 
-function HeroBtn({ children, onClick, primary, title }: { children: ReactNode; onClick: () => void; primary?: boolean; title?: string }) {
+function HeroBtn({ children, onClick, primary, title, label }: { children: ReactNode; onClick: () => void; primary?: boolean; title?: string; label?: string }) {
   return (
-    <button onClick={onClick} title={title} className="inline-flex items-center gap-2 text-sm font-bold px-5 py-2.5 rounded-full transition hover:brightness-110"
-      style={primary ? { backgroundColor: P.primary, color: P.primaryText } : { border: "1px solid rgba(230,244,241,0.35)", color: P.text, backgroundColor: "rgba(6,26,31,0.55)" }}>
+    <button onClick={onClick} title={title} aria-label={label} className="inline-flex items-center gap-2 text-sm font-bold px-5 py-2.5 rounded-full transition hover:brightness-110"
+      style={primary ? { backgroundColor: P.primary, color: P.primaryText } : { border: `1px solid ${P.borderStrong}`, color: P.text, backgroundColor: `rgba(${P.bgRgb},0.6)` }}>
       {children}
     </button>
   );
@@ -480,7 +494,7 @@ function ConnectChip({ label, color, Icon, state, href, action }: {
 }) {
   const on = state !== "off";
   return (
-    <span className="inline-flex items-center rounded-full border overflow-hidden text-xs" style={{ borderColor: on ? `${color}66` : P.border, backgroundColor: "rgba(6,26,31,0.6)" }}
+    <span className="inline-flex items-center rounded-full border overflow-hidden text-xs" style={{ borderColor: on ? alpha(color, 0.4) : P.border, backgroundColor: `rgba(${P.bgRgb},0.65)` }}
       title={state === "connected" ? `${label}: connected — numbers + posting` : state === "linked" ? `${label}: linked — numbers from the public page` : `${label}: not linked`}>
       <a href={href} target={href ? "_blank" : undefined} rel="noreferrer" className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5" style={{ color: on ? P.text : P.muted, pointerEvents: href ? "auto" : "none" }}>
         <Icon size={13} style={{ color }} />{label}
