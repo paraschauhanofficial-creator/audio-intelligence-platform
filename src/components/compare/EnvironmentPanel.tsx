@@ -7,12 +7,12 @@
  * missing, sub-scores, band-by-band view and the fixes that matter most.
  */
 import { useMemo, useState } from "react";
-import { Tv, MonitorSpeaker, Speaker, Car, CarFront, Smartphone, Wrench, AlertTriangle, Headphones, Headset, Earbuds, Info } from "lucide-react";
+import { Tv, MonitorSpeaker, Speaker, Car, CarFront, Smartphone, Wrench, AlertTriangle, Headphones, Headset, Ear, Info } from "lucide-react";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { THIRD_OCTAVES } from "@/intelligence/compare/analyze";
 import { translationReport, responseDb, thirdsOf, fmtHzShort, COMP_LABEL, type EnvId, type CompKey, type EnvResult } from "@/intelligence/compare/environments";
 
-const ICON: Record<EnvId, React.ElementType> = { home: Tv, twoone: MonitorSpeaker, hifi: Speaker, car: Car, carsub: CarFront, phone: Smartphone, headphones: Headphones, bassbuds: Headset, earbuds: Earbuds };
+const ICON: Record<EnvId, React.ElementType> = { home: Tv, twoone: MonitorSpeaker, hifi: Speaker, car: Car, carsub: CarFront, phone: Smartphone, headphones: Headphones, bassbuds: Headset, earbuds: Ear };
 export const scoreColor = (s: number) => (s >= 8.5 ? "#22C55E" : s >= 7 ? "#A3E635" : s >= 5 ? "#F59E0B" : "#EF4444");
 const F_LO = 20, F_HI = 20000;
 const xPct = (f: number) => (Math.log(f / F_LO) / Math.log(F_HI / F_LO)) * 100;
