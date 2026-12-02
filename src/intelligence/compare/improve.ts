@@ -124,11 +124,11 @@ export function evaluateSteps(p: TrackProfile, genreId: string, caps: Instrument
 
 function noteFor(step: StepId, env: string): string {
   const N: Partial<Record<StepId, Record<string, string>>> = {
-    bass: { phone: "Phones can't play below ~150 Hz — they only hear the bass's harmonics (low mids).", car: "Car doors boom around 60–100 Hz — too much here gets muddy in cars.", carsub: "A car sub exaggerates the sub — check it isn't overwhelming.", home: "Home theatre subs play everything here — the true test of the low end.", twoone: "A 2.1 sub plays the low end; the satellites need the harmonics.", hifi: "Full range: the sub reveals any rumble." },
+    bass: { bassbuds: "Bass-boost earbuds add ~9 dB down here — a little too much becomes a wall of boom.", earbuds: "Stock earphones lose the low bass — they need the bass's harmonics.", headphones: "Headphones play the sub cleanly with a small lift — every rumble is audible.", phone: "Phones can't play below ~150 Hz — they only hear the bass's harmonics (low mids).", car: "Car doors boom around 60–100 Hz — too much here gets muddy in cars.", carsub: "A car sub exaggerates the sub — check it isn't overwhelming.", home: "Home theatre subs play everything here — the true test of the low end.", twoone: "A 2.1 sub plays the low end; the satellites need the harmonics.", hifi: "Full range: the sub reveals any rumble." },
     lowmids: { phone: "This is the 'bass' on phones — keep enough for warmth.", car: "Cars add body here — a muddy mix gets worse in a car." },
     mids: { phone: "Phones are mostly mids — this is how most listeners first hear the song." },
-    highmids: { phone: "Phone speakers peak here — harshness gets louder on phones.", home: "Clarity of dialogue-range content." },
-    highs: { car: "Cars lose some top end — a touch extra here helps translation." },
+    highmids: { phone: "Phone speakers peak here — harshness gets louder on phones.", home: "Clarity of dialogue-range content.", earbuds: "Earphones push 3 kHz forward — harsh mids tire the ear fast.", headphones: "The ear-canal lift around 3 kHz makes harshness obvious on headphones." },
+    highs: { car: "Cars lose some top end — a touch extra here helps translation.", bassbuds: "Bass-boost buds peak around 6 kHz — sibilance and hi-hats sting." },
     superhighs: { home: "Good systems reproduce air fully.", hifi: "Hi-fi speakers show the sheen (or the fizz)." },
   };
   return N[step]?.[env] ?? "";

@@ -4,7 +4,7 @@
  *
  * Connect the producer's own DAW (Pro Tools, Logic, Ableton…) through an audio
  * input and watch the mix live: loudness meters, industry-standard score for
- * the chosen genre, reference match, playback check on six systems, the heat
+ * the chosen genre, reference match, playback check on nine systems, the heat
  * map, and a change log of what each move did to the scores. Everything is
  * measured in the browser; the session is cached locally.
  */
@@ -370,7 +370,7 @@ function LoopFocus({ st, onPin }: { st: LiveState; onPin: (c: CycleReading | nul
   );
 }
 
-/** Before → after for one reading pair: scores, levels, the six systems, per-band change. */
+/** Before → after for one reading pair: scores, levels, the nine systems, per-band change. */
 function BeforeAfter({ before, after }: { before: CycleReading | null; after: CycleReading }) {
   const sd = (a: number, b: number) => { const d = a - b; return { d, col: d > 0.05 ? "#22C55E" : d < -0.05 ? "#F87171" : "var(--text-muted)", txt: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d).toFixed(1)}` }; };
   /** score rows are coloured good/bad; raw measurements (LUFS, dBTP, width) stay neutral */
@@ -395,8 +395,8 @@ function BeforeAfter({ before, after }: { before: CycleReading | null; after: Cy
         {row("True peak (dBTP)", before ? lv("truePeak", before) : null, lv("truePeak", after), false)}
         {row("Width (dB)", before ? lv("width", before) : null, lv("width", after), false)}
       </div>
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 mb-3">
-        {ENVIRONMENTS.map(e => { const a = after.envs[e.id], b = before?.envs[e.id]; const x = b != null ? sd(a, b) : null; return (
+      <div className="grid grid-cols-3 gap-1.5 mb-3">
+        {ENVIRONMENTS.filter(e => after.envs[e.id] != null).map(e => { const a = after.envs[e.id], b = before?.envs[e.id]; const x = b != null ? sd(a, b) : null; return (
           <div key={e.id} className="rounded-lg px-2 py-1.5 text-center" style={{ background: `${e.color}14` }}>
             <p className="text-[10px] truncate" style={{ color: e.color }}>{e.short}</p>
             <p className="font-mono text-sm font-bold" style={{ color: scoreColor(a) }}>{a.toFixed(1)}{x && <span className="text-[10px] font-normal ml-1" style={{ color: x.col }}>{x.txt}</span>}</p>
@@ -545,7 +545,7 @@ const TABS: { id: LiveView; label: string; icon: typeof GaugeIcon; hint: string 
   { id: "live", label: "Live", icon: GaugeIcon, hint: "Song map / loop, meters, industry score and its history" },
   { id: "progress", label: "Progress", icon: TrendingUp, hint: "First play → now: every band and score" },
   { id: "standard", label: "Standard", icon: BarChart3, hint: "Your mix against the genre standard, band by band, loudness and peaks" },
-  { id: "playback", label: "Playback check", icon: Headphones, hint: "How it sounds on six real listening systems" },
+  { id: "playback", label: "Playback check", icon: Headphones, hint: "How it sounds on nine real listening systems" },
   { id: "timeline", label: "Timeline", icon: Activity, hint: "The whole song, moment by moment: mud, harsh, boomy, dull" },
   { id: "changes", label: "Changes", icon: History, hint: "Every move the page caught, and your snapshots" },
   { id: "steps", label: "Step by step", icon: ListChecks, hint: "Fix the mix from the bottom up, region by region" },
@@ -655,7 +655,7 @@ function ScoreHistory({ st }: { st: LiveState }) {
       <div className="flex flex-wrap items-center gap-3 mb-1 text-xs">
         <span className="font-semibold flex items-center gap-1.5"><History size={13} style={{ color: LIVE }} />Score history</span>
         <span className="flex items-center gap-1" style={{ color: "var(--text-muted)" }}><span className="w-3 h-0.5" style={{ background: "#F0A500" }} />Industry</span>
-        <span className="flex items-center gap-1" style={{ color: "var(--text-muted)" }}><span className="w-3 h-0.5" style={{ background: LIVE }} />Translation (6 systems)</span>
+        <span className="flex items-center gap-1" style={{ color: "var(--text-muted)" }}><span className="w-3 h-0.5" style={{ background: LIVE }} />Translation (9 systems)</span>
         {st.cmp && <span className="flex items-center gap-1" style={{ color: "var(--text-muted)" }}><span className="w-3 h-0.5" style={{ background: REF }} />Reference match</span>}
         <span className="ml-auto font-mono" style={{ color: "var(--text-muted)" }}>last {clock(series.span)}</span>
       </div>

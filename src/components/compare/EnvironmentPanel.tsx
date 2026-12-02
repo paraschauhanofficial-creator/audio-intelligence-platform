@@ -1,18 +1,18 @@
 "use client";
 /**
- * Mix Doctor — playback check: how the selected version translates to six
+ * Mix Doctor — playback check: how the selected version translates to nine
  * listening systems (home theatre, 2.1, hi-fi + sub, car, car + sub, phone).
  * Coverage map (what the song carries vs what each system plays), a score out
  * of 10 per system, and for the chosen system: what you'll hear, what's
  * missing, sub-scores, band-by-band view and the fixes that matter most.
  */
 import { useMemo, useState } from "react";
-import { Tv, MonitorSpeaker, Speaker, Car, CarFront, Smartphone, Wrench, AlertTriangle, Headphones, Info } from "lucide-react";
+import { Tv, MonitorSpeaker, Speaker, Car, CarFront, Smartphone, Wrench, AlertTriangle, Headphones, Headset, Earbuds, Info } from "lucide-react";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { THIRD_OCTAVES } from "@/intelligence/compare/analyze";
 import { translationReport, responseDb, thirdsOf, fmtHzShort, COMP_LABEL, type EnvId, type CompKey, type EnvResult } from "@/intelligence/compare/environments";
 
-const ICON: Record<EnvId, React.ElementType> = { home: Tv, twoone: MonitorSpeaker, hifi: Speaker, car: Car, carsub: CarFront, phone: Smartphone };
+const ICON: Record<EnvId, React.ElementType> = { home: Tv, twoone: MonitorSpeaker, hifi: Speaker, car: Car, carsub: CarFront, phone: Smartphone, headphones: Headphones, bassbuds: Headset, earbuds: Earbuds };
 export const scoreColor = (s: number) => (s >= 8.5 ? "#22C55E" : s >= 7 ? "#A3E635" : s >= 5 ? "#F59E0B" : "#EF4444");
 const F_LO = 20, F_HI = 20000;
 const xPct = (f: number) => (Math.log(f / F_LO) / Math.log(F_HI / F_LO)) * 100;
@@ -43,7 +43,7 @@ export default function EnvironmentPanel({ mine, reference, genre, version, mine
         )}
       </div>
       <p className="text-xs mb-4" style={{ color: "var(--text-muted)" }}>
-        How this {which === "ref" ? "reference" : "version"} sounds on six real listening systems. Each is scored out of 10 — a mix on your genre&rsquo;s standard scores 10 everywhere, so get every one as close to 10 as you can.
+        How this {which === "ref" ? "reference" : "version"} sounds on nine real listening systems — rooms, cars, phone and headphones / earphones. Each is scored out of 10 — a mix on your genre&rsquo;s standard scores 10 everywhere, so get every one as close to 10 as you can.
       </p>
 
       {/* summary */}

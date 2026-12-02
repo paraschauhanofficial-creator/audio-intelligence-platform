@@ -1,7 +1,8 @@
 /**
  * Mix Doctor — playback environments — src/intelligence/compare/environments.ts
  *
- * How a mix translates to six real listening systems. Each system is a
+ * How a mix translates to nine real listening systems (rooms, cars, phone and
+ * three ear-level ones: over-ear headphones, bass-boosted earphones, stock earphones). Each system is a
  * frequency-response model (driver roll-offs, resonances, crossover dips,
  * room / cabin gain) plus its listening habits (mono summing, road noise,
  * codec headroom, how loud and how dynamic people play it).
@@ -18,7 +19,7 @@ import { BANDS, THIRD_OCTAVES, type BandKey, type TrackProfile } from "./analyze
 import { bandGaps, standardsFor } from "./industry";
 import { timelineInsights } from "./timeline";
 
-export type EnvId = "home" | "twoone" | "hifi" | "car" | "carsub" | "phone";
+export type EnvId = "home" | "twoone" | "hifi" | "car" | "carsub" | "phone" | "headphones" | "bassbuds" | "earbuds";
 export type CompKey = "balance" | "bass" | "mono" | "dynamics" | "lowend" | "peaks";
 
 export const COMP_LABEL: Record<CompKey, string> = {
@@ -34,7 +35,7 @@ export interface EnvSpec {
   id: EnvId; label: string; short: string; color: string;
   about: string;                 // how it behaves, one line
   shape: Shape[];
-  monoBelow: number;             // Hz — everything below is summed to mono (Infinity = all mono)
+  monoBelow: number;             // Hz — everything below is summed to mono (Infinity = all mono, 0 = each ear separate)
   weights: Partial<Record<CompKey, number>>;
   psr: [number, number];         // ideal punch window (LU)
   lraMax: number;                // above this, quiet parts get lost
@@ -86,6 +87,28 @@ export const ENVIRONMENTS: EnvSpec[] = [
     shape: [{ t: "hp", f: 450, n: 4 }, { t: "bell", f: 2500, g: 4, oct: 1.2 }, { t: "lp", f: 15000, n: 2 }],
     monoBelow: Infinity, weights: { balance: 0.3, bass: 0.25, mono: 0.2, dynamics: 0.15, peaks: 0.1 },
     psr: [6, 9], lraMax: 8, quietPenalty: 15, bassTranslation: 1, checkOn: "your phone's speaker, at half volume",
+  },
+  // ── ear-level listening: no room, no summing — each ear hears its own channel ──
+  {
+    id: "headphones", label: "Headphones", short: "Headphones", color: "#2DD4BF",
+    about: "Over-ear headphones (closed or open), tuned close to the Harman target: a few dB of extra bass below ~100 Hz and the ear-canal lift around 3 kHz. Right next to your ears, so harsh highs, sibilance, hard panning and phase tricks are all exposed.",
+    shape: [{ t: "hp", f: 15, n: 2 }, { t: "lowshelf", f: 105, g: 5 }, { t: "bell", f: 3000, g: 3, oct: 1.5 }, { t: "bell", f: 9000, g: -1.5, oct: 1.2 }, { t: "lp", f: 20000, n: 2 }],
+    monoBelow: 0, weights: { balance: 0.4, lowend: 0.15, mono: 0.1, dynamics: 0.2, peaks: 0.15 },
+    psr: [7, 13], lraMax: 14, quietPenalty: 0, bassTranslation: 0, checkOn: "over-ear headphones at a comfortable level",
+  },
+  {
+    id: "bassbuds", label: "Bass-boosted earphones", short: "Bass earphones", color: "#E879F9",
+    about: "Bluetooth earbuds / neckbands with a 'bass boost' tuning (the most common way people listen on the go): +8–10 dB below ~120 Hz, slightly hollow mids, a sharp peak around 6 kHz, Bluetooth codecs and street noise. Boomy bass masks the kick and vocals; sibilance stings.",
+    shape: [{ t: "hp", f: 18, n: 2 }, { t: "lowshelf", f: 120, g: 9 }, { t: "bell", f: 60, g: 2, oct: 1 }, { t: "bell", f: 1500, g: -2.5, oct: 1.4 }, { t: "bell", f: 6000, g: 4, oct: 0.8 }, { t: "lp", f: 16000, n: 2 }],
+    monoBelow: 0, weights: { balance: 0.3, lowend: 0.3, mono: 0.05, dynamics: 0.2, peaks: 0.15 },
+    psr: [6, 10], lraMax: 9, quietPenalty: 10, bassTranslation: 0, checkOn: "Bluetooth earbuds with bass boost on, outdoors",
+  },
+  {
+    id: "earbuds", label: "Earphones", short: "Earphones", color: "#FACC15",
+    about: "Ordinary earphones — the stock wired pair from a phone box or simple buds. They rarely seal, so the low bass leaks away below ~80 Hz; the upper mids are forward around 3 kHz. The bass must come through its harmonics, and harsh mids get tiring fast.",
+    shape: [{ t: "hp", f: 75, n: 2 }, { t: "bell", f: 3000, g: 4, oct: 1.2 }, { t: "lp", f: 15000, n: 2 }],
+    monoBelow: 0, weights: { balance: 0.35, bass: 0.15, mono: 0.05, dynamics: 0.25, peaks: 0.15 },
+    psr: [6, 10], lraMax: 9, quietPenalty: 10, bassTranslation: 0.5, checkOn: "basic wired earphones, the kind that come with a phone",
   },
 ];
 
@@ -212,7 +235,15 @@ export function analyseEnvironment(p: TrackProfile, env: EnvSpec, genre: string 
   // 3 · mono / stereo safety
   if (W.mono) {
     let m = 10;
-    if (env.monoBelow === Infinity) { // whole mix summed
+    if (env.monoBelow === 0) { // each ear hears its own side: extreme width and phase tricks sound phasey, inside-the-head or lopsided
+      const c = p.correlation;
+      m -= c >= 0.25 ? 0 : (0.25 - c) * 14;
+      const wideMid = Math.max(p.widthBands.mid ?? -40, p.widthBands.lowmid ?? -40);
+      if (wideMid > -2) m -= (wideMid + 2) * 0.5;
+      const lowW = p.widthBands.low ?? -40;
+      if (lowW > -10) m -= (lowW + 10) * 0.15;      // wide bass feels like pressure on one ear
+      if (m < 9) fixes.push({ id: "ear-width", impact: (10 - m) * W.mono, text: c < 0.25 ? "Fix the out-of-phase / ultra-wide parts — narrow wideners and check the stereo imager" : "Narrow the widest mid-range parts a little and keep the bass centred", why: `on ${env.short.toLowerCase()} each ear hears one side, so extreme width sounds phasey and pulls the image apart` });
+    } else if (env.monoBelow === Infinity) { // whole mix summed
       const c = p.correlation;
       m -= c >= 0.6 ? 0 : c >= 0.3 ? (0.6 - c) * 8 : 2.4 + (0.3 - c) * 14;
       const wideMid = Math.max(p.widthBands.mid ?? -40, p.widthBands.lowmid ?? -40);
@@ -252,12 +283,12 @@ export function analyseEnvironment(p: TrackProfile, env: EnvSpec, genre: string 
   if (W.lowend) {
     let l = 10;
     const excess = Math.max(0, dv("sub") - 2) + Math.max(0, dv("low") - 2) * 0.8;
-    l -= excess * (env.id === "carsub" ? 0.9 : 0.6);
+    l -= excess * (env.id === "carsub" || env.id === "bassbuds" ? 0.9 : 0.6);
     if (p.timeline) {
       const ins = timelineInsights(p.timeline, S), dur = Math.max(1, p.timeline.duration);
       const sec = (k: string) => ins.regions.filter(r => r.kind === k).reduce((a, r) => a + (r.end - r.start), 0) / dur;
       const kick = sec("kick"), boom = sec("boom");
-      l -= kick * (env.id === "carsub" || env.id === "home" ? 14 : 10) + boom * 10;
+      l -= kick * (env.id === "carsub" || env.id === "home" || env.id === "bassbuds" ? 14 : 10) + boom * 10;
       if (kick > 0.05) fixes.push({ id: "kick", impact: kick * 12 * W.lowend, text: "Give the kick its own space: sidechain the bass to the kick, or cut the bass 2–3 dB where the kick's fundamental sits", why: `the kick gets buried under the bass in ${Math.round(kick * 100)}% of the song, and a sub makes it worse` });
       if (boom > 0.05) fixes.push({ id: "boom", impact: boom * 10 * W.lowend, text: "Tighten the low end in the boomy sections (dynamic EQ or multiband on 50–120 Hz)", why: `${Math.round(boom * 100)}% of the song gets boomy — ${env.short.toLowerCase()} exaggerates it` });
     }
@@ -280,7 +311,7 @@ export function analyseEnvironment(p: TrackProfile, env: EnvSpec, genre: string 
   const score = r1(clamp10(mean - 0.3 * Math.max(0, mean - weakest)));
   const [lo, hi] = songRange(p);
   const sr = systemRange(env), hr = heardRange(p, env);
-  if (env.id !== "phone" && lo > 50 && responseDb(env, 40) > -6) missing.unshift(`Your song starts around ${fmtHzShort(lo)} — this system can go deeper`);
+  if (env.id !== "phone" && env.id !== "earbuds" && lo > 50 && responseDb(env, 40) > -6) missing.unshift(`Your song starts around ${fmtHzShort(lo)} — this system can go deeper`);
   if (hi < 12000 && responseDb(env, 14000) > -6) missing.push(`Little above ${fmtHzShort(hi)} — the top end will sound closed`);
   // keep the fixes that matter, biggest first, one per kind
   const seen = new Set<string>();

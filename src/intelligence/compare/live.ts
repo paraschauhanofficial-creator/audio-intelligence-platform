@@ -5,7 +5,7 @@
  * audio input — the DAW's master / print bus routed to a loopback device — and
  * keeps a rolling TrackProfile of what's playing. The same engines as the
  * offline Mix Doctor run on it twice a second: industry standard (genre),
- * reference match, playback check (six systems) and the heat-map timeline.
+ * reference match, playback check (nine systems) and the heat-map timeline.
  *
  *   input → nk-live worklet (BS.1770 K-weighting, true peak, L·R sums,
  *           10 ms low/high envelopes) ──┐
