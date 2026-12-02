@@ -3,7 +3,8 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, UsersRound, CalendarClock, type LucideIcon } from "lucide-react";
+import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
 interface NotificationRow {
@@ -191,6 +192,11 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#a1a1aa" },
     ] },
+    { title: "Grow", items: [
+      { href: "/projects/trending", label: "Trending", desc: "What the world is playing right now", Icon: TrendingUp, color: "#22D3EE" },
+      { href: "/projects/artists", label: "Artists", desc: "Your numbers, growth and next steps", Icon: UsersRound, color: "#F472B6" },
+      { href: "/projects/publish", label: "Publish", desc: "Post & schedule to YouTube and Instagram", Icon: CalendarClock, color: "#34D399" },
+    ] },
   ];
   const isActive = (it: MenuItem) => it.match ? it.match(pathname ?? "") : pathname === it.href || (it.href !== "/projects" && (pathname ?? "").startsWith(it.href + "/"));
   const go = (it: MenuItem) => { setMenuOpen(false); router.push(it.locked ? "/projects/upgrade" : it.href); };
@@ -211,6 +217,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
 
   return (
     <>
+    <PublishTicker />
     {/* Fixed to the top of every page; the spacer below keeps the page content where it was.
         Its height is published as --nav-h so sticky bars (e.g. Mix Doctor Live tabs) sit just under it. */}
     <div ref={barRef} className="fixed top-0 inset-x-0 z-50" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
@@ -421,7 +428,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
           <div className="overflow-y-auto py-1.5">
             {menuSections.map((sct, si) => (
               <div key={si}>
-                {si === 2 && <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />}
+                {si >= 2 && <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />}
                 {sct.title && (
                   <p className="px-4 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>{sct.title}</p>
                 )}
