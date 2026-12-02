@@ -28,7 +28,7 @@ export default function EnvironmentPanel({ mine, reference, genre, version, mine
   const selId = sel ?? rep.worst.env.id;
   const r = rep.results.find(x => x.env.id === selId)!;
   const thirds = thirdsOf(p), tTop = Math.max(...thirds);
-  const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)" };
+  const card = { backgroundColor: "var(--surface)", borderWidth: 1, borderStyle: "solid", borderColor: "var(--border)" } as const;  // longhands: panels override borderColor
   const accent = which === "ref" ? refColor : mineColor;
 
   return (

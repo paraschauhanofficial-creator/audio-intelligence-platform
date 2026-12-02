@@ -51,7 +51,7 @@ export default function TimelinePanel({ mine, reference, genre, version, mineCol
       )}
     </div>
   );
-  const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)" };
+  const card = { backgroundColor: "var(--surface)", borderWidth: 1, borderStyle: "solid", borderColor: "var(--border)" } as const;  // longhands: panels override borderColor
   if (!tl) {
     return (
       <section className="rounded-2xl p-4 sm:p-6" style={card}>

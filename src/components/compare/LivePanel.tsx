@@ -36,7 +36,7 @@ interface Meta { daw: Daw; session: string; artist: string; tempo: string; key: 
 const META_STORE = "nokashi-live-meta";
 const blankMeta: Meta = { daw: "Pro Tools", session: "", artist: "", tempo: "", key: "", notes: "", deviceId: "", deviceLabel: "" };
 
-const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)" };
+const card = { backgroundColor: "var(--surface)", borderWidth: 1, borderStyle: "solid", borderColor: "var(--border)" } as const;  // longhands: panels override borderColor
 const lufs = (v: number) => (Number.isFinite(v) ? v.toFixed(1) : "—");
 const clock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const at = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });

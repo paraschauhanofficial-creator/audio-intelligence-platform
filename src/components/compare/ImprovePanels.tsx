@@ -13,7 +13,7 @@ import type { PickProgress } from "@/intelligence/compare/pickOut";
 import type { BandKey } from "@/intelligence/compare/analyze";
 
 const LIVE = "#2DD4BF";
-const card = { backgroundColor: "var(--surface)", border: "1px solid var(--border)" };
+const card = { backgroundColor: "var(--surface)", borderWidth: 1, borderStyle: "solid", borderColor: "var(--border)" } as const;  // longhands: panels override borderColor
 const sgn = (v: number) => (v > 0 ? "+" : v < 0 ? "−" : "±");
 const f1 = (v: number) => `${sgn(v)}${Math.abs(v).toFixed(1)}`;
 const STATUS: Record<StepResult["status"], { label: string; color: string }> = {
