@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, UsersRound, CalendarClock, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, type LucideIcon } from "lucide-react";
 import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 
@@ -193,9 +193,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#a1a1aa" },
     ] },
     { title: "Grow", items: [
-      { href: "/projects/trending", label: "Trending", desc: "What the world is playing right now", Icon: TrendingUp, color: "#22D3EE" },
-      { href: "/projects/artists", label: "Artists", desc: "Your numbers, growth and next steps", Icon: UsersRound, color: "#F472B6" },
-      { href: "/projects/publish", label: "Publish", desc: "Post & schedule to YouTube and Instagram", Icon: CalendarClock, color: "#34D399" },
+      { href: "/projects/grow", label: "Artist Home", desc: "Your numbers, plan, posting, releases & trends", Icon: TrendingUp, color: "#2DD4BF",
+        match: p => p === "/projects/grow" || p.startsWith("/projects/artists") || p === "/projects/trending" || p === "/projects/publish" },
     ] },
   ];
   const isActive = (it: MenuItem) => it.match ? it.match(pathname ?? "") : pathname === it.href || (it.href !== "/projects" && (pathname ?? "").startsWith(it.href + "/"));

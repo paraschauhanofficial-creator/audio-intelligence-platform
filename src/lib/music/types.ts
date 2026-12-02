@@ -136,6 +136,7 @@ export interface GenreDef {
   deezer?: number;     // Deezer genre id (chart)
   lastfm?: string;     // Last.fm tag
   match?: RegExp;      // used to filter "all genres" YouTube chart titles (best effort)
+  appleLabel?: RegExp; // keep only Apple rows whose genre label matches (for genres inside a bigger Apple genre)
 }
 
 export const GENRES: GenreDef[] = [
@@ -152,7 +153,12 @@ export const GENRES: GenreDef[] = [
   { id: "afro", label: "Afrobeats / African", deezer: 2, lastfm: "afrobeats" },
   { id: "kpop", label: "K-Pop / Asian", apple: 51, deezer: 16, lastfm: "k-pop" },
   { id: "bollywood", label: "Bollywood", apple: 1263, deezer: 81, lastfm: "bollywood" },
-  { id: "punjabi", label: "Punjabi", lastfm: "punjabi" },
+  { id: "punjabi", label: "Punjabi", apple: 1266, appleLabel: /punjabi|haryanvi/i, lastfm: "punjabi" },
+  { id: "indianpop", label: "Indian Pop", apple: 1262, appleLabel: /indian pop/i, lastfm: "indian pop" },
+  { id: "tamil", label: "Tamil", apple: 1264, lastfm: "tamil" },
+  { id: "telugu", label: "Telugu", apple: 1265, lastfm: "telugu" },
+  { id: "devotional", label: "Devotional", apple: 1267, lastfm: "devotional" },
+  { id: "sufi", label: "Sufi & Ghazal", apple: 1268, lastfm: "sufi" },
   { id: "indian", label: "Indian (all)", apple: 1262, deezer: 81, lastfm: "indian" },
   { id: "lofi", label: "Lo-fi", lastfm: "lo-fi" },
   { id: "reggae", label: "Reggae", apple: 24, deezer: 144, lastfm: "reggae" },
@@ -245,3 +251,16 @@ export const fmtNum = (n: number | null | undefined) => {
   if (a >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
   return String(Math.round(n));
 };
+
+/** A new release in a genre (Latest releases section). */
+export interface GenreRelease {
+  title: string;
+  artist: string;
+  date: string;            // YYYY-MM-DD
+  artwork?: string;
+  url?: string;
+  kind: "song" | "album";
+  label?: string;          // Apple genre label
+  rank: number;            // best chart rank it holds right now
+  regions: string[];
+}

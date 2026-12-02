@@ -7,7 +7,7 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const st = verifyState<{ uid: string; origin: string }>(sp.get("state") ?? "");
   const origin = st?.origin ?? new URL(req.url).origin;
-  const back = (q: string) => NextResponse.redirect(`${origin}/projects/publish?${q}`);
+  const back = (q: string) => NextResponse.redirect(`${origin}/projects/grow?${q}#publish`);
   if (!st) return back("error=" + encodeURIComponent("The sign-in link expired. Try Connect YouTube again."));
   if (sp.get("error")) return back("error=" + encodeURIComponent(`Google: ${sp.get("error")}`));
 

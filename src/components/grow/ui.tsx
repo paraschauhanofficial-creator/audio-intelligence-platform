@@ -4,10 +4,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCssParallax } from "@/lib/parallax";
 import { supabase } from "@/lib/supabase";
-import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
+import { P } from "./theme";
 
 export function useDark() {
   const [dark, setDark] = useState(true);
@@ -20,25 +19,22 @@ export function useDark() {
   return dark;
 }
 
-/** Page frame + sign-in check. Children render once the user is known. */
+/** Page frame + sign-in check, in the Grow petrol-teal theme. Children render once the user is known. */
 export function GrowShell({ accent, title, subtitle, actions, children, wide }: {
   accent: string; title: string; subtitle?: ReactNode; actions?: ReactNode; children: (userId: string) => ReactNode; wide?: boolean;
 }) {
   const router = useRouter();
-  const dark = useDark();
-  useCssParallax();
   const [uid, setUid] = useState<string | null>(null);
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) => { if (!user) router.push("/login"); else setUid(user.id); });
   }, [router]);
   return (
-    <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
-      <AudioBackground cssParallax lightMode={!dark} />
+    <div className="min-h-screen relative" style={PETROL_VARS}>
       <div className="relative z-50"><Navbar accentColor={accent} /></div>
       <div className={`relative z-10 mx-auto px-4 md:px-8 py-8 ${wide ? "max-w-7xl" : "max-w-6xl"}`}>
         <div className="flex flex-wrap items-end gap-3 justify-between mb-6">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] mb-1" style={{ color: accent }}>Grow</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] mb-1" style={{ color: accent }}>Artist Home</p>
             <h1 className="text-3xl md:text-4xl font-bold">{title}</h1>
             {subtitle && <p className="mt-1 text-sm" style={{ color: "var(--text-muted)" }}>{subtitle}</p>}
           </div>
@@ -49,6 +45,13 @@ export function GrowShell({ accent, title, subtitle, actions, children, wide }: 
     </div>
   );
 }
+
+export const PETROL_VARS = {
+  "--background": P.bg, "--surface": P.surface, "--card": P.surfaceSolid, "--border": P.border,
+  "--text": P.text, "--text-muted": P.muted, "--accent": P.accent,
+  backgroundColor: P.bg, color: P.text,
+  backgroundImage: "radial-gradient(1200px 600px at 85% -10%, rgba(20,184,166,0.18), transparent 60%), radial-gradient(900px 500px at -10% 30%, rgba(15,118,110,0.18), transparent 60%)",
+} as React.CSSProperties;
 
 export const Card = ({ children, className = "", style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) => (
   <div className={`rounded-2xl border p-4 md:p-5 ${className}`} style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", ...style }}>{children}</div>

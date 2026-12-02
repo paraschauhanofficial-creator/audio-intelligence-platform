@@ -16,7 +16,7 @@
 //   SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET   Spotify artist + latest releases
 // No key needed: Apple Music charts, iTunes, Deezer.
 
-import type { ChartTrack, MergedTrack, ChartSource, Release, YoutubeVideoStat, ArtistMetrics } from "./types";
+import type { ChartTrack, MergedTrack, ChartSource, Release, YoutubeVideoStat, ArtistMetrics, GenreRelease } from "./types";
 
 const HOUR = 3600_000;
 const mem = new Map<string, { t: number; v: unknown }>();
@@ -103,11 +103,46 @@ export async function appleMostPlayed(region: string, n = 50): Promise<ChartTrac
   }));
 }
 
+/** New releases in a genre: Apple has no "new releases" feed any more, so we take the
+ *  genre's top songs + top albums (free iTunes feeds) in a few countries and keep what
+ *  came out recently, newest first. */
+export async function latestReleases(appleGenre: number | undefined, countries: string[], opts: { days?: number; label?: RegExp } = {}): Promise<GenreRelease[]> {
+  const days = opts.days ?? 60;
+  const feeds = countries.flatMap(cc => ["topsongs", "topalbums"].map(kind => ({ cc, kind,
+    url: `https://itunes.apple.com/${cc}/rss/${kind}/limit=100${appleGenre ? `/genre=${appleGenre}` : ""}/json` })));
+  const res = await Promise.allSettled(feeds.map(f => getJson<any>(f.url, { ttl: 6 * HOUR }).then(j => ({ f, j }))));
+  const byKey = new Map<string, GenreRelease>();
+  for (const r of res) {
+    if (r.status !== "fulfilled") continue;
+    const { f, j } = r.value;
+    const entries = j.feed?.entry ? (Array.isArray(j.feed.entry) ? j.feed.entry : [j.feed.entry]) : [];
+    entries.forEach((e: any, i: number) => {
+      const date = e["im:releaseDate"]?.label?.slice(0, 10);
+      if (!date || Date.now() - Date.parse(date) > days * 86400_000 || Date.parse(date) > Date.now() + 86400_000) return;
+      const label = e.category?.attributes?.label;
+      if (opts.label && !opts.label.test(label ?? "")) return;
+      const title = cleanTitle(e["im:name"]?.label ?? "");
+      const artist = e["im:artist"]?.label ?? "";
+      const k = `${norm(title)}|${firstArtist(artist)}`;
+      const link = Array.isArray(e.link) ? e.link.find((l: any) => l.attributes?.rel === "alternate") ?? e.link[0] : e.link;
+      const imgs = e["im:image"] ?? [];
+      const prev = byKey.get(k);
+      if (prev) { prev.rank = Math.min(prev.rank, i + 1); if (!prev.regions.includes(f.cc)) prev.regions.push(f.cc); if (f.kind === "topalbums") prev.kind = "album"; return; }
+      byKey.set(k, {
+        title: title.replace(/ - (Single|EP)$/, ""), artist, date, kind: f.kind === "topalbums" ? "album" : "song", label,
+        artwork: imgs[imgs.length - 1]?.label?.replace(/\/\d+x\d+bb/, "/300x300bb"), url: link?.attributes?.href, rank: i + 1, regions: [f.cc],
+      });
+    });
+  }
+  return [...byKey.values()].sort((a, b) => b.date.localeCompare(a.date) || a.rank - b.rank).slice(0, 40);
+}
+
 /** Older iTunes feed — the only Apple feed that can filter by genre. */
-export async function appleGenreTop(region: string, genreId: number, n = 50): Promise<ChartTrack[]> {
-  const url = `https://itunes.apple.com/${region}/rss/topsongs/limit=${n}/genre=${genreId}/json`;
+export async function appleGenreTop(region: string, genreId: number, n = 50, label?: RegExp): Promise<ChartTrack[]> {
+  const url = `https://itunes.apple.com/${region}/rss/topsongs/limit=${label ? 100 : n}/genre=${genreId}/json`;
   const j = await getJson<any>(url);
-  const entries = j.feed?.entry ? (Array.isArray(j.feed.entry) ? j.feed.entry : [j.feed.entry]) : [];
+  let entries = j.feed?.entry ? (Array.isArray(j.feed.entry) ? j.feed.entry : [j.feed.entry]) : [];
+  if (label) entries = entries.filter((e: any) => label.test(e.category?.attributes?.label ?? ""));
   return entries.map((e: any, i: number): ChartTrack => {
     const link = Array.isArray(e.link) ? e.link.find((l: any) => l.attributes?.rel === "alternate") ?? e.link[0] : e.link;
     const imgs = e["im:image"] ?? [];

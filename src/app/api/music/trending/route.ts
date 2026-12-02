@@ -42,7 +42,7 @@ export async function GET(req: Request) {
   await Promise.all([
     run("youtube", countries.map(c => () => youtubeTrending(c, region === "world" ? 30 : 50)),
       hasKey.youtube() ? undefined : "Add YOUTUBE_API_KEY to .env.local").then(push),
-    run("apple", countries.map(c => () => genre.apple ? appleGenreTop(c, genre.apple, region === "world" ? 25 : 50) : appleMostPlayed(c, region === "world" ? 25 : 50)),
+    run("apple", countries.map(c => () => genre.apple ? appleGenreTop(c, genre.apple, region === "world" ? 25 : 50, genre.appleLabel) : appleMostPlayed(c, region === "world" ? 25 : 50)),
       genre.id !== "all" && !genre.apple ? "Apple has no chart for this genre" : undefined).then(push),
     run("deezer", [() => deezerChart(genre.deezer ?? 0, 50)],
       genre.deezer === undefined ? "Deezer has no chart for this genre" : undefined).then(push),
