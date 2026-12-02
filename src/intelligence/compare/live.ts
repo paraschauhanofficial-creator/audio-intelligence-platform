@@ -149,6 +149,16 @@ export async function listInputs(): Promise<MediaDeviceInfo[]> {
   const all = await navigator.mediaDevices.enumerateDevices();
   return all.filter(d => d.kind === "audioinput");
 }
+/** Plain-language reason an audio input couldn't be opened. */
+export function inputError(e: unknown, label = "That input"): string {
+  const name = (e as { name?: string })?.name ?? "", msg = (e as { message?: string })?.message ?? "";
+  if (name === "OverconstrainedError" || name === "NotFoundError") return `${label} isn't connected any more — it may have been unplugged. Pick another input and connect again.`;
+  if (name === "NotReadableError" || name === "AbortError") return `${label} is busy or its driver isn't running (for Waves SoundGrid, start the SoundGrid driver / server first). Close other apps using it, or pick another input.`;
+  if (name === "NotAllowedError" || name === "SecurityError") return "The browser blocked the audio input. Click the lock icon next to the address, allow the microphone, then try again.";
+  if (name === "TimeoutError") return `${label} didn't respond within 12 seconds. Check that the interface is on and its driver is running, or pick another input.`;
+  return msg || name || "Unknown error";
+}
+
 export async function requestInputPermission() {
   const s = await navigator.mediaDevices.getUserMedia({ audio: true });
   s.getTracks().forEach(t => t.stop());
@@ -299,12 +309,20 @@ export class LiveAnalyser {
   async connect(deviceId: string, label: string) {
     await this.disconnect();
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      // An unplugged interface or a stopped driver (e.g. Waves SoundGrid without its server) can make
+      // the browser wait forever — give up after 12 s with a clear message.
+      const open = navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
           channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
         },
       });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error("timeout"), { name: "TimeoutError" })), 12000); });
+      try { this.stream = await Promise.race([open, timeout]); }
+      finally { clearTimeout(timer); }
+      // if it answers late after a timeout, close it again
+      open.then(st => { if (st !== this.stream) st.getTracks().forEach(t => t.stop()); }).catch(() => {});
       const ctx = new AudioContext({ latencyHint: "playback" });
       this.ctx = ctx;
       await ensureWorklets(ctx);
@@ -315,7 +333,7 @@ export class LiveAnalyser {
       if (ctx.state === "suspended") await ctx.resume();
       this.emit();
     } catch (e) {
-      this.state = { ...this.state, status: "error", error: e instanceof Error ? e.message : String(e) };
+      this.state = { ...this.state, status: "error", error: inputError(e, label) };
       this.emit();
       await this.disconnect(false);
     }

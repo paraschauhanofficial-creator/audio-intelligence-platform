@@ -202,13 +202,20 @@ function Setup({ meta, onMeta, onConnect, onLink, source, connecting, error, cac
   const [dev, setDev] = useState(meta.deviceId);
   useEffect(() => {
     setOs(/Mac/i.test(navigator.userAgent) ? "mac" : "win"); // eslint-disable-line react-hooks/set-state-in-effect
-    listInputs().then(l => { setInputs(l); setAllowed(l.some(d => d.label)); }).catch(() => {});
+    const refresh = () => listInputs().then(l => { setInputs(l); setAllowed(l.some(d => d.label)); }).catch(() => {});
+    refresh();
+    // plugging / unplugging an interface updates the list straight away
+    navigator.mediaDevices?.addEventListener?.("devicechange", refresh);
+    return () => navigator.mediaDevices?.removeEventListener?.("devicechange", refresh);
   }, []);
   const allow = async () => {
     try { await requestInputPermission(); const l = await listInputs(); setInputs(l); setAllowed(true); } catch { setAllowed(false); }
   };
   const guess = inputs.find(d => /loop|blackhole|voicemeeter|cable|virtual|stereo mix|soundflower|aggregate/i.test(d.label));
-  const chosen = dev || guess?.deviceId || inputs[0]?.deviceId || "";
+  // the saved input only counts if it's still plugged in (an unplugged interface keeps its id in our settings)
+  const devOk = !!dev && inputs.some(d => d.deviceId === dev);
+  const chosen = (devOk ? dev : "") || guess?.deviceId || inputs[0]?.deviceId || "";
+  const lostSaved = allowed && !!meta.deviceId && !inputs.some(d => d.deviceId === meta.deviceId);
   const field = "w-full px-3 py-2 rounded-lg border text-sm";
   const fs = { borderColor: "var(--border)", backgroundColor: "var(--card)", color: "var(--text)" };
   return (
@@ -258,6 +265,8 @@ function Setup({ meta, onMeta, onConnect, onLink, source, connecting, error, cac
               {inputs.map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || "Audio input"}</option>)}
             </select>
           )}
+          {lostSaved && <p className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "#F59E0B" }}><AlertTriangle size={12} />{meta.deviceLabel || "Your last input"} isn&rsquo;t connected now — {inputs.length ? "pick the input that carries your DAW above." : "plug it in, or set up a loopback input (see the routing guide)."}</p>}
+          {allowed && inputs.length === 0 && <p className="text-[11px] mt-2" style={{ color: "#F59E0B" }}>No audio inputs found. Plug in your interface, or install a loopback driver (VB-Cable / BlackHole) — see the routing guide.</p>}
           <p className="text-[11px] mt-2" style={{ color: "var(--text-muted)" }}>The browser asks for microphone permission because that&rsquo;s how it reads any audio input. The audio stays on your computer — only measurements are kept.</p>
           <button disabled={!allowed || !chosen || connecting} onClick={() => onConnect(chosen, inputs.find(d => d.deviceId === chosen)?.label || "Audio input")}
             className="mt-3 w-full h-11 rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50" style={{ background: LIVE, color: "#032024" }}>
