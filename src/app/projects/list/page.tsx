@@ -84,7 +84,7 @@ function ProjectCard({
       className="flex-shrink-0 rounded-2xl p-5 select-none transition-all duration-200"
       style={{
         width: 280,
-        backgroundColor: isDarkMode ? "rgba(17,24,39,0.88)" : "rgba(234,228,216,0.92)",
+        backgroundColor: isDarkMode ? "rgba(14,39,43,0.88)" : "rgba(234,228,216,0.92)",
         border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}`,
         backdropFilter: "blur(12px)",
       }}
@@ -288,7 +288,7 @@ function ProjectRow({
         <div
           className="mx-4 sm:mx-8 rounded-2xl flex flex-col items-center justify-center py-12 cursor-pointer transition-all duration-200"
           style={{
-            backgroundColor: isDarkMode ? "rgba(17,24,39,0.5)" : "rgba(234,228,216,0.5)",
+            backgroundColor: isDarkMode ? "rgba(14,39,43,0.5)" : "rgba(234,228,216,0.5)",
             border: `1px dashed ${accentColor}40`,
           }}
           onClick={() => router.push(emptyHref)}

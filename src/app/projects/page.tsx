@@ -318,7 +318,7 @@ export default function ProjectsPage() {
             .swiper-button-prev,
             .swiper-button-next {
               color: ${mutedColor};
-              background: ${isDarkMode ? "rgba(17,24,39,0.7)" : "rgba(255,255,255,0.6)"};
+              background: ${isDarkMode ? "rgba(14,39,43,0.7)" : "rgba(255,255,255,0.6)"};
               border: 1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"};
               backdrop-filter: blur(8px);
               width: 44px;

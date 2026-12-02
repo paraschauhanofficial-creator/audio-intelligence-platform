@@ -129,7 +129,7 @@ export default function UpgradePage() {
                   plan.highlighted ? 'md:-translate-y-3' : ''
                 }`}
                 style={{
-                  backgroundColor: isDarkMode ? "rgba(17,24,39,0.8)" : "rgba(234,228,216,0.85)",
+                  backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)",
                   // Highlighted card keeps its semantic cyan border — it marks "most popular"
                   borderColor: plan.highlighted ? "rgba(0,183,255,0.6)" : "var(--border)",
                   boxShadow: plan.highlighted ? "0 0 40px -12px #00B7FF" : undefined,

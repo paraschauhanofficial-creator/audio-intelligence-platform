@@ -1,11 +1,12 @@
 @import "tailwindcss";
+@import "./leather.css";
 
 :root {
   /* ── Dark theme (default) ── */
-  --background: #0a0a0a;
-  --surface:    #111827;
-  --card:       #1f2937;
-  --border:     #1f2937;
+  --background: #0a1c1f;   /* deep petrol leather */
+  --surface:    #0e272b;
+  --card:       #123035;
+  --border:     rgba(255, 255, 255, 0.05);   /* thin-leather finish: edges come from shading */
 
   --primary:   #00b7ff;
   --secondary: #14d8c4;
@@ -13,17 +14,17 @@
   --success:   #00c9a7;
 
   --text:       #ffffff;
-  --text-muted: #a1a1aa;
+  --text-muted: #9ab3ae;
 
   --shadow: rgba(0, 0, 0, 0.4);
 }
 
 /* ── Light / Cream theme ── */
 html.theme-light {
-  --background: #F2EDE4;
-  --surface:    #EAE4D8;
-  --card:       #DDD8CC;
-  --border:     #C8C2B4;
+  --background: #ece6da;   /* linen leather */
+  --surface:    #e6dfd1;
+  --card:       #ddd5c5;
+  --border:     rgba(90, 70, 40, 0.1);
 
   --primary:   #0099d6;
   --secondary: #0fb8a8;

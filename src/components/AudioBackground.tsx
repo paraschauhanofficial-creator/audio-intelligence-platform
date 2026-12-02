@@ -69,9 +69,7 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
     const frame = () => {
       t += 0.012;
       const w = W(), h = H();
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = lightModeRef.current ? "#F2EDE4" : "#0A0A0A";
-      ctx.fillRect(0, 0, w, h);
+      ctx.clearRect(0, 0, w, h); // transparent: the page's leather shows through behind the lines
 
       // Draw wave lines as dotted particle streams
       lines.forEach((line, li) => {

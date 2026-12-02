@@ -35,7 +35,7 @@ export default function HomePage() {
 
   const textColor = isDarkMode ? "#ffffff" : "#1A1714";
   const mutedColor = isDarkMode ? "#71717a" : "#6B6560";
-  const borderColor = isDarkMode ? "#1F2937" : "var(--border)";
+  const borderColor = "var(--border)";
 
   return (
     <main className="min-h-screen relative overflow-clip"
@@ -169,7 +169,7 @@ export default function HomePage() {
             <div key={card.title}
               className="backdrop-blur-sm rounded-2xl p-6"
               style={{
-                backgroundColor: isDarkMode ? "rgba(17,24,39,0.6)" : "rgba(234,228,216,0.6)",
+                backgroundColor: isDarkMode ? "rgba(14,39,43,0.6)" : "rgba(234,228,216,0.6)",
                 border: `1px solid ${borderColor}`,
               }}>
               <h2 className="text-lg font-semibold mb-2" style={{ color: card.color }}>
