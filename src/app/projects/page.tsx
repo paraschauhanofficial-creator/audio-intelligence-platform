@@ -392,14 +392,14 @@ export default function ProjectsPage() {
                   <div
                     className="relative rounded-3xl p-7 sm:p-9 cursor-pointer select-none overflow-hidden flex flex-col h-[400px] sm:h-[420px]"
                     style={{
-                      background: isDarkMode
-                        ? `radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? "1f" : "10"} 0%, rgba(14,19,31,0) 55%), rgb(14,19,31)`
-                        : `radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? "26" : "14"} 0%, rgba(240,235,226,0) 55%), rgb(240,235,226)`,
-                      // The outer glow and border always use the card's own colour
-                      border: `1px solid ${isActive ? c.color + "8c" : line}`,
+                      // leather card in the theme's surface colour, tinted by the card's own colour
+                      backgroundColor: "var(--surface)",
+                      backgroundImage: `var(--lth-weave), var(--lth-mottle), radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? (isDarkMode ? "1f" : "26") : (isDarkMode ? "10" : "14")} 0%, transparent 55%)`,
+                      backgroundAttachment: "fixed, fixed, scroll",
+                      border: "1px solid transparent",
                       boxShadow: isActive
-                        ? `0 0 0 1px ${c.color}26, 0 0 60px ${c.color}33, 0 28px 70px rgba(0,0,0,0.35)`
-                        : "0 10px 36px rgba(0,0,0,0.18)",
+                        ? `inset 0 1px 0 var(--lth-lip), inset 0 -10px 18px -12px var(--lth-under), 0 0 60px ${c.color}2e, 0 28px 60px -20px var(--lth-cast)`
+                        : "inset 0 1px 0 var(--lth-lip), inset 0 -10px 18px -12px var(--lth-under), 0 18px 36px -18px var(--lth-cast)",
                       transition: "border 0.35s ease, box-shadow 0.35s ease, background 0.35s ease",
                     }}
                     onClick={() => {

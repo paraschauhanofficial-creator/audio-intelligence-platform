@@ -260,7 +260,7 @@ export default function ComparePage() {
           </div>
           {isLive ? (
             <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>
-              Connect the DAW on your computer — Pro Tools, Logic, Ableton and others — and watch your mix scored live while you work: the industry standard for your genre, the reference match, six playback systems and the heat map. Every move you make shows up here within a second.
+              Connect the DAW on your computer — Pro Tools, Logic, Ableton and others — and watch your mix scored live while you work: the industry standard for your genre, the reference match, nine playback systems and the heat map. Every move you make shows up here within a second.
             </p>
           ) : (
           <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>

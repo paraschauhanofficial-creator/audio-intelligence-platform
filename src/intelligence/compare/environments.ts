@@ -182,6 +182,9 @@ export interface EnvResult {
   fixes: Fix[];
 }
 
+/** "phone speakers", "2.1 speakers", but just "earphones" for ear-level systems */
+const devName = (env: EnvSpec) => env.monoBelow === 0 ? env.short.toLowerCase() : `${env.short.toLowerCase()} speakers`;
+
 export const fmtHzShort = (f: number) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 0 : 1)} kHz` : `${Math.round(f)} Hz`);
 export function verdictOf(s: number) {
   return s >= 9 ? "Translates beautifully" : s >= 8 ? "Translates well" : s >= 6.5 ? "Mostly fine — a few fixes" : s >= 5 ? "Noticeable problems" : "Falls apart here";
@@ -227,8 +230,8 @@ export function analyseEnvironment(p: TrackProfile, env: EnvSpec, genre: string 
     const x = Math.max(0, lowHeavy - 1.5) * env.bassTranslation;
     comps.bass = clamp10(10 - x * 1.6);
     if (x > 0.8) {
-      fixes.push({ id: "bass-harmonics", impact: x * W.bass * 1.6, text: "Give the bass harmonics: gentle saturation or parallel distortion on the bass/808, or a layer an octave up", why: `the bass energy sits about ${half(lowHeavy)} dB below where ${env.short.toLowerCase()} speakers can play` });
-      missing.push(`Most of the bass lives below ${fmtHzShort(systemRange(env)[0])}, where ${env.short.toLowerCase()} speakers barely play`);
+      fixes.push({ id: "bass-harmonics", impact: x * W.bass * 1.6, text: "Give the bass harmonics: gentle saturation or parallel distortion on the bass/808, or a layer an octave up", why: `the bass energy sits about ${half(lowHeavy)} dB below where ${devName(env)} can play` });
+      missing.push(`Most of the bass lives below ${fmtHzShort(systemRange(env)[0])}, where ${devName(env)} barely play`);
     }
   }
 
@@ -274,7 +277,7 @@ export function analyseEnvironment(p: TrackProfile, env: EnvSpec, genre: string 
     if (psr != null && psr < env.psr[0] - 0.5) fixes.push({ id: "psr-low", impact: (env.psr[0] - psr) * 1.1 * W.dynamics, text: `Ease off the limiting / compression (punch ${psr.toFixed(1)} LU → aim ${env.psr[0]}–${env.psr[1]})`, why: `${env.short} listeners hear squashed transients as flat and tiring` });
     if (psr != null && psr > env.psr[1] + 0.5) fixes.push({ id: "psr-high", impact: (psr - env.psr[1]) * 0.7 * W.dynamics, text: `Control the peaks a little more (punch ${psr.toFixed(1)} LU → aim ${env.psr[0]}–${env.psr[1]})`, why: `on ${env.short.toLowerCase()} the loud hits jump out and the rest feels small` });
     if ((lra != null && lra > env.lraMax + 0.5) || (env.quietPenalty && quiet > 0.08)) {
-      fixes.push({ id: "quiet", impact: ((lra ?? 0) - env.lraMax > 0 ? (lra! - env.lraMax) * 0.7 : 0) * W.dynamics + quiet * env.quietPenalty * W.dynamics, text: `Bring the quiet sections up (loudness range ${lra?.toFixed(1) ?? "?"} LU → aim ≤ ${env.lraMax})`, why: env.quietPenalty >= 20 ? "road noise swallows anything much quieter than the chorus" : "quiet parts drop below what this system plays comfortably" });
+      fixes.push({ id: "quiet", impact: ((lra ?? 0) - env.lraMax > 0 ? (lra! - env.lraMax) * 0.7 : 0) * W.dynamics + quiet * env.quietPenalty * W.dynamics, text: `Bring the quiet sections up (loudness range ${lra?.toFixed(1) ?? "?"} LU → aim ≤ ${env.lraMax})`, why: env.quietPenalty >= 20 ? "road noise swallows anything much quieter than the chorus" : env.monoBelow === 0 && env.quietPenalty ? "earphones are mostly used outdoors — traffic and street noise cover the quiet parts" : "quiet parts drop below what this system plays comfortably" });
       if (quiet > 0.08) missing.push(`${Math.round(quiet * 100)}% of the song sits 10+ LU under its average — those parts will get lost`);
     }
   }
