@@ -98,7 +98,7 @@ export async function appleMostPlayed(region: string, n = 50): Promise<ChartTrac
   return (j.feed?.results ?? []).map((r: any, i: number): ChartTrack => ({
     source: "apple", rank: i + 1, title: cleanTitle(r.name ?? ""), artist: r.artistName ?? "", region,
     artwork: r.artworkUrl100?.replace("100x100", "200x200"), url: r.url, releaseDate: r.releaseDate,
-    genres: (r.genres ?? []).map((g: any) => g.name).filter((g: string) => g !== "Music"),
+    genres: (r.genres ?? []).filter((g: any) => String(g.genreId) !== "34").map((g: any) => g.name),
     ids: { apple: r.id, appleArtist: r.artistId },
   }));
 }
@@ -256,18 +256,27 @@ export function mergeCharts(lists: ChartTrack[][], opts: { requireNonYoutube?: b
 
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
-async function getText(url: string, ttl = 3 * HOUR): Promise<string> {
-  const k = `txt-${url}`;
+/** Fetch a public page as text. `plain` = a minimal request, which Instagram and Spotify
+ *  answer with real content (a full "Chrome" request gets their app shell / login wall).
+ *  Retries once on a network hiccup. */
+async function getText(url: string, ttl = 3 * HOUR, mode: "browser" | "plain" = "browser"): Promise<string> {
+  const k = `txt-${mode}-${url}`;
   const hit = mem.get(k);
   if (hit && Date.now() - hit.t < ttl) return hit.v as string;
-  const res = await fetch(url, {
-    headers: { "User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9", Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", Cookie: "CONSENT=YES+1; SOCS=CAI" },
-    next: { revalidate: Math.round(ttl / 1000) },
-  } as RequestInit);
-  if (!res.ok) throw new Error(`${res.status}`);
-  const v = await res.text();
-  mem.set(k, { t: Date.now(), v });
-  return v;
+  const headers: Record<string, string> = mode === "plain"
+    ? { "User-Agent": "Mozilla/5.0", Accept: "*/*" }
+    : { "User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9", Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", Cookie: "CONSENT=YES+1; SOCS=CAI" };
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { headers, next: { revalidate: Math.round(ttl / 1000) } } as RequestInit);
+      if (!res.ok) throw new Error(`${res.status}`);
+      const v = await res.text();
+      mem.set(k, { t: Date.now(), v });
+      return v;
+    } catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 600)); }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("fetch failed");
 }
 
 const INVISIBLE = /[‎‏⁦-⁩ ]/g;
@@ -284,7 +293,7 @@ export function parseCount(s: string | undefined | null): number | null {
   return Math.round(n);
 }
 
-const decodeHtml = (s: string) => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const decodeHtml = (s: string) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 const metaContent = (html: string, prop: string) => {
   const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']|<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, "i");
   const m = html.match(re);
@@ -326,10 +335,10 @@ export async function youtubeRss(channelId: string): Promise<YoutubeVideoStat[]>
 
 /** Spotify's public artist page (monthly listeners) + embed page (top tracks). No key. */
 export async function spotifyPage(id: string): Promise<{ name?: string; image?: string; monthlyListeners: number | null; topTracks: { title: string; artists: string; url: string; preview?: string }[] }> {
-  const [main, embed] = await Promise.allSettled([
-    getText(`https://open.spotify.com/artist/${id}`, 6 * HOUR),
-    getText(`https://open.spotify.com/embed/artist/${id}`, 6 * HOUR),
-  ]);
+  // One after the other: Spotify drops one of two simultaneous requests.
+  const settle = (p: Promise<string>) => p.then(value => ({ status: "fulfilled" as const, value }), () => ({ status: "rejected" as const, value: "" }));
+  const main = await settle(getText(`https://open.spotify.com/artist/${id}`, 6 * HOUR, "plain"));
+  const embed = await settle(getText(`https://open.spotify.com/embed/artist/${id}`, 6 * HOUR, "plain"));
   let name: string | undefined, image: string | undefined, monthly: number | null = null;
   if (main.status === "fulfilled") {
     const h = main.value;
@@ -358,14 +367,21 @@ export async function spotifyPage(id: string): Promise<{ name?: string; image?: 
 export async function instagramPage(username: string): Promise<{ followers: number | null; follows: number | null; posts: number | null; picture?: string; name?: string }> {
   const u = username.replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//, "").replace(/\/.*$/, "").trim();
   if (!/^[A-Za-z0-9._]{1,30}$/.test(u)) throw new Error("That doesn't look like an Instagram username");
-  const h = await getText(`https://www.instagram.com/${u}/`, 6 * HOUR);
-  const d = metaContent(h, "og:description") ?? metaContent(h, "description") ?? "";
-  const f = d.match(/([\d.,]+\s?[KMBkmb]?)\s+Followers/i)?.[1];
-  if (!f) throw new Error("Instagram showed a login page instead of the profile — try again later, or connect your own account on Publish");
-  return {
-    followers: parseCount(f), follows: parseCount(d.match(/([\d.,]+\s?[KMBkmb]?)\s+Following/i)?.[1]), posts: parseCount(d.match(/([\d.,]+\s?[KMBkmb]?)\s+Posts/i)?.[1]),
-    picture: metaContent(h, "og:image") ?? undefined, name: metaContent(h, "og:title")?.replace(/\s*\(@.*$/, "") ?? undefined,
-  };
+  // 1. Profile page meta: "637 Followers, 998 Following, 498 Posts"
+  try {
+    const h = await getText(`https://www.instagram.com/${u}/`, 6 * HOUR, "plain");
+    const d = decodeHtml(metaContent(h, "og:description") ?? metaContent(h, "description") ?? "");
+    const f = d.match(/([\d.,]+\s?[KMBkmb]?)\s+Followers/i)?.[1];
+    if (f) return {
+      followers: parseCount(f), follows: parseCount(d.match(/([\d.,]+\s?[KMBkmb]?)\s+Following/i)?.[1]), posts: parseCount(d.match(/([\d.,]+\s?[KMBkmb]?)\s+Posts/i)?.[1]),
+      picture: metaContent(h, "og:image") ?? undefined, name: decodeHtml(metaContent(h, "og:title") ?? "").replace(/\s*\(@.*$/, "") || undefined,
+    };
+  } catch { /* try the embed */ }
+  // 2. The public profile embed (what other sites embed) carries exact counts
+  const e = await getText(`https://www.instagram.com/${u}/embed/`, 6 * HOUR, "plain");
+  const fc = e.match(/followers_count\\?"\s*:\s*(\d+)/)?.[1];
+  if (!fc) throw new Error("Instagram showed a login page instead of the profile — try again later, or connect your account on Upload & schedule");
+  return { followers: Number(fc), follows: null, posts: Number(e.match(/posts_count\\?"\s*:\s*(\d+)/)?.[1] ?? NaN) || null };
 }
 
 // ── Artists ────────────────────────────────────────────────────────────────
