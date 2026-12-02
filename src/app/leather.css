@@ -25,8 +25,8 @@
   --lth-lo: rgba(0, 0, 0, 0.45);
   --lth-deep: rgba(0, 0, 0, 0.65);
   --lth-groove: rgba(0, 0, 0, 0.3);
-  --lth-slope-tex-hi: rgba(190, 255, 245, 0.11);   /* textured slope band: lit side */
-  --lth-slope-tex-lo: rgba(0, 0, 0, 0.38);         /* textured slope band: shaded side */
+  --lth-slope-tex-hi: rgba(190, 255, 245, 0.07);   /* textured slope band: lit side */
+  --lth-slope-tex-lo: rgba(0, 0, 0, 0.28);         /* textured slope band: shaded side */
   --lth-engrave: 0 -1px 0 rgba(0, 0, 0, 0.45), 0 1px 0 rgba(200, 255, 245, 0.05);
   /* fine weave + soft mottling of the hide */
   --lth-weave: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='.9 .7' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .1 0'/></filter><rect width='100%' height='100%' filter='url(%23g)'/></svg>");
@@ -45,8 +45,8 @@ html.theme-light {
   --lth-lo: rgba(74, 52, 24, 0.14);
   --lth-deep: rgba(74, 52, 24, 0.22);
   --lth-groove: rgba(90, 65, 30, 0.13);
-  --lth-slope-tex-hi: rgba(255, 255, 255, 0.75);
-  --lth-slope-tex-lo: rgba(90, 65, 30, 0.2);
+  --lth-slope-tex-hi: rgba(255, 255, 255, 0.6);
+  --lth-slope-tex-lo: rgba(90, 65, 30, 0.14);
   --lth-engrave: 0 1px 0 rgba(255, 255, 255, 0.7), 0 -1px 0 rgba(60, 40, 15, 0.08);
   --lth-weave: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='.9 .7' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .3  0 0 0 0 .2  0 0 0 0 .1  0 0 0 .1 0'/></filter><rect width='100%' height='100%' filter='url(%23g)'/></svg>");
   --lth-mottle: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='900' height='900'><filter id='p'><feTurbulence type='fractalNoise' baseFrequency='.006' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .3  0 0 0 0 .2  0 0 0 0 .1  0 0 0 .1 0'/></filter><rect width='100%' height='100%' filter='url(%23p)'/></svg>");
@@ -105,25 +105,33 @@ div[style*="border: 1px solid"]:not(.border-dashed, .no-leather, .no-leather *) 
     box-shadow:
       inset 0 1.5px 0 var(--lth-lip),                 /* top lip catching light */
       inset 0 -8px 14px -6px var(--lth-under),        /* plateau curving away at the bottom */
-      0 -1px 1px var(--lth-lip),                      /* edge of the top slope */
-      0 -9px 16px -8px var(--lth-slope-hi),           /* lit upper slope */
-      0 8px 10px -3px var(--lth-slope-lo),            /* lower slope in shade */
-      0 24px 32px -14px var(--lth-cast);              /* long soft cast shadow */
+      0 -6px 14px -8px var(--lth-slope-hi),           /* lit upper slope */
+      0 6px 12px -4px var(--lth-slope-lo),            /* lower slope in shade */
+      0 20px 30px -16px var(--lth-cast);              /* long soft cast shadow */
     text-shadow: var(--lth-engrave);
     transition-property: color, background-color, box-shadow, transform, opacity, filter;
     transition-duration: 180ms;
   }
-  /* the slope: a band of the SAME textured leather hugging the button — lit above,
-     shaded below — fading into the surface, so the button is the sheet rising, not an
-     object placed on top. (Weave is fixed to the screen, so it lines up exactly.) */
+  /* the slope: a soft, see-through rise around the button — lit above, shaded below.
+     It is blurred and follows the button's own rounded corners (radius + slope), and
+     because it is translucent, the leather sheet's grain shows straight through it:
+     the button reads as the sheet pushed up, with no seam, ring or boxy corner. */
   :is(
     button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
     a[class*="rounded"]:is([class*="bg-"], [style*="background"])
   ):not(.no-leather, .no-leather *) {
     position: relative;
     isolation: isolate;
-    --slope: 9px;
+    --slope: 7px;
   }
+  /* match the slope's corner to the button's corner */
+  :is(button, a)[class~="rounded"]      { --r: 4px; }
+  :is(button, a)[class~="rounded-md"]   { --r: 6px; }
+  :is(button, a)[class~="rounded-lg"]   { --r: 8px; }
+  :is(button, a)[class~="rounded-xl"]   { --r: 12px; }
+  :is(button, a)[class~="rounded-2xl"]  { --r: 16px; }
+  :is(button, a)[class~="rounded-3xl"]  { --r: 24px; }
+  :is(button, a)[class~="rounded-full"] { --r: 9999px; }
   :is(
     button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
     a[class*="rounded"]:is([class*="bg-"], [style*="background"])
@@ -131,27 +139,11 @@ div[style*="border: 1px solid"]:not(.border-dashed, .no-leather, .no-leather *) 
     content: "";
     position: absolute;
     inset: calc(var(--slope) * -1);
-    padding: var(--slope);
-    border-radius: inherit;
+    border-radius: calc(var(--r, 10px) + var(--slope));
     z-index: -1;
     pointer-events: none;
-    background-image:
-      linear-gradient(180deg, var(--lth-slope-tex-hi), transparent 46%, var(--lth-slope-tex-lo)),
-      var(--lth-weave), var(--lth-mottle);
-    background-attachment: scroll, fixed, fixed;
-    /* keep only the ring outside the button, fading to nothing at its outer edge */
-    -webkit-mask-image:
-      linear-gradient(#000 0 0),
-      linear-gradient(to right, transparent, #000 var(--slope), #000 calc(100% - var(--slope)), transparent),
-      linear-gradient(to bottom, transparent, #000 var(--slope), #000 calc(100% - var(--slope)), transparent);
-    -webkit-mask-clip: content-box, border-box, border-box;
-    -webkit-mask-composite: xor, source-in;
-    mask-image:
-      linear-gradient(#000 0 0),
-      linear-gradient(to right, transparent, #000 var(--slope), #000 calc(100% - var(--slope)), transparent),
-      linear-gradient(to bottom, transparent, #000 var(--slope), #000 calc(100% - var(--slope)), transparent);
-    mask-clip: content-box, border-box, border-box;
-    mask-composite: exclude, intersect;
+    background: linear-gradient(180deg, var(--lth-slope-tex-hi), transparent 42%, transparent 55%, var(--lth-slope-tex-lo));
+    filter: blur(calc(var(--slope) * 0.6));
     transition: opacity 180ms;
   }
   :is(
@@ -163,11 +155,10 @@ div[style*="border: 1px solid"]:not(.border-dashed, .no-leather, .no-leather *) 
     button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
     a[class*="rounded"]:is([class*="bg-"], [style*="background"])
   ):is([class*="h-6"], [class*="h-7"], [class*="h-8"], [class*="w-8"], [class*="py-1 "], [class*="py-0"], [class*="text-[10px]"], [class*="text-[11px]"]):not(.no-leather, .no-leather *) {
-    --slope: 5px;
+    --slope: 4px;
     box-shadow:
       inset 0 1px 0 var(--lth-lip),
       inset 0 -4px 8px -4px var(--lth-under),
-      0 -1px 1px var(--lth-lip),
       0 -4px 8px -5px var(--lth-slope-hi),
       0 4px 6px -2px var(--lth-slope-lo),
       0 10px 14px -8px var(--lth-cast);
