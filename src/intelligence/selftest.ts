@@ -133,6 +133,26 @@ const TESTS: Record<EngineId, Test> = {
     const c = compareTracks(p, p), ind = industryCheck(p, "pop");
     return { ok: c.rating >= 9.5 && Number.isFinite(ind.rating), detail: `track vs itself ${c.rating}/10 · industry ${ind.rating}/10 · ${p.integrated.toFixed(1)} LUFS` };
   },
+  "mix-doctor-live": async () => {
+    // a 6 s "song section" (four different chords over a varying beat), looped 5× as if the DAW loops it
+    const { LiveAnalyser } = await import("@/intelligence/compare/live");
+    const { integratedLufs } = await import("@/intelligence/loudness/bs1770");
+    const sec = 6, n = sec * SR, one = new Float32Array(n), chords = [[220, 277, 330], [196, 247, 294], [175, 220, 262], [165, 208, 247]];
+    for (let c = 0; c < 4; c++) {
+      const s0 = Math.round(c * 1.5 * SR), L = Math.round(1.5 * SR);
+      for (let i = 0; i < L; i++) { const t = i / SR; one[s0 + i] += chords[c].reduce((a, f) => a + Math.sin(2 * Math.PI * f * t), 0) * 0.06 * Math.min(1, t / 0.02); }
+    }
+    const kicks = [0, 0.75, 1.5, 2.6, 3.0, 3.75, 4.5, 5.25, 5.6];
+    for (const k of kicks) { const s = Math.round(k * SR); for (let i = 0; i < 5000 && s + i < n; i++) one[s + i] += Math.sin(2 * Math.PI * (55 + 80 * Math.exp(-i / 1500)) * i / SR) * Math.exp(-i / 4000) * 0.6; }
+    const left = new Float32Array(n * 5), right = new Float32Array(n * 5);
+    for (let r = 0; r < 5; r++) { left.set(one, r * n); for (let i = 0; i < n; i++) right[r * n + i] = one[i] * 0.85; }
+    const expect = integratedLufs([left, right], SR);
+    const { ticks, state } = await new LiveAnalyser(null).selfTest(left, right, SR);
+    const loopSec = state.loop?.seconds ?? 0, lufs = state.integrated, passes = state.loop?.cycles ?? 0;
+    const systems = state.cycle ? Object.keys(state.cycle.envs).length : 0;
+    const ok = Math.abs(loopSec - sec) <= 0.2 && Math.abs(lufs - expect) < 0.5 && passes >= 2 && Number.isFinite(state.cycle?.ind ?? NaN) && systems === 9;
+    return { ok, detail: `30 s of a 6 s loop → ${ticks} ticks · loop ${loopSec ? `${loopSec.toFixed(1)} s locked, ${passes} passes scored` : "not found"} · ${Number.isFinite(lufs) ? lufs.toFixed(1) : "—"} LUFS (expect ${expect.toFixed(1)}) · ${systems} playback systems · industry ${state.cycle ? state.cycle.ind : "—"}/10` };
+  },
   "vocal-timing": async () => {
     const V = await import("@/intelligence/vocal");
     const x = vocalLike(24, 96, () => 0, i => ((i * 37) % 9 - 4) * 0.01 + 0.02);

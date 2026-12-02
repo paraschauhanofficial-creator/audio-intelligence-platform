@@ -24,6 +24,7 @@ import { translationReport, type Translation } from "./environments";
 import { compareTracks, type Comparison } from "./compare";
 import { SongMap, SONG_DIMS, loadSongMap, saveSongMap, clearSongMap, songKey, type SongSnapshot, type SavedSong } from "./songmap";
 import { LinkClient, type LinkHeader, type LinkSession } from "./link";
+import { startRun, type RunHandle } from "@/lib/engineTelemetry";
 
 const FFT = 8192;
 const db10 = (v: number) => 10 * Math.log10(Math.max(1e-20, v));
@@ -159,6 +160,12 @@ export function inputError(e: unknown, label = "That input"): string {
   return msg || name || "Unknown error";
 }
 
+/** Errors caused by the user's setup (unplugged device, refused permission, stalled driver) — not engine faults. */
+function isSetupError(e: unknown) {
+  const name = (e as { name?: string } | null)?.name ?? "";
+  return ["NotAllowedError", "NotFoundError", "OverconstrainedError", "NotReadableError", "AbortError", "TimeoutError", "SecurityError"].includes(name);
+}
+
 export async function requestInputPermission() {
   const s = await navigator.mediaDevices.getUserMedia({ audio: true });
   s.getTracks().forEach(t => t.stop());
@@ -196,6 +203,9 @@ export class LiveAnalyser {
   private listeners = new Set<(s: LiveState) => void>();
   paused = false;
   state: LiveState;
+  // admin Engines tab: one telemetry run per connected session (start, 15 s heartbeat, end / error)
+  private run: RunHandle | null = null;
+  private runErr: unknown = null;
   setPaused(p: boolean) { this.paused = p; }
 
   constructor(cache?: LiveCache | null) {
@@ -331,10 +341,13 @@ export class LiveAnalyser {
       const settings = this.stream.getAudioTracks()[0]?.getSettings();
       this.state = { ...this.state, status: "silent", error: undefined, device: label, sampleRate: ctx.sampleRate, channels: settings?.channelCount ?? 2, source: "input", host: null };
       if (ctx.state === "suspended") await ctx.resume();
+      this.beginRun();
       this.emit();
     } catch (e) {
       this.state = { ...this.state, status: "error", error: inputError(e, label) };
       this.emit();
+      // an unplugged interface or a refused permission is the user's setup, not an engine fault
+      if (!isSetupError(e)) startRun("mix-doctor-live").end("error", e);
       await this.disconnect(false);
     }
   }
@@ -407,6 +420,7 @@ export class LiveAnalyser {
     this.state = { ...this.state, sampleRate: sr, channels: 2, device: `NOKASHI Link — ${h?.host ?? "DAW"} master` };
     if (ctx.state === "suspended") await ctx.resume();
     if (ctx.state === "suspended") this.state = { ...this.state, error: "Click anywhere on the page to start the audio analysis." };
+    this.beginRun();
     this.emit();
   }
 
@@ -470,6 +484,31 @@ export class LiveAnalyser {
    * instrument picked out of the full mix.
    */
   async measureAudio(left: Float32Array, right: Float32Array, sr: number): Promise<CaptureResult | null> {
+    const msgs = await this.renderTicks(left, right, sr);
+    const t0 = Date.now();
+    const ticks = msgs.filter(d => d.spec).map((d, i) => this.tickFrom(d, d.spec as Spec, t0 + i * 100)).filter(t => !t.silent);
+    if (ticks.length < 20) return null;
+    const acc = new LoudnessAccumulator();
+    for (const t of ticks) acc.pushSubBlock([t.ms], t.tp, t.sp);
+    const profile = this.profileOf(ticks, "pass", acc);
+    profile.name = "Instrument (picked out of the mix)";
+    return { seconds: ticks.length / 10, profile, bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length) };
+  }
+
+  /**
+   * Self-test (admin Engines tab): play audio through the live engine exactly as if it came
+   * from the DAW — same worklet, ticks, loop lock and scoring — offline, faster than real time.
+   * Use a fresh LiveAnalyser that is not connected.
+   */
+  async selfTest(left: Float32Array, right: Float32Array, sr: number) {
+    const msgs = await this.renderTicks(left, right, sr);
+    this.state = { ...this.state, window: "loop" };
+    for (const d of msgs) if (d.spec) this.process(d);
+    return { ticks: msgs.length, state: this.state };
+  }
+
+  /** Run audio through the nk-live worklet offline and collect its 100 ms ticks. */
+  private async renderTicks(left: Float32Array, right: Float32Array, sr: number): Promise<TickMsg[]> {
     const liveSr = this.ctx?.sampleRate ?? sr;
     const tail = Math.round(liveSr * 0.5); // lets the last spectrum finish (it is spread over later render quanta)
     const len = Math.ceil((left.length / sr) * liveSr) + tail;
@@ -491,14 +530,7 @@ export class LiveAnalyser {
     src.connect(node); node.connect(octx.destination); src.start();
     await octx.startRendering();
     await Promise.race([arrived, new Promise(r => setTimeout(r, 1500))]); // safety net only (never needed when all ticks arrive)
-    const t0 = Date.now();
-    const ticks = msgs.filter(d => d.spec).map((d, i) => this.tickFrom(d, d.spec as Spec, t0 + i * 100)).filter(t => !t.silent);
-    if (ticks.length < 20) return null;
-    const acc = new LoudnessAccumulator();
-    for (const t of ticks) acc.pushSubBlock([t.ms], t.tp, t.sp);
-    const profile = this.profileOf(ticks, "pass", acc);
-    profile.name = "Instrument (picked out of the mix)";
-    return { seconds: ticks.length / 10, profile, bands: absBands(ticks), loudness: powerToLufs(ticks.reduce((s, t) => s + t.ms, 0) / ticks.length) };
+    return msgs;
   }
 
   private tickFrom(d: TickMsg, sp: Spec, t: number): Tick {
@@ -544,7 +576,19 @@ export class LiveAnalyser {
     if (this.ctx?.state === "suspended") void this.ctx.resume().then(() => { if (this.state.error?.startsWith("Click")) { this.state = { ...this.state, error: undefined }; this.emit(); } });
   }
 
+  private beginRun() {
+    this.endRun();
+    this.runErr = null;
+    this.run = startRun("mix-doctor-live");
+  }
+  private endRun() {
+    if (!this.run) return;
+    this.run.end(this.runErr ? "error" : "ok", this.runErr ?? undefined);
+    this.run = null;
+  }
+
   async disconnect(markIdle = true) {
+    this.endRun();
     this.link?.close(); this.link = null; this.linkSrc = null; this.linkSr = 0; this.maps = [];
     this.stream?.getTracks().forEach(t => t.stop());
     this.stream = null; this.node = null; this.rec = null; this.aMid = null; this.aSide = null;
@@ -576,11 +620,18 @@ export class LiveAnalyser {
 
   private onTick(d: TickMsg) {
     if (!this.aMid || !this.aSide || this.paused) return;
+    try { this.process(d); }
+    catch (e) { this.runErr ??= e; console.error("Mix Doctor Live:", e); } // shows as an error on the admin Engines tab
+  }
+
+  /** One 100 ms tick through loudness, spectrum, song map, loop lock and scoring. */
+  private process(d: TickMsg) {
     const ms = d.ms[0] + d.ms[1];
     const silent = powerToLufs(ms) < -60;
     // spectrum: computed in the worklet for exactly this tick's audio; the analyser read is only a fallback
     let sp = d.spec;
     if (!sp) {
+      if (!this.aMid || !this.aSide) return;
       this.aMid.getFloatFrequencyData(this.fMid); this.aSide.getFloatFrequencyData(this.fSide);
       const pm = this.fMid, ps = this.fSide;
       const P = (arr: Float32Array, [a, b]: [number, number]) => { let s = 0; for (let k = a; k <= b; k++) s += Math.pow(10, arr[k] / 10); return s; };
