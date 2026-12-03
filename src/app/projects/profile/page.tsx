@@ -1,5 +1,6 @@
 "use client";
 
+import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useEffect, useState } from "react";
 import { useCssParallax } from "@/lib/parallax";
 import { useRouter } from "next/navigation";
@@ -79,6 +80,8 @@ export default function ProfilePage() {
   const [recentProjects, setRecentProjects] = useState<any[]>([]);
   const [loading, setLoading]               = useState(true);
   const [editingName, setEditingName]       = useState(false);
+  const avatar = useArtistAvatar();                        // artist photo from Artist Home, if set
+  const [avatarBroken, setAvatarBroken]     = useState(false);
   const [nameInput, setNameInput]           = useState("");
   const [storageUsedBytes, setStorageUsedBytes]           = useState(0);
   const [decoderStorageBytes, setDecoderStorageBytes]     = useState(0);
@@ -231,9 +234,13 @@ export default function ProfilePage() {
         {/* Identity card */}
         <div className="backdrop-blur-sm rounded-2xl p-5 sm:p-8 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6 border"
           style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "var(--border)" }}>
-          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold flex-shrink-0"
-            style={{ backgroundColor: accentColor + "20", color: accentColor }}>
-            {initials}
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold flex-shrink-0 overflow-hidden"
+            style={{ backgroundColor: accentColor + "20", color: accentColor, boxShadow: avatar && !avatarBroken ? `0 0 0 2px ${accentColor}55` : undefined }}
+            title={avatar && !avatarBroken ? "Your artist photo from Artist Home" : undefined}>
+            {avatar && !avatarBroken
+              // eslint-disable-next-line @next/next/no-img-element
+              ? <img src={avatar} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" onError={() => setAvatarBroken(true)} />
+              : initials}
           </div>
 
           <div className="flex-1 min-w-0 w-full">

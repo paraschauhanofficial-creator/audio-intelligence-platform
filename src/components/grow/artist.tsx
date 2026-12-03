@@ -1,6 +1,7 @@
 "use client";
 // Shared artist pieces for Artist Home (/projects/grow) and other artists' pages.
 
+import { rememberAvatar } from "@/lib/artistAvatar";
 import { useEffect, useMemo, useState } from "react";
 import { Play, ExternalLink } from "lucide-react";
 import { supabase } from "@/lib/supabase";
@@ -62,9 +63,13 @@ export function useArtistData(row: WatchRow | null, uid: string, save: boolean) 
     if (!r.deezer_id && data.links.deezerId) patch.deezer_id = data.links.deezerId;
     if (!r.itunes_id && data.links.itunesId) patch.itunes_id = data.links.itunesId;
     if (!r.spotify_id && data.links.spotifyId) patch.spotify_id = data.links.spotifyId;
-    if (!r.image && data.image) patch.image = data.image;
+    // the artist photo: Spotify first, else the best other source (also the site-wide avatar)
+    // (the server already ranks data.image: Spotify → YouTube → Deezer/Apple → Instagram)
+    const photo = data.spotify?.image ?? data.image ?? null;
+    if (photo && photo !== r.image) patch.image = photo;
     if (!r.genre && data.genres[0]) patch.genre = data.genres[0];
     if (Object.keys(patch).length) await supabase.from("artist_watch").update(patch).eq("id", r.id);
+    if (r.is_me) rememberAvatar(uid, patch.image ?? r.image ?? null);
   };
 
   const load = async (force = false) => {

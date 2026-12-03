@@ -590,6 +590,12 @@ export async function artistMetrics(name: string, links: ArtistMetrics["links"])
 
   await Promise.all(tasks);
 
+  // The artist photo, by priority (the sources above finish in any order, so pick here):
+  // Spotify (API or public page) → YouTube channel picture (asked for at 800 px) → Deezer / Apple.
+  // Instagram picture links expire after a few days, so they're only the last resort.
+  const ytPhoto = out.youtube?.thumb?.replace(/=s\d+(-c)?/, "=s800$1");
+  out.image = out.spotify?.image ?? ytPhoto ?? out.image ?? out.instagramPublic?.picture;
+
   // De-dupe releases (same title within 10 days across sources), newest first
   const seen: Release[] = [];
   for (const r of out.releases.filter(r => r.date).sort((a, b) => b.date.localeCompare(a.date) || (a.source === "spotify" ? -1 : 1))) {

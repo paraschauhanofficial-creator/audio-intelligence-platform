@@ -1,5 +1,6 @@
 "use client";
 
+import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -27,6 +28,8 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [userEmail, setUserEmail] = useState("");
+  const avatar = useArtistAvatar();                       // artist photo from Artist Home, if set
+  const [avatarBroken, setAvatarBroken] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [dawAllowed, setDawAllowed] = useState(false); // Pro / Studio / admin / super_user (also unlocks Decoder)
   const [planLoaded, setPlanLoaded] = useState(false);
@@ -364,9 +367,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             <button onClick={() => setDropdownOpen(v => !v)}
               className="flex items-center gap-1 md:gap-2 px-2 md:px-3 py-1.5 md:py-2 rounded-lg border transition-all duration-200"
               style={{ borderColor: "var(--border)" }}>
-              <div className="w-6 h-6 md:w-7 md:h-7 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
+              <div className="w-6 h-6 md:w-7 md:h-7 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0 overflow-hidden"
                 style={{ backgroundColor: accentColor }}>
-                {userEmail?.[0]?.toUpperCase() ?? "U"}
+                {avatar && !avatarBroken
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={avatar} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" onError={() => setAvatarBroken(true)} />
+                  : userEmail?.[0]?.toUpperCase() ?? "U"}
               </div>
               <ChevronDown size={12} className="text-zinc-400 hidden md:block" />
             </button>
