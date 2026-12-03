@@ -1,0 +1,275 @@
+/**
+ * NOKASHI Sessions API — /api/sessions
+ *  GET                → your sessions (+ files, notes) and the studio's next free start.
+ *  GET ?scope=all     → admins: every artist's sessions (+ artist names), month availability, blocked days.
+ *  POST { action }    → book · file · advance · note · fileUrl · nudge · block · unblock · cancel
+ *
+ * Every write is checked here (service role): artists can touch only their own sessions and
+ * only their own stages; admins can do everything. Non-admins asking for admin data are logged
+ * to Studio watch → Security.
+ */
+import { NextResponse } from "next/server";
+import { requireUser } from "@/lib/social/server";
+import { adminClient } from "@/lib/delete-user";
+import { logAdminProbe } from "@/lib/security-log";
+import {
+  SESSION_DAYS, STUDIO_CAPACITY, FREE_REVISIONS, stageOf, today, addDays, fmtDay,
+  type Session, type Availability,
+} from "@/lib/studioSessions";
+
+const SESSION_COLS = "id,code,user_id,title,genre,bpm,song_key,brief,reference_url,status,stage,stage_started_at,start_at,due_at,paused_days,revisions_used,delivered_at,created_at,updated_at,payment";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const str = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
+const httpsUrl = (v: unknown) => { const s = str(v, 1000); try { const u = new URL(s); return u.protocol === "https:" ? u.toString() : null; } catch { return null; } };
+
+type Db = ReturnType<typeof adminClient>;
+
+async function roleOf(db: Db, id: string): Promise<{ role: string | null; name: string | null; email: string | null; plan: string | null }> {
+  const { data } = await db.from("profiles").select("role, full_name, email, plan").eq("id", id).maybeSingle();
+  return { role: data?.role ?? null, name: data?.full_name ?? null, email: data?.email ?? null, plan: data?.plan ?? null };
+}
+
+async function notify(db: Db, userIds: string[], title: string, message: string) {
+  if (!userIds.length) return;
+  try { await db.from("notifications").insert(userIds.map(user_id => ({ user_id, type: "studio_session", title: title.slice(0, 120), message: message.slice(0, 400), read: false }))); }
+  catch { /* the type check may not allow studio_session yet: never block the action */ }
+}
+async function adminIds(db: Db): Promise<string[]> {
+  const { data } = await db.from("profiles").select("id").eq("role", "admin");
+  return (data ?? []).map((p: { id: string }) => p.id);
+}
+
+/** Load (tracks being worked on) per day and the next free start, from active sessions and blocked days. */
+async function availability(db: Db, withDays: boolean): Promise<Availability> {
+  const t = today();
+  const [{ data: act }, { data: blocks }] = await Promise.all([
+    db.from("studio_sessions").select("start_at, due_at, stage").eq("status", "active").gte("due_at", t).limit(500),
+    db.from("studio_blocks").select("day, reason").gte("day", addDays(t, -40)).lte("day", addDays(t, 120)),
+  ]);
+  const blocked = new Map<string, string>((blocks ?? []).map((b: { day: string; reason: string | null }) => [b.day, b.reason || "Blocked"]));
+  const loadOn = (d: string) => (act ?? []).filter((s: { start_at: string; due_at: string }) => s.start_at <= d && d <= s.due_at).length;
+  let nextFree = t;
+  for (let i = 0; i < 180; i++) { const d = addDays(t, i); if (!blocked.has(d) && loadOn(d) < STUDIO_CAPACITY) { nextFree = d; break; } }
+  const out: Availability = { capacity: STUDIO_CAPACITY, nextFree, nextDue: dueFor(nextFree, blocked) };
+  if (withDays) {
+    const first = t.slice(0, 8) + "01";
+    const len = new Date(Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)), 0)).getUTCDate();   // days in this month
+    out.days = Array.from({ length: len }, (_, i) => {
+      const d = addDays(first, i);
+      const on = (act ?? []).filter((s: { start_at: string; due_at: string }) => s.start_at <= d && d <= s.due_at);
+      return { day: d, load: on.length, waiting: on.filter((s: { stage: number }) => stageOf(s.stage).who === "artist").length, blocked: blocked.get(d) ?? null };
+    });
+  }
+  return out;
+}
+/** Due date: 15 working days from the start, skipping blocked days. */
+function dueFor(start: string, blocked: Map<string, string>) {
+  let d = start, worked = 1;
+  if (blocked.has(d)) worked = 0;
+  while (worked < SESSION_DAYS) { d = addDays(d, 1); if (!blocked.has(d)) worked++; }
+  return d;
+}
+
+async function loadSessions(db: Db, q: { userId?: string; all?: boolean }): Promise<Session[]> {
+  let sq = db.from("studio_sessions").select(SESSION_COLS).order("created_at", { ascending: false }).limit(q.all ? 300 : 50);
+  if (!q.all) sq = sq.eq("user_id", q.userId);
+  const { data: sessions, error } = await sq;
+  if (error) throw new Error(error.message);
+  const ids = (sessions ?? []).map((s: { id: string }) => s.id);
+  if (!ids.length) return [];
+  const [{ data: files }, { data: notes }] = await Promise.all([
+    db.from("studio_session_files").select("id,session_id,from_studio,stage,name,path,url,size,created_at").in("session_id", ids).order("created_at", { ascending: true }),
+    db.from("studio_session_notes").select("id,session_id,from_studio,body,created_at").in("session_id", ids).order("created_at", { ascending: true }).limit(2000),
+  ]);
+  let artists: Record<string, Session["artist"]> = {};
+  if (q.all) {
+    const uids = [...new Set((sessions ?? []).map((s: { user_id: string }) => s.user_id))];
+    const { data: ps } = await db.from("profiles").select("id, full_name, email, plan, role").in("id", uids);
+    artists = Object.fromEntries((ps ?? []).map((p: { id: string; full_name: string | null; email: string | null; plan: string | null; role: string | null }) =>
+      [p.id, { name: p.full_name || (p.email ? p.email.split("@")[0] : "Artist"), email: p.email, plan: p.plan, role: p.role }]));
+  }
+  return (sessions ?? []).map((s: Session) => ({
+    ...s,
+    files: (files ?? []).filter((f: { session_id: string }) => f.session_id === s.id),
+    notes: (notes ?? []).filter((n: { session_id: string }) => n.session_id === s.id),
+    ...(q.all ? { artist: artists[s.user_id] ?? { name: "Artist", email: null, plan: null, role: null } } : {}),
+  }));
+}
+
+const setupError = (e: unknown) => /relation|does not exist|schema cache/i.test(String((e as Error)?.message ?? e));
+
+export async function GET(req: Request) {
+  const u = await requireUser(req);
+  if (u instanceof Response) return u;
+  const db = adminClient();
+  const me = await roleOf(db, u.id);
+  const wantAll = new URL(req.url).searchParams.get("scope") === "all";
+  const admin = me.role === "admin";
+  if (wantAll && !admin) { void logAdminProbe(req, "/api/sessions?scope=all"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+  try {
+    const [sessions, avail, blocks] = await Promise.all([
+      loadSessions(db, wantAll ? { all: true } : { userId: u.id }),
+      availability(db, wantAll),
+      wantAll ? db.from("studio_blocks").select("day, reason").gte("day", addDays(today(), -1)).order("day").limit(200).then((r: { data: unknown }) => r.data ?? []) : Promise.resolve([]),
+    ]);
+    return NextResponse.json({ me: { id: u.id, role: me.role, admin }, sessions, availability: avail, blocks });
+  } catch (e) {
+    if (setupError(e)) return NextResponse.json({ setupRequired: true, me: { id: u.id, role: me.role, admin }, sessions: [], availability: null });
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
+
+export async function POST(req: Request) {
+  const u = await requireUser(req);
+  if (u instanceof Response) return u;
+  const db = adminClient();
+  const me = await roleOf(db, u.id);
+  const admin = me.role === "admin";
+  const b = await req.json().catch(() => ({})) as Record<string, unknown>;
+  const action = str(b.action, 20);
+  const fail = (msg: string, status = 400) => NextResponse.json({ error: msg }, { status });
+  const adminOnly = () => { void logAdminProbe(req, `/api/sessions:${action}`); return fail("Admins only", 403); };
+
+  // ── availability (admin) ──
+  if (action === "block" || action === "unblock") {
+    if (!admin) return adminOnly();
+    const day = str(b.day, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return fail("Pick a day");
+    const r = action === "block"
+      ? await db.from("studio_blocks").upsert({ day, reason: str(b.reason, 40) || "Blocked" })
+      : await db.from("studio_blocks").delete().eq("day", day);
+    return r.error ? fail(r.error.message, 500) : NextResponse.json({ ok: true });
+  }
+
+  // ── book a new session ──
+  if (action === "book") {
+    const title = str(b.title, 120);
+    if (!title) return fail("Give the song a name");
+    const { count } = await db.from("studio_sessions").select("id", { count: "exact", head: true }).eq("user_id", u.id).eq("status", "active");
+    if ((count ?? 0) >= 3 && !admin) return fail("You already have 3 active sessions — finish one before booking another.");
+    const t = today();
+    const { data: blocks } = await db.from("studio_blocks").select("day, reason").gte("day", t).lte("day", addDays(t, 200));
+    const blocked = new Map<string, string>((blocks ?? []).map((x: { day: string; reason: string | null }) => [x.day, x.reason ?? ""]));
+    const av = await availability(db, false);
+    const bpm = Number(b.bpm);
+    const row = {
+      user_id: u.id, title, genre: str(b.genre, 40) || null, bpm: Number.isFinite(bpm) && bpm >= 40 && bpm <= 260 ? Math.round(bpm) : null,
+      song_key: str(b.key, 12) || null, brief: str(b.brief, 4000) || null, reference_url: httpsUrl(b.reference_url),
+      start_at: av.nextFree, due_at: dueFor(av.nextFree, blocked), stage: 1, stage_started_at: new Date().toISOString(),
+    };
+    const { data, error } = await db.from("studio_sessions").insert(row).select("id, code").single();
+    if (error) return fail(setupError(error) ? "Studio sessions aren't set up yet — the admin needs to run supabase/studio-sessions.sql" : error.message, 500);
+    await notify(db, await adminIds(db), `New studio session · ${title}`, `${me.name || me.email || "An artist"} booked ${data.code} — starts ${fmtDay(row.start_at)}, due ${fmtDay(row.due_at)}.`);
+    return NextResponse.json({ ok: true, id: data.id, code: data.code });
+  }
+
+  // everything else works on one session
+  const id = str(b.sessionId, 40);
+  if (!UUID.test(id)) return fail("Unknown session");
+  const { data: s, error: se } = await db.from("studio_sessions").select(SESSION_COLS).eq("id", id).maybeSingle();
+  if (se || !s) return fail("Session not found", 404);
+  const owner = s.user_id === u.id;
+  if (!owner && !admin) { void logAdminProbe(req, `/api/sessions:${action}:foreign`); return fail("Not your session", 403); }
+  const asStudio = admin && (b.asStudio === true || !owner);
+  const st = stageOf(s.stage);
+
+  if (action === "fileUrl") {
+    const fid = str(b.fileId, 40);
+    const { data: f } = await db.from("studio_session_files").select("path, url, name").eq("id", fid).eq("session_id", id).maybeSingle();
+    if (!f) return fail("File not found", 404);
+    if (f.url) return NextResponse.json({ url: f.url, link: true });
+    const { data: sig, error } = await db.storage.from("project-files").createSignedUrl(f.path, 900, { download: b.download === true ? f.name : undefined });
+    return error ? fail(error.message, 500) : NextResponse.json({ url: sig.signedUrl });
+  }
+
+  if (action === "file") {
+    if (s.status !== "active" && !admin) return fail("This session is closed");
+    const name = str(b.name, 200);
+    const path = str(b.path, 500), url = httpsUrl(b.url);
+    if (!name) return fail("Name the file");
+    if (path) {
+      // files live in the artist's own folder, inside this session
+      if (!path.startsWith(`${s.user_id}/sessions/${id}/`) || path.includes("..") || path.includes("//")) return fail("Bad file path");
+    } else if (!url) return fail("Upload a file or paste an https link");
+    const stage = Math.min(9, Math.max(1, Number(b.stage) || s.stage));
+    const size = Number(b.size);
+    const { error } = await db.from("studio_session_files").insert({ session_id: id, from_studio: asStudio, stage, name, path: path || null, url: path ? null : url, size: Number.isFinite(size) ? size : null });
+    if (error) return fail(error.message, 500);
+    if (asStudio) await notify(db, [s.user_id], `${s.title}: new file from the studio`, `${name} is ready in your Studio Session (${s.code}).`);
+    else await notify(db, await adminIds(db), `${s.title}: artist uploaded a file`, `${me.name || me.email || "Artist"} uploaded ${name} to ${s.code} · stage ${stage}.`);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "note") {
+    const body = str(b.body, 2000);
+    if (!body) return fail("Write something first");
+    const { error } = await db.from("studio_session_notes").insert({ session_id: id, author_id: u.id, from_studio: asStudio, body });
+    if (error) return fail(error.message, 500);
+    if (asStudio) await notify(db, [s.user_id], `${s.title}: note from the studio`, body.slice(0, 160));
+    else await notify(db, await adminIds(db), `${s.title}: note from ${me.name || "the artist"}`, body.slice(0, 160));
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "nudge") {
+    if (!admin) return adminOnly();
+    await notify(db, [s.user_id], `${s.title}: the studio is waiting for you`, st.artistTodo ?? `Open your Studio Session (${s.code}) to keep your track moving.`);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "payment") {
+    if (!admin) return adminOnly();
+    const v = str(b.value, 10);
+    if (!["pending", "paid", "waived"].includes(v)) return fail("Pick pending, paid or waived");
+    const { error } = await db.from("studio_sessions").update({ payment: v, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) return fail(error.message, 500);
+    if (v === "paid") await notify(db, [s.user_id], `${s.title}: payment received`, `Thank you — ${s.code} is confirmed.`);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "cancel") {
+    if (!admin) return adminOnly();
+    const { error } = await db.from("studio_sessions").update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", id);
+    return error ? fail(error.message, 500) : NextResponse.json({ ok: true });
+  }
+
+  if (action === "advance") {
+    if (s.status !== "active") return fail("This session is already closed");
+    // artists finish only their own stages; the studio (admin) can finish any stage
+    if (!asStudio && st.who !== "artist") return fail("This stage is the studio's — you'll be notified when it's done");
+    const approve = b.approve === true && (s.stage === 6 || s.stage === 8);
+    const notes = str(b.notes, 2000);
+    if (!asStudio && (s.stage === 6 || s.stage === 8) && !approve && !notes) return fail("Write your revision notes, or approve the master as it is");
+    if (!asStudio && s.stage === 3 && !(await db.from("studio_session_files").select("id", { count: "exact", head: true }).eq("session_id", id).eq("stage", 3).eq("from_studio", false)).count)
+      return fail("Upload your final vocals (or paste a link) first");
+
+    const now = new Date();
+    const patch: Record<string, unknown> = { updated_at: now.toISOString(), stage_started_at: now.toISOString() };
+    // the artist was late on their stage → the deadline moves by the late days (clock pause)
+    if (st.who === "artist") {
+      const planned = st.days[1] - st.days[0] + 1;
+      const took = Math.max(0, Math.floor((now.getTime() - Date.parse(s.stage_started_at)) / 86400000));
+      const late = Math.max(0, took - planned);
+      if (late > 0) { patch.paused_days = (s.paused_days || 0) + late; patch.due_at = addDays(s.due_at, late); }
+    }
+    let next = s.stage + 1;
+    if (s.stage === 6 || s.stage === 8) {
+      if (approve) next = 9;
+      else patch.revisions_used = Math.min(FREE_REVISIONS, (s.revisions_used || 0) + 1);
+    }
+    if (s.stage === 9) { patch.status = "delivered"; patch.delivered_at = now.toISOString(); next = 9; }
+    patch.stage = Math.min(9, next);
+    const { error } = await db.from("studio_sessions").update(patch).eq("id", id);
+    if (error) return fail(error.message, 500);
+    if (notes) await db.from("studio_session_notes").insert({ session_id: id, author_id: u.id, from_studio: asStudio, body: `Revision ${s.stage === 6 ? 1 : 2} notes:\n${notes}` });
+
+    const nextDef = stageOf(Number(patch.stage));
+    if (s.stage === 9) await notify(db, [s.user_id], `${s.title}: your final master is ready 🎉`, `Download it from your Studio Session (${s.code}). Thank you for making music with NOKASHI.`);
+    else if (asStudio) await notify(db, [s.user_id], `${s.title}: ${st.title} done`, nextDef.who === "artist" ? `Your turn — ${nextDef.title}. ${nextDef.artistTodo ?? ""}` : `Next: ${nextDef.title}.`);
+    else await notify(db, await adminIds(db), `${s.title}: ${approve ? "master approved" : `${st.title} sent`}`, `${me.name || me.email || "The artist"} · ${s.code} → ${nextDef.title}.`);
+    return NextResponse.json({ ok: true, stage: patch.stage, status: patch.status ?? "active" });
+  }
+
+  return fail("Unknown action");
+}
+
+export const dynamic = "force-dynamic";
