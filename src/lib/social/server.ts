@@ -17,19 +17,29 @@ import type { InstagramStats } from "@/lib/music/types";
 
 export const IG = "https://graph.instagram.com/v23.0";
 
+// Simple per-user limit for these routes (each one fetches outside sites or Supabase):
+// 120 requests a minute per user is far above normal use, and stops scripted abuse.
+const hits = new Map<string, { n: number; t: number }>();
+function limited(key: string, max = 120, windowMs = 60_000) {
+  const now = Date.now(), h = hits.get(key);
+  if (!h || now - h.t > windowMs) { hits.set(key, { n: 1, t: now }); if (hits.size > 5000) hits.clear(); return false; }
+  return ++h.n > max;
+}
+
 export async function requireUser(req: Request): Promise<{ id: string; email?: string } | Response> {
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
-  if (!token) return Response.json({ error: "Not signed in" }, { status: 401 });
+  if (!token || token.length > 4096) return Response.json({ error: "Not signed in" }, { status: 401 });
   const { data, error } = await adminClient().auth.getUser(token);
   if (error || !data.user) return Response.json({ error: "Session expired — sign in again" }, { status: 401 });
+  if (limited(data.user.id)) return Response.json({ error: "Too many requests — wait a minute and try again" }, { status: 429 });
   return { id: data.user.id, email: data.user.email };
 }
 
-/** Admins / super users may use the owner's INSTAGRAM_ACCESS_TOKEN from .env.local.
- *  Everyone else links their own account, so nobody can post to the owner's Instagram. */
+/** Only admins may use the owner's INSTAGRAM_ACCESS_TOKEN from .env.local.
+ *  Everyone else (super users included) links their own account, so nobody else can post to the owner's Instagram. */
 export async function isAdmin(userId: string) {
   const { data } = await adminClient().from("profiles").select("role").eq("id", userId).maybeSingle();
-  return data?.role === "admin" || data?.role === "super_user";
+  return data?.role === "admin";
 }
 
 export type Provider = "youtube" | "instagram";
@@ -65,7 +75,11 @@ export async function removeAccount(userId: string, provider: Provider) {
 
 // ── OAuth state (signed, 10 min) ───────────────────────────────────────────
 
-const secret = () => process.env.SOCIAL_STATE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "dev";
+const secret = () => {
+  const s = process.env.SOCIAL_STATE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!s) throw new Error("Server is missing SUPABASE_SERVICE_ROLE_KEY"); // never sign with a guessable key
+  return s;
+};
 
 export function signState(payload: Record<string, unknown>) {
   const body = Buffer.from(JSON.stringify({ ...payload, exp: Date.now() + 10 * 60_000, n: crypto.randomBytes(6).toString("hex") })).toString("base64url");
@@ -78,8 +92,10 @@ export function verifyState<T = Record<string, unknown>>(state: string): T | nul
   if (!body || !sig) return null;
   const want = crypto.createHmac("sha256", secret()).update(body).digest("base64url");
   if (want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig))) return null;
-  const p = JSON.parse(Buffer.from(body, "base64url").toString());
-  return p.exp > Date.now() ? (p as T) : null;
+  try {
+    const p = JSON.parse(Buffer.from(body, "base64url").toString());
+    return typeof p.exp === "number" && p.exp > Date.now() ? (p as T) : null;
+  } catch { return null; }
 }
 
 // ── Google / YouTube ───────────────────────────────────────────────────────

@@ -13,7 +13,7 @@
 // month's egress history, so deleting a project can't reset the usage meter.
 
 import { NextResponse } from "next/server";
-import { adminClient } from "@/lib/delete-user";
+import { adminClient, ownsPath } from "@/lib/delete-user";
 
 const BUCKETS = ["project-files", "audio-files"];
 
@@ -27,6 +27,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   const userId = userData.user.id;
 
   const { id } = await params;
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return NextResponse.json({ error: "Project not found" }, { status: 404 });
   const { data: project, error: projErr } = await admin
     .from("projects")
     .select("id, user_id, master_file_path, reference_mix_path")
@@ -57,8 +58,10 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     for (const f of masters ?? []) if (f.name?.startsWith(`${id}-`)) paths.add(`${userId}/masters/${f.name}`);
   }
 
-  // 3. Remove the files (a path that isn't in a bucket is simply ignored)
-  const allPaths = [...paths];
+  // 3. Remove the files (a path that isn't in a bucket is simply ignored).
+  //    Only paths inside this user's own folder: rows are written by the browser,
+  //    so a row pointing at someone else's file must never get it deleted.
+  const allPaths = [...paths].filter(p => ownsPath(userId, p));
   for (const bucket of BUCKETS) {
     for (let i = 0; i < allPaths.length; i += 500) {
       const { error } = await admin.storage.from(bucket).remove(allPaths.slice(i, i + 500));

@@ -10,7 +10,7 @@
 // project-files/{uid}/publish/…; at publish time we hand Instagram a 1-hour signed
 // URL (Instagram downloads it once = the only egress) and delete the file once it's live.
 
-import { adminClient } from "@/lib/delete-user";
+import { adminClient, ownsPath } from "@/lib/delete-user";
 import { igToken, igPost, igFetch } from "./server";
 import type { ScheduledPost, TargetResult, PostStatus } from "@/lib/music/types";
 
@@ -54,7 +54,7 @@ export async function runDuePosts(userId: string | null, onlyId?: string): Promi
     // Instagram has it (or gave up for good): remove our copy of the media
     const igDone = results.instagram?.status === "done" || results.instagram?.status === "failed";
     let media_path = post.media_path;
-    if (igDone && media_path && results.instagram?.status === "done") {
+    if (igDone && media_path && results.instagram?.status === "done" && ownsPath(post.user_id, media_path)) {
       await db.storage.from(BUCKET).remove([media_path]).catch(() => null);
       media_path = null;
     }
@@ -88,6 +88,9 @@ async function publishInstagram(post: ScheduledPost, prev?: TargetResult): Promi
 
   if (!container) {
     if (!post.media_path) throw new Error("The media file is missing — create the post again");
+    // The row is written by the browser: only ever share a file from this user's own publish folder
+    if (!ownsPath(post.user_id, post.media_path) || !post.media_path.startsWith(`${post.user_id}/publish/`))
+      throw new Error("This post's media file isn't in your upload folder — create the post again");
     const { data: signed, error } = await adminClient().storage.from(BUCKET).createSignedUrl(post.media_path, 3600);
     if (error || !signed?.signedUrl) throw new Error(`Couldn't share the file with Instagram: ${error?.message ?? "no URL"}`);
     const url = signed.signedUrl;
