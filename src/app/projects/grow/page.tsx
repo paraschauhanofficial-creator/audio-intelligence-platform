@@ -90,7 +90,8 @@ function Onboarding({ uid, tableMissing, onMe }: { uid: string; tableMissing: bo
 function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: (r: WatchRow) => void }) {
   const { m, snaps, steps, gid, loading, err, load, delta, series } = useArtistData(row, uid, true);
   const [acc, setAcc] = useState<Accounts | null>(null);
-  const [showLinks, setShowLinks] = useState(false);
+  // a fresh home with nothing linked yet opens the links form straight away
+  const [showLinks, setShowLinks] = useState(() => !row.deezer_id && !row.itunes_id && !row.spotify_id && !row.youtube_channel_id && !row.instagram_username);
   const [active, setActive] = useState("overview");
   const [queue, setQueue] = useState<ScheduledPost[]>([]);
 
@@ -229,7 +230,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
             })()}
           </div>
 
-          <div className="grid lg:grid-cols-[1fr_400px] gap-5 mt-6">
+          <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_400px] gap-5 mt-6">
             <div className="space-y-5">
               <Panel title="Popular" hint={m?.spotify?.topTracks?.length ? "on Spotify" : m?.youtube?.recent.length ? "on YouTube" : ""}>
                 {m?.spotify?.topTracks?.length ? m.spotify.topTracks.slice(0, 5).map((t, i) => (
@@ -295,7 +296,7 @@ function ArtistHome({ uid, row, setRow }: { uid: string; row: WatchRow; setRow: 
 
         {/* Growth */}
         <Section id="growth" title="Growth" hint={snaps.length > 1 ? `tracking since ${snaps[snaps.length - 1].day}` : "one snapshot a day, saved when you open this page"}>
-          <div className="grid lg:grid-cols-[1fr_1fr] gap-5">
+          <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-2 gap-5">
             <Panel title="Your numbers over time">
               {snaps.length < 2 ? <p className="text-sm" style={{ color: P.muted }}>Tracking started {snaps[0]?.day ?? "today"}. Charts appear from day 2 — just open Artist Home now and then.</p> : (
                 <div className="space-y-4">

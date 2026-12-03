@@ -170,7 +170,10 @@ export default function OnlinePanel() {
             <div key={e.id} className="rounded-xl border p-3 flex gap-3 items-center" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
               <Avatar name={e.name || e.email || "?"} />
               <div className="min-w-0 flex-1">
-                <p className="text-[12.5px] font-semibold truncate">{e.name || e.email}</p>
+                <p className="text-[12.5px] font-semibold truncate flex items-center gap-1.5">
+                  {e.detail?.newAccount ? <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0" style={{ color: "#2DD4BF", background: "#2DD4BF1f" }}>New</span> : null}
+                  <span className="truncate">{e.name || e.email}</span>
+                </p>
                 <p className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>{[e.email, (e.detail?.module as string) ?? null, e.ip].filter(Boolean).join(" · ")}</p>
               </div>
               <span className="text-[10px] shrink-0" style={{ color: "var(--text-muted)" }}>{timeAgo(e.at, now)}</span>

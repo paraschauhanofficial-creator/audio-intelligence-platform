@@ -23,6 +23,7 @@ export function FollowPanel({ uid, onMe, onboarding }: { uid: string; onMe?: (id
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [err, setErr] = useState("");
+  const [tried, setTried] = useState(false);   // a search has run (found or not)
 
   const load = async () => {
     const { data, error } = await supabase.from("artist_watch").select("id,name,image,is_me,genre").eq("user_id", uid).order("created_at", { ascending: true });
@@ -33,7 +34,7 @@ export function FollowPanel({ uid, onMe, onboarding }: { uid: string; onMe?: (id
 
   const search = async () => {
     if (q.trim().length < 2) return;
-    setSearching(true); setErr("");
+    setSearching(true); setErr(""); setTried(true);
     try { setHits((await api<{ hits: Hit[] }>(`/api/music/search?q=${encodeURIComponent(q.trim())}`)).hits); }
     catch (e) { setErr((e as Error).message); }
     finally { setSearching(false); }
@@ -102,6 +103,13 @@ export function FollowPanel({ uid, onMe, onboarding }: { uid: string; onMe?: (id
                 </div>
               </div>
             ))}
+          </div>
+        )}
+        {onboarding && tried && q.trim().length >= 2 && (
+          // new artists who aren't on streaming yet: start from the name and add links by hand
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-dashed p-2.5" style={{ borderColor: "var(--border)" }}>
+            <span className="text-xs flex-1 min-w-[12rem]" style={{ color: "var(--text-muted)" }}>Not in the list? Set up your artist home as <b style={{ color: "var(--text)" }}>{q.trim()}</b> and add your YouTube, Instagram and Spotify links yourself.</span>
+            <Btn small color={ACCENT} onClick={() => track({ name: q.trim() } as Hit, true)}><Star size={12} /> Set up as {q.trim().length > 18 ? q.trim().slice(0, 18) + "…" : q.trim()}</Btn>
           </div>
         )}
       </Card>

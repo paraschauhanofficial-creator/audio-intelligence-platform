@@ -32,11 +32,14 @@ function stopSampler() { if (timer && active === 0) { clearInterval(timer); time
 
 type Db = { from: (t: string) => { insert: (r: object) => PromiseLike<unknown>; update: (r: object) => { eq: (c: string, v: string) => PromiseLike<unknown> } } };
 let dbPromise: Promise<{ db: Db; userId: string } | null> | null = null;
+let authHooked = false;
 async function getDb() {
   if (typeof window === "undefined") return null;
   dbPromise ??= (async () => {
     try {
       const { supabase } = await import("./supabase");
+      // a different account signing in on this tab must not write runs under the old user id
+      if (!authHooked) { authHooked = true; supabase.auth.onAuthStateChange(() => { dbPromise = null; }); }
       const { data } = await supabase.auth.getSession();
       const userId = data.session?.user.id;
       return userId ? { db: supabase as unknown as Db, userId } : null;

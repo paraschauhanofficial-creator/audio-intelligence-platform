@@ -27,7 +27,7 @@ function limited(key: string, max = 120, windowMs = 60_000) {
   return ++h.n > max;
 }
 
-export async function requireUser(req: Request): Promise<{ id: string; email?: string } | Response> {
+export async function requireUser(req: Request): Promise<{ id: string; email?: string; createdAt?: string } | Response> {
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
   if (!token || token.length > 4096) return Response.json({ error: "Not signed in" }, { status: 401 });
   const { data, error } = await adminClient().auth.getUser(token);
@@ -40,7 +40,7 @@ export async function requireUser(req: Request): Promise<{ id: string; email?: s
     void logEvent(req, { kind: "rate_limited", severity: "medium", userId: data.user.id, email: data.user.email, path: new URL(req.url).pathname, throttleMs: 5 * 60_000 });
     return Response.json({ error: "Too many requests — wait a minute and try again" }, { status: 429 });
   }
-  return { id: data.user.id, email: data.user.email };
+  return { id: data.user.id, email: data.user.email, createdAt: data.user.created_at };
 }
 
 /** Only admins may use the owner's INSTAGRAM_ACCESS_TOKEN from .env.local.

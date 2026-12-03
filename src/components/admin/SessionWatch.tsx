@@ -67,7 +67,7 @@ export default function SessionWatch() {
           }
           for (const e of oldestFirst.filter(x => x.kind === "login" && x.user_id !== me)) {
             const mod = (e.detail?.module as string | undefined) ?? null;
-            pushToast({ tone: "login", title: `${e.name || e.email || "Someone"} logged in`, body: [e.email, mod ? `opened ${mod}` : null].filter(Boolean).join(" · ") });
+            pushToast({ tone: "login", title: e.detail?.newAccount ? `New account · ${e.name || e.email || "someone"} joined` : `${e.name || e.email || "Someone"} logged in`, body: [e.email, mod ? `opened ${mod}` : null].filter(Boolean).join(" · ") });
           }
         }
         since.current = j.now;

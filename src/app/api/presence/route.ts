@@ -91,7 +91,10 @@ export async function POST(req: Request) {
   };
   await admin.from("user_presence").upsert(mine);
   if (returning && status !== "offline") {
-    void logEvent(req, { kind: "login", severity: "info", userId: u.id, email, name, path, detail: { module: moduleOf(path) }, throttleMs: 1000 });
+    // first ever heartbeat from an account made in the last 24 h = a new user joined
+    const created = Date.parse(u.createdAt ?? "");
+    const newAccount = !prev && Number.isFinite(created) && now.getTime() - created < 24 * 3600_000;
+    void logEvent(req, { kind: "login", severity: "info", userId: u.id, email, name, path, detail: { module: moduleOf(path), ...(newAccount ? { newAccount: true } : {}) }, throttleMs: 1000 });
   }
 
   // ── what the page is ──

@@ -112,7 +112,7 @@ export function TrendingPanel() {
       )}
       {err && <Notice color="#f43f5e">{err}</Notice>}
 
-      <div className="grid lg:grid-cols-[1fr_300px] gap-4 items-start">
+      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_300px] gap-4 items-start">
         <Card className="!p-0 overflow-hidden">
           {!data && loading && <Empty>Gathering the charts…</Empty>}
           {data && tab === "all" && (
