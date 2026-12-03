@@ -133,6 +133,31 @@ export function estimateMeter(buffer: AudioBuffer, grid: Grid): { meter: "4/4" |
 }
 
 /**
+ * Where bar 1 starts: the beat grid gives the beat phase; the downbeat is the beat
+ * in each bar with the strongest kick/bass accent (the same accent fold as
+ * estimateMeter). Returns the first downbeat time in seconds, reduced to within
+ * the first bar (so bar 1 is the first whole bar of the song).
+ */
+export function findBarOne(buffer: AudioBuffer, grid: Grid, beatsPerBar: number): { start: number; confidence: number } {
+  const { env, hop } = lowNovelty(buffer), P = 60 / grid.bpm, m = Math.max(1, Math.round(beatsPerBar)), bar = P * beatsPerBar;
+  const acc: number[] = [];
+  for (let t = grid.offset; t / hop < env.length - 12; t += P) {
+    const i = Math.round(t / hop); let v = 0;
+    for (let j = Math.max(0, i - 2); j <= i + 10; j++) { const w = Math.pow(10, env[j] / 10); if (w > v) v = w; }
+    acc.push(Math.sqrt(v));
+  }
+  if (m === 1 || acc.length < m * 4) return { start: grid.offset % bar, confidence: 0 };
+  const prof = new Array(m).fill(0), cnt = new Array(m).fill(0);
+  acc.forEach((v, k) => { prof[k % m] += v; cnt[k % m]++; });
+  const avg = prof.map((v, k) => v / Math.max(1, cnt[k]));
+  let best = 0; for (let k = 1; k < m; k++) if (avg[k] > avg[best]) best = k;
+  const sorted = [...avg].sort((a, b) => b - a);
+  const confidence = sorted[0] > 0 ? Math.min(1, (sorted[0] / Math.max(1e-9, sorted[1]) - 1) * 2) : 0;
+  const first = grid.offset + best * P;
+  return { start: ((first % bar) + bar) % bar, confidence };
+}
+
+/**
  * Tempo from onsets alone (no backing): autocorrelation of a smoothed onset
  * train, scored at the beat, half-beat and double-beat lags with a prior
  * around 110 BPM, then refined on a 0.02 BPM comb. Vocals give a usable but

@@ -12,7 +12,7 @@ import { Dices, Play, Square, Plus, Loader2, Music2 } from "lucide-react";
 import { PluginWindow } from "./plugins/PluginWindow";
 import { DAW } from "./ui";
 import {
-  generateClip, renderClip, shiftBuffer, newSeed, scaleFromSong, beatsPerBarOf, defaultOctaves, clipLabel,
+  generateClip, renderClip, newSeed, scaleFromSong, beatsPerBarOf, defaultOctaves, clipLabel,
   SCALE_INTERVALS, RAGA_IDS, RHYTHM_INSTRUMENTS, INDIAN_KITS, type Clip, type ClipSpec,
 } from "@/intelligence/generator/clip";
 import { GROOVES, type GrooveId, type PlayingStyle } from "@/intelligence/generator/patternGenerator";
@@ -32,12 +32,14 @@ const SCALE_LABEL = (id: string) => (id === "natural_minor" ? "Minor" : id.repla
 export interface GenerateTrackProps {
   song: { tempo: number | null; key: string | null; scale: string | null; meter: string | null };
   playheadSec: number;
+  /** Where bar 1 of the song starts (seconds) — parts are placed on this grid. */
+  gridStart?: number;
   sampleRate: number;
   onAdd: (clip: Clip, startBar: number, buffer: AudioBuffer) => void;
   onClose: () => void;
 }
 
-export function GenerateTrack({ song, playheadSec, sampleRate, onAdd, onClose }: GenerateTrackProps) {
+export function GenerateTrack({ song, playheadSec, gridStart = 0, sampleRate, onAdd, onClose }: GenerateTrackProps) {
   const songKey = scaleFromSong(song.key, song.scale);
   const [role, setRole] = useState<Role>("chords");
   const [instrument, setInstrument] = useState("Electric Piano");
@@ -48,7 +50,7 @@ export function GenerateTrack({ song, playheadSec, sampleRate, onAdd, onClose }:
   const bpb = beatsPerBarOf(meter);
   const barSec = (bpb * 60) / tempo;
   const [bars, setBars] = useState(8);
-  const [startBar, setStartBar] = useState(Math.max(0, Math.floor(playheadSec / barSec + 1e-6)));
+  const [startBar, setStartBar] = useState(Math.max(0, Math.floor((playheadSec - gridStart) / barSec + 1e-6)));
   const [groove, setGroove] = useState<GrooveId>("pop");
   const [taal, setTaal] = useState("teentaal");
   const [ext, setExt] = useState(false);
@@ -102,7 +104,7 @@ export function GenerateTrack({ song, playheadSec, sampleRate, onAdd, onClose }:
     // the preview is only reused if it was made from exactly these settings
     const p = preview && JSON.stringify(preview.clip.spec) === JSON.stringify(spec(seed)) ? preview : await make(seed, false);
     if (!p) return;
-    onAdd(p.clip, startBar, shiftBuffer(p.buf, startBar * barSec)); // the preview's audio, moved to its bar — no second render
+    onAdd(p.clip, startBar, p.buf); // the preview's audio; the DAW places it on its bar — no second render
   };
   const changed = () => setPreview(null);
 
@@ -184,7 +186,7 @@ export function GenerateTrack({ song, playheadSec, sampleRate, onAdd, onClose }:
           </label>
         </div>
         <p className="text-[11px] -mt-2" style={{ color: "var(--text-muted)" }}>
-          Starts at {(startBar * barSec).toFixed(1)} s (the playhead&rsquo;s bar by default){song.tempo ? "" : " · set the song's BPM in the song info so bars line up"}.
+          Starts at {(gridStart + startBar * barSec).toFixed(2)} s, on bar {startBar + 1} of the song&rsquo;s grid (the playhead&rsquo;s bar by default){song.tempo ? "" : " · set the song's BPM in the song info so bars line up"}. You can drag it anywhere afterwards.
           Saved as notes in this session and played on this computer — nothing is uploaded.
         </p>
 

@@ -11,14 +11,14 @@
 import { LoudnessAccumulator, linToDb } from "../loudness/bs1770";
 import {
   buildFxReturns, buildMaster, buildStrip, updateStrip, applyMaster, isAudible, renderPremix, updateFx,
-  type FxReturns, type MasterNodes, type StripNodes,
+  trackEnd, type FxReturns, type MasterNodes, type StripNodes,
 } from "./graph";
 import type { ChannelSettings, FxSettings, MasterSettings } from "./types";
 import { defaultFx } from "./types";
 import { masterBuffer, type MasterResult } from "../master/auraMaster";
 import { startRun, type RunHandle } from "@/lib/engineTelemetry";
 
-export interface EngineTrack { id: string; buffer: AudioBuffer }
+export interface EngineTrack { id: string; buffer: AudioBuffer; start?: number } // start: timeline position in seconds
 export interface ChannelLevel { peakL: number; peakR: number; rmsL: number; rmsR: number } // dBFS
 export interface MasterLevel {
   peakL: number; peakR: number; tpL: number; tpR: number; rmsL: number; rmsR: number; // dB
@@ -74,7 +74,7 @@ export class DawEngine {
     this.tracks = tracks;
     this.channels = { ...channels };
     this.masterSettings = master;
-    this.duration = Math.max(0, ...tracks.map(t => t.buffer.duration));
+    this.duration = Math.max(0, ...tracks.map(trackEnd));
     this.master = await buildMaster(this.ctx, master, this.ctx.destination, true);
     this.bus = this.master.busTrim; // strips sum straight into the bus-trim node
     this.fx = buildFxReturns(this.ctx, this.bus, fx);
@@ -121,7 +121,7 @@ export class DawEngine {
     this.tracks = [...this.tracks.filter(x => x.id !== t.id), t];
     this.disposeStrip(t.id);
     this.buildStripFor(t);
-    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    this.duration = Math.max(0, ...this.tracks.map(trackEnd));
     if (was) { this.offset = pos; void this.play(); }
   }
   /** Swap a track's audio (new variation, moved part) — same channel strip settings. */
@@ -129,16 +129,27 @@ export class DawEngine {
     const was = this.playing, pos = this.position;
     if (was) this.pause();
     this.tracks = this.tracks.map(x => (x.id === t.id ? t : x));
-    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    this.duration = Math.max(0, ...this.tracks.map(trackEnd));
     if (was) { this.offset = Math.min(pos, this.duration); void this.play(); }
   }
+  /** Move a track's clip on the timeline (Slip / Grid). The audio is not re-rendered. */
+  moveTrack(id: string, start: number) {
+    const t = this.tracks.find(x => x.id === id); if (!t || t.start === start) return;
+    const was = this.playing, pos = this.position;
+    if (was) this.pause();
+    this.tracks = this.tracks.map(x => (x.id === id ? { ...x, start } : x));
+    this.duration = Math.max(0, ...this.tracks.map(trackEnd));
+    this.offset = Math.min(was ? pos : this.offset, this.duration);
+    if (was) void this.play();
+  }
+  trackStart(id: string): number { return this.tracks.find(x => x.id === id)?.start ?? 0; }
   removeTrack(id: string) {
     const was = this.playing, pos = this.position;
     if (was) this.pause();
     this.tracks = this.tracks.filter(x => x.id !== id);
     this.disposeStrip(id);
     delete this.channels[id];
-    this.duration = Math.max(0, ...this.tracks.map(x => x.buffer.duration));
+    this.duration = Math.max(0, ...this.tracks.map(trackEnd));
     this.offset = Math.min(was ? pos : this.offset, this.duration);
     if (was && this.tracks.length) void this.play();
   }
@@ -158,14 +169,16 @@ export class DawEngine {
     for (const t of this.tracks) {
       const strip = this.strips[t.id];
       if (!strip) continue;
+      const rel = this.offset - (t.start ?? 0);           // where we are inside this clip
+      if (rel >= t.buffer.duration) continue;              // already past its end
       const src = this.ctx.createBufferSource();
       src.buffer = t.buffer;
       src.connect(strip.input);
-      src.start(when, Math.min(this.offset, t.buffer.duration));
+      src.start(when + Math.max(0, -rel), Math.max(0, rel)); // a clip further right waits for its turn
       this.sources[t.id] = src;
     }
     const first = Object.values(this.sources)[0];
-    const longest = this.tracks.reduce((a, b) => (b.buffer.duration > a.buffer.duration ? b : a), this.tracks[0]);
+    const longest = this.tracks.filter(t => this.sources[t.id]).reduce<EngineTrack | undefined>((a, b) => (!a || trackEnd(b) > trackEnd(a) ? b : a), undefined);
     const endSrc = longest ? this.sources[longest.id] : first;
     if (endSrc) endSrc.onended = () => {
       if (this.playing && this.position >= this.duration - 0.1) { this.stopSources(); this.playing = false; this.offset = 0; this.onEnded?.(); }

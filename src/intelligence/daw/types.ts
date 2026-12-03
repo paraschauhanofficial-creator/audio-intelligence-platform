@@ -131,6 +131,10 @@ export interface DawState {
   ai: MixDecisionSnapshot | null;    // what the AI did — "Reset to AI" target
   lastExport?: { at: string; lufs: number; truePeak: number; lra: number | null; path: string } | null;
   generated?: GeneratedTrack[];      // tracks from "Generate instrument" (see GeneratedTrack)
+  /** Where each track's clip starts on the timeline, in seconds (moved in Slip / Grid mode). Missing = 0 for song tracks; generated parts fall back to their bar. */
+  clipStart?: Record<string, number>;
+  /** The song's bar grid: where bar 1 starts (seconds). Detected from the beat once, or set by the user. */
+  grid?: { start: number; src: "detected" | "you" };
   updatedAt: string;
 }
 
@@ -215,5 +219,7 @@ export function normaliseState(s: any): DawState | null {
     version: 1, genre: s.genre ?? ai?.genre ?? "other", channels, master: normaliseMaster(s.master), fx: { ...defaultFx(), ...(s.fx ?? {}) }, ai,
     lastExport: s.lastExport ?? null, updatedAt: s.updatedAt ?? new Date().toISOString(),
     generated: Array.isArray(s.generated) ? s.generated.filter((g: GeneratedTrack) => g && typeof g.id === "string" && g.clip?.spec) : [],
+    clipStart: Object.fromEntries(Object.entries(s.clipStart ?? {}).filter(([, v]) => typeof v === "number" && Number.isFinite(v))) as Record<string, number>,
+    grid: s.grid && typeof s.grid.start === "number" && Number.isFinite(s.grid.start) ? { start: s.grid.start, src: s.grid.src === "you" ? "you" : "detected" } : undefined,
   };
 }

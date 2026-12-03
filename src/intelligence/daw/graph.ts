@@ -440,13 +440,15 @@ export function applyMaster(ctx: BaseAudioContext, n: MasterNodes, m: MasterSett
 
 // ── Offline renders ────────────────────────────────────────────────────────
 
-export interface RenderTrack { id: string; buffer: AudioBuffer }
+export interface RenderTrack { id: string; buffer: AudioBuffer; start?: number } // start: timeline position (s), may be < 0 (clip trimmed at the front)
+/** Where a track ends on the timeline. */
+export const trackEnd = (t: RenderTrack) => (t.start ?? 0) + t.buffer.duration;
 
 /** Render the mix bus (pre-master, post bus-trim) for the given tracks. */
 export async function renderPremix(
   tracks: RenderTrack[], channels: Record<string, ChannelSettings>, busTrimDb: number, sampleRate: number, fx: FxSettings = defaultFx(),
 ): Promise<AudioBuffer> {
-  const dur = Math.max(...tracks.map(t => t.buffer.duration));
+  const dur = Math.max(...tracks.map(trackEnd));
   const anySend = tracks.some(t => (channels[t.id]?.reverbSend ?? 0) > 0 || (channels[t.id]?.delaySend ?? 0) > 0);
   const tail = anySend ? fxTail(fx) : 0;
   const ctx = new OfflineAudioContext(2, Math.ceil((dur + tail) * sampleRate), sampleRate);
@@ -462,7 +464,9 @@ export async function renderPremix(
     const strip = buildStrip(ctx, s, { bus, reverb: fxr?.reverbIn ?? null, delay: fxr?.delayIn ?? null },
       { live: false, mono: t.buffer.numberOfChannels === 1, audible: isAudible(t.id, channels) });
     src.connect(strip.input);
-    src.start(0);
+    const at = t.start ?? 0;
+    if (at + t.buffer.duration <= 0) continue;
+    src.start(Math.max(0, at), Math.max(0, -at)); // a clip moved left of 0 starts part-way in
   }
   return ctx.startRendering();
 }

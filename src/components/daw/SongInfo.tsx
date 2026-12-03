@@ -10,7 +10,8 @@
 
 import { useState } from "react";
 import { Music2 } from "lucide-react";
-import { gridFromBacking, estimateMeter } from "@/intelligence/vocal/timing";
+import { gridFromBacking, estimateMeter, findBarOne } from "@/intelligence/vocal/timing";
+import { beatsPerBarOf } from "@/intelligence/generator/clip";
 import { detectKeyFromBuffer } from "@/intelligence/ears/keyDetector";
 import { DAW } from "./ui";
 
@@ -61,6 +62,23 @@ function sumOf(bufs: AudioBuffer[]): AudioBuffer | null {
   const out = new AudioBuffer({ numberOfChannels: 1, length: n, sampleRate: sr }), x = out.getChannelData(0);
   for (const b of bufs) for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c), g = 1 / b.numberOfChannels; for (let i = 0; i < Math.min(n, d.length); i++) x[i] += d[i] * g; }
   return out;
+}
+
+/**
+ * Where bar 1 starts in the song (seconds), from the drums (or the whole song):
+ * the beat phase at the song's tempo, then the downbeat from the kick/bass accents.
+ * Our own engine; nothing is uploaded.
+ */
+export async function detectBarOne(tracks: { buffer: AudioBuffer; section: string; name: string }[], tempo: number, meter: string | null): Promise<number | null> {
+  const drums = tracks.filter(t => isDrum(t)).map(t => t.buffer);
+  const rhythm = sumOf(drums.length ? drums : tracks.map(t => t.buffer));
+  if (!rhythm) return null;
+  try {
+    const grid = await gridFromBacking(rhythm, tempo);
+    if (!grid) return null;
+    const r = findBarOne(rhythm, grid, beatsPerBarOf(meter)); // quarter-note beats per bar (6/8 → 3)
+    return Math.round(r.start * 1000) / 1000;
+  } catch { return null; }
 }
 
 /** Fill whatever is still missing, from the audio already in the DAW. */

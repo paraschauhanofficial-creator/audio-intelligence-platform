@@ -21,7 +21,7 @@ import { getCachedAudio, setCachedAudio, deleteCachedAudio } from "@/lib/audioCa
 import { SLOT_LABELS } from "@/intelligence/stems/stemsIdentifier";
 import { DawEngine } from "@/intelligence/daw/engine";
 import { defaultChannel, normaliseChannel, type ChannelSettings, type DawState, type MasterSettings, type GeneratedTrack } from "@/intelligence/daw/types";
-import { generateClip, renderClip, shiftBuffer, clipHash, newSeed, beatsPerBarOf, clipLabel, type Clip } from "@/intelligence/generator/clip";
+import { generateClip, renderClip, clipHash, newSeed, beatsPerBarOf, clipLabel, type Clip } from "@/intelligence/generator/clip";
 import { audioBufferToWav } from "@/intelligence/generator/wavSynthesis";
 import { GenerateTrack } from "@/components/daw/GenerateTrack";
 import { loadState, saveState, makeAiSnapshot, freshState, masterFromColumns, type SaveResult } from "@/intelligence/daw/session";
@@ -36,17 +36,27 @@ import { EqPlugin, channelBands, masterBands, patchChannel, patchMaster, resetCh
 import { CompPlugin } from "@/components/daw/plugins/CompPlugin";
 import { ReverbPlugin, DelayPlugin, SendBlock, REVERB_COLOR, DELAY_COLOR } from "@/components/daw/plugins/SpacePlugins";
 import { reverbOf, delayOf, withFx } from "@/intelligence/daw/types";
-import { SongInfoChip, songInfoFrom, detectSongInfo, type SongInfo } from "@/components/daw/SongInfo";
+import { SongInfoChip, songInfoFrom, detectSongInfo, detectBarOne, type SongInfo } from "@/components/daw/SongInfo";
+import Timeline, { type TLTrack, type TLGrid } from "@/components/daw/Timeline";
 import { Fader, LevelMeter } from "@/components/daw/Controls";
 import LoudnessPanel from "@/components/daw/LoudnessPanel";
 import MasterRack from "@/components/daw/MasterRack";
-import Waveform from "@/components/daw/Waveform";
 import { DAW, SECTION_COLORS, fmtDb, fmtLufs, fmtTime } from "@/components/daw/ui";
 
 interface Track { id: string; name: string; section: string; color: string; filePath: string; record?: any; gen?: GeneratedTrack }
 const GEN_COLOR = "#38BDF8";
-/** Where a generated part starts on the timeline, in seconds (its own tempo / meter). */
-const genStartSec = (g: GeneratedTrack) => g.startBar * beatsPerBarOf(g.clip.spec.meter) * 60 / g.clip.spec.tempo;
+/** Seconds per bar of a generated part (its own tempo / meter). */
+const genBarSec = (g: GeneratedTrack) => beatsPerBarOf(g.clip.spec.meter) * 60 / g.clip.spec.tempo;
+/**
+ * Where a track's clip sits on the timeline (seconds). Moved clips keep their own position;
+ * a generated part that was never moved sits on its bar of the song grid (bar 1 = grid start).
+ */
+function clipStartOf(st: DawState | null, t: { id: string; gen?: GeneratedTrack }): number {
+  const own = st?.clipStart?.[t.id];
+  if (own != null) return own;
+  if (t.gen) return (st?.grid?.start ?? 0) + t.gen.startBar * genBarSec(t.gen);
+  return 0;
+}
 /**
  * A generated part's audio: its render is kept on this device (browser audio cache, keyed by the
  * recipe + notes), so reopening the DAW is instant; otherwise it is rendered here. Never Supabase.
@@ -58,13 +68,13 @@ async function genAudio(g: GeneratedTrack, ctx: BaseAudioContext): Promise<Audio
   let part: AudioBuffer | null = null;
   if (hit) { try { part = await ctx.decodeAudioData(await hit.arrayBuffer()); } catch { part = null; } }
   if (!part) { part = await renderClip(clip, { sampleRate: ctx.sampleRate, offsetSec: 0 }); void setCachedAudio(key, audioBufferToWav(part)); }
-  return shiftBuffer(part, genStartSec(g));
+  return part; // un-shifted: the engine plays it from its clip start
 }
 const keepGenAudio = (clip: Clip, part: AudioBuffer) => void setCachedAudio(`gen/${clipHash(clip, part.sampleRate)}`, audioBufferToWav(part));
 const genTrack = (g: GeneratedTrack): Track => ({ id: g.id, name: g.name, section: "generated", color: GEN_COLOR, filePath: "", gen: g });
 /** What has to be saved: mixer + master + the generated parts (their recipes). */
-const saveKey = (st: { channels: unknown; master: unknown; generated?: GeneratedTrack[] }) =>
-  JSON.stringify({ c: st.channels, m: st.master, g: (st.generated ?? []).map(g => `${g.id}:${g.clip.spec.seed}:${g.startBar}:${g.name}`) });
+const saveKey = (st: { channels: unknown; master: unknown; generated?: GeneratedTrack[]; clipStart?: unknown; grid?: unknown }) =>
+  JSON.stringify({ c: st.channels, m: st.master, g: (st.generated ?? []).map(g => `${g.id}:${g.clip.spec.seed}:${g.startBar}:${g.name}`), p: st.clipStart ?? {}, b: st.grid ?? null });
 type SaveUi = "idle" | "dirty" | "saving" | "saved" | "local" | "error";
 type MobileTab = "arrange" | "mixer" | "master" | "loudness";
 
@@ -136,8 +146,6 @@ export default function DAWPage() {
 
   const engineRef = useRef<DawEngine | null>(null);
   const timeRef = useRef<HTMLSpanElement>(null);
-  const headRefs = useRef<HTMLDivElement[]>([]);
-  const laneRef = useRef<HTMLDivElement>(null);
   const lastSaved = useRef<string>("");
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef<DawState | null>(null);
@@ -288,7 +296,7 @@ export default function DAWPage() {
         }
         if (cancelled) return;
         setStatus("Starting audio engine…");
-        await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id] })), st.channels, st.master, st.fx);
+        await engine.init(loaded.map(t => ({ id: t.id, buffer: bufs[t.id], start: clipStartOf(st, t) })), st.channels, st.master, st.fx);
         if (cancelled) return;
         setDuration(engine.duration);
         lastSaved.current = proj.daw_state ? saveKey(proj.daw_state) : "";
@@ -366,9 +374,8 @@ export default function DAWPage() {
     const tick = () => {
       const e = engineRef.current;
       if (e) {
-        const pos = e.position, d = e.duration || 1;
+        const pos = e.position;
         if (timeRef.current) timeRef.current.textContent = `${fmtTime(pos)} / ${fmtTime(e.duration)}`;
-        for (const h of headRefs.current) if (h) h.style.left = `${(pos / d) * 100}%`;
       }
       raf = requestAnimationFrame(tick);
     };
@@ -383,16 +390,15 @@ export default function DAWPage() {
       if (ev.code === "Space") { ev.preventDefault(); togglePlay(); }
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (saveTimer.current) clearTimeout(saveTimer.current); saveTimer.current = null; lastSaved.current = ""; doSave(); }
       if (ev.key === "Home" || ev.key === "Enter") { ev.preventDefault(); engineRef.current?.seek(0); }
+      if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "z") { ev.preventDefault(); undoMoveRef.current(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [togglePlay, doSave]);
+  const undoMoveRef = useRef<() => void>(() => {});
 
-  const seekFromLane = (e: React.MouseEvent<HTMLDivElement>) => {
-    const el = e.currentTarget, r = el.getBoundingClientRect();
-    const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); // ratio — zoom-safe
-    engineRef.current?.seek(p * (engineRef.current?.duration ?? 0));
-  };
+  const seekTo = useCallback((sec: number) => { void engineRef.current?.seek(sec); }, []);
+  const getPosition = useCallback(() => engineRef.current?.position ?? 0, []);
 
   // ── AI tools ─────────────────────────────────────────────────────────────
   const matchTarget = async (override?: Partial<MasterSettings>) => {
@@ -440,6 +446,72 @@ export default function DAWPage() {
   // ── generated instrument tracks ────────────────────────────────────────────
   const [genOpen, setGenOpen] = useState(false);
   const [genBusy, setGenBusy] = useState<string | null>(null);
+  // ── bar grid (bar 1) and clip positions ───────────────────────────────────
+  const songTempo = songInfo?.tempo ?? project?.tempo ?? null;
+  const songBpb = beatsPerBarOf(songInfo?.meter ?? "4/4");
+  const songBarSec = songTempo ? (songBpb * 60) / songTempo : 0;
+  const gridStart = state?.grid?.start ?? 0;
+  /** Seconds of a bar index on the song grid (bar index 0 = bar 1). */
+  const barToSec = (bar: number, g?: GeneratedTrack) => (state?.grid?.start ?? 0) + bar * (songBarSec || (g ? genBarSec(g) : 2));
+  const secToBar = (sec: number, g?: GeneratedTrack) => Math.round((sec - (state?.grid?.start ?? 0)) / (songBarSec || (g ? genBarSec(g) : 2)));
+
+  const tracksRef = useRef<Track[]>([]);
+  useEffect(() => { tracksRef.current = tracks; }, [tracks]);
+  /** Move a clip on the timeline (drag, nudge, ◀ ▶, undo). Plays on from the same spot; nothing is re-rendered. */
+  const moveHistory = useRef<{ id: string; from: number }[]>([]);
+  const moveClip = useCallback((id: string, start: number, record = true) => {
+    const e = engineRef.current, st = stateRef.current; if (!e || !st) return;
+    const t = tracksRef.current.find(x => x.id === id); if (!t) return;
+    const from = clipStartOf(st, t);
+    const to = Math.max(0, Math.round(start * 1000) / 1000);
+    if (Math.abs(to - from) < 0.0005) return;
+    if (record) { moveHistory.current.push({ id, from }); if (moveHistory.current.length > 100) moveHistory.current.shift(); }
+    e.moveTrack(id, to);
+    setDuration(e.duration);
+    update(s0 => ({
+      ...s0,
+      clipStart: { ...(s0.clipStart ?? {}), [id]: to },
+      // a generated part also remembers its nearest bar (shown on the lane)
+      generated: (s0.generated ?? []).map(g => (g.id === id ? { ...g, startBar: Math.max(0, secToBar(to, g)) } : g)),
+    }));
+    if (t.gen) setTracks(ts => ts.map(x => (x.id === id && x.gen ? { ...x, gen: { ...x.gen, startBar: Math.max(0, secToBar(to, x.gen)) } } : x)));
+  }, [update, songBarSec]); // eslint-disable-line react-hooks/exhaustive-deps
+  const undoMove = useCallback(() => {
+    const last = moveHistory.current.pop(); if (last) moveClip(last.id, last.from, false);
+  }, [moveClip]);
+  useEffect(() => { undoMoveRef.current = undoMove; }, [undoMove]);
+  /** Set where bar 1 starts. Generated parts sit on the grid, so they move with it; song tracks stay. */
+  const setGridStart = useCallback((sec: number, src: "detected" | "you" = "you") => {
+    const e = engineRef.current, st = stateRef.current; if (!st) return;
+    const prev = st.grid?.start ?? 0, delta = sec - prev;
+    const next: DawState = { ...st, grid: { start: Math.max(0, Math.round(sec * 1000) / 1000), src } };
+    const clipStart = { ...(st.clipStart ?? {}) };
+    for (const g of st.generated ?? []) {
+      if (clipStart[g.id] != null) clipStart[g.id] = Math.max(0, Math.round((clipStart[g.id] + delta) * 1000) / 1000);
+    }
+    next.clipStart = clipStart;
+    for (const g of st.generated ?? []) e?.moveTrack(g.id, clipStartOf(next, { id: g.id, gen: g }));
+    if (e) setDuration(e.duration);
+    update(() => next);
+  }, [update]);
+  const [detectingGrid, setDetectingGrid] = useState(false);
+  const detectGrid = useCallback(async (src: "detected" = "detected") => {
+    const tempo = songInfo?.tempo ?? project?.tempo ?? null; if (!tempo) return;
+    setDetectingGrid(true);
+    try {
+      const real = tracksRef.current.filter(t => !t.gen && buffers[t.id]).map(t => ({ buffer: buffers[t.id], section: t.section, name: t.name }));
+      const start = await detectBarOne(real, tempo, songInfo?.meter ?? null);
+      if (start != null) setGridStart(start, src);
+    } finally { setDetectingGrid(false); }
+  }, [songInfo, project, buffers, setGridStart]);
+  // first open (or a session saved before the grid): find bar 1 from the beat, once
+  const gridTried = useRef(false);
+  useEffect(() => {
+    if (phase !== "ready" || gridTried.current || !state || state.grid || !(songInfo?.tempo ?? project?.tempo)) return;
+    gridTried.current = true;
+    void detectGrid();
+  }, [phase, state, songInfo, project, detectGrid]);
+
   const addGenerated = (clip: Clip, startBar: number, buffer: AudioBuffer) => {
     const e = engineRef.current; if (!e) return;
     const n = (stateRef.current?.generated ?? []).filter(g => g.clip.spec.instrument === clip.spec.instrument).length;
@@ -447,29 +519,27 @@ export default function DAWPage() {
       id: `gen-${Date.now()}`, name: `${clip.spec.instrument}${n ? ` ${n + 1}` : ""}`, startBar,
       clip: { spec: clip.spec, notes: clip.notes, events: clip.events }, createdAt: new Date().toISOString(),
     };
+    const start = Math.max(0, Math.round(barToSec(startBar, g) * 1000) / 1000); // on the song's bar grid
     // new parts sit a little under the mix (−6 dB); the AI snapshot gets the same so "changed from AI" stays honest
     const ch: ChannelSettings = { ...defaultChannel(), gainDb: -6, reverbSend: clip.spec.kind === "melody" && clip.spec.playingStyle !== "bassline" ? 0.12 : 0 };
-    e.addTrack({ id: g.id, buffer }, ch);
-    // keep the un-shifted render on this device so the next open is instant
-    const pad = Math.round(genStartSec(g) * buffer.sampleRate);
-    if (buffer.length > pad) { const part = new AudioBuffer({ numberOfChannels: 2, length: buffer.length - pad, sampleRate: buffer.sampleRate }); for (let c = 0; c < 2; c++) part.copyToChannel(buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)).subarray(pad), c); keepGenAudio(clip, part); }
+    e.addTrack({ id: g.id, buffer, start }, ch);
+    keepGenAudio(clip, buffer); // the render stays on this device, so the next open is instant
     setBuffers(b => ({ ...b, [g.id]: buffer }));
     setTracks(t => [...t, genTrack(g)]);
-    update(s => ({ ...s, generated: [...(s.generated ?? []), g], channels: { ...s.channels, [g.id]: ch }, ai: s.ai ? { ...s.ai, channels: { ...s.ai.channels, [g.id]: { ...ch } } } : s.ai }));
+    update(s => ({ ...s, generated: [...(s.generated ?? []), g], clipStart: { ...(s.clipStart ?? {}), [g.id]: start }, channels: { ...s.channels, [g.id]: ch }, ai: s.ai ? { ...s.ai, channels: { ...s.ai.channels, [g.id]: { ...ch } } } : s.ai }));
     setDuration(e.duration);
     setSelected(g.id);
     setGenOpen(false);
   };
-  /** Re-render a generated track (new variation and/or a new start bar). */
-  const redoGenerated = async (id: string, change: { seed?: number; startBar?: number }) => {
+  /** A new variation of a generated part (same settings, same place). */
+  const redoGenerated = async (id: string, change: { seed: number }) => {
     const e = engineRef.current, g0 = stateRef.current?.generated?.find(g => g.id === id); if (!e || !g0) return;
     setGenBusy(id);
     try {
-      const spec = { ...g0.clip.spec, seed: change.seed ?? g0.clip.spec.seed };
-      const clip = change.seed != null ? generateClip(spec) : { spec, notes: g0.clip.notes, events: g0.clip.events };
-      const g: GeneratedTrack = { ...g0, startBar: Math.max(0, change.startBar ?? g0.startBar), clip: { spec: clip.spec, notes: clip.notes, events: clip.events } };
-      const buffer = await genAudio(g, e.ctx); // moving a part reuses its kept render; a new variation renders once
-      e.replaceTrack({ id, buffer });
+      const clip = generateClip({ ...g0.clip.spec, seed: change.seed });
+      const g: GeneratedTrack = { ...g0, clip: { spec: clip.spec, notes: clip.notes, events: clip.events } };
+      const buffer = await genAudio(g, e.ctx);
+      e.replaceTrack({ id, buffer, start: e.trackStart(id) });
       setBuffers(b => ({ ...b, [id]: buffer }));
       setTracks(t => t.map(x => (x.id === id ? genTrack(g) : x)));
       update(s => ({ ...s, generated: (s.generated ?? []).map(x => (x.id === id ? g : x)) }));
@@ -487,7 +557,8 @@ export default function DAWPage() {
     update(s => {
       const { [id]: _c, ...channels } = s.channels; void _c;
       const ai = s.ai ? (() => { const { [id]: _a, ...ac } = s.ai!.channels; void _a; return { ...s.ai!, channels: ac }; })() : s.ai;
-      return { ...s, generated: (s.generated ?? []).filter(x => x.id !== id), channels, ai };
+      const { [id]: _p, ...clipStart } = s.clipStart ?? {}; void _p;
+      return { ...s, generated: (s.generated ?? []).filter(x => x.id !== id), channels, ai, clipStart };
     });
     if (e) setDuration(e.duration);
     setSelected(sel => (sel === id ? "master" : sel));
@@ -582,61 +653,58 @@ export default function DAWPage() {
 
   const faderH = 168;
 
+  // ── timeline lanes ──
+  const tlGrid: TLGrid | null = songTempo && state ? { start: gridStart, bpm: songTempo, beatsPerBar: songBpb, src: state.grid?.src ?? "detected" } : null;
+  const laneHeader = (t: Track) => {
+    const s = state!.channels[t.id];
+    const at = clipStartOf(state, t), moved = !t.gen && Math.abs(at) > 0.0005;
+    return (
+      <div className="h-full px-2 py-1 flex flex-col justify-center gap-0.5 cursor-pointer" onClick={() => selectTrack(t.id)}>
+        <div className="text-[11px] font-semibold truncate flex items-center gap-1" title={t.gen ? `${t.name} — generated: ${clipLabel(t.gen.clip.spec)} · starts bar ${t.gen.startBar + 1}` : t.name}>
+          {t.gen && <Wand2 size={10} className="shrink-0" style={{ color: GEN_COLOR }} />}{t.name}
+        </div>
+        <div className="flex items-center gap-0.5" onClick={e => e.stopPropagation()}>
+          <button onClick={() => setChannel(t.id, { ...s, mute: !s.mute })} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.mute ? { background: "#f59e0b", borderColor: "#f59e0b", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
+          <button onClick={() => setChannel(t.id, { ...s, solo: !s.solo })} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.solo ? { background: "#22c55e", borderColor: "#22c55e", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
+          {t.gen ? (genBusy === t.id ? <Loader2 size={11} className="animate-spin ml-1" style={{ color: GEN_COLOR }} /> : <>
+            <button onClick={() => void redoGenerated(t.id, { seed: newSeed() })} title="New variation (same settings, same place)" className="w-5 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: GEN_COLOR }}><Dices size={9} /></button>
+            <button onClick={() => moveClip(t.id, barToSec(t.gen!.startBar - 1, t.gen))} disabled={at <= 0.0005} title="Move one bar earlier" className="w-4 h-4 grid place-items-center rounded border disabled:opacity-30" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronLeft size={9} /></button>
+            <span className="text-[9px] font-mono px-0.5 whitespace-nowrap" title={`Starts on bar ${t.gen.startBar + 1}`} style={{ color: "var(--text-muted)" }}>B{t.gen.startBar + 1}</span>
+            <button onClick={() => moveClip(t.id, barToSec(t.gen!.startBar + 1, t.gen))} title="Move one bar later" className="w-4 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronRight size={9} /></button>
+            <button onClick={() => removeGenerated(t.id)} title="Remove this track" className="w-4 h-4 grid place-items-center rounded border ml-auto" style={{ borderColor: "var(--border)", color: DAW.bad }}><Trash2 size={9} /></button>
+          </>) : (
+            <>
+              <span className="text-[9px] font-mono ml-1 truncate" style={{ color: moved ? DAW.accent : "var(--text-muted)" }} title={moved ? "Moved from the song's original position" : "At the song's original position"}>
+                {moved ? `${at >= 0 ? "+" : "−"}${Math.abs(at).toFixed(3)} s` : fmtDb(s.gainDb)}
+              </span>
+              {moved && <button onClick={() => moveClip(t.id, 0)} title="Back to its original position" className="w-4 h-4 grid place-items-center rounded border ml-auto" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><RotateCcw size={9} /></button>}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+  const tlTracks: TLTrack[] = state ? live.map(t => {
+    const s = state.channels[t.id];
+    const audible = !s.mute && (!Object.values(state.channels).some(c => c.solo) || s.solo);
+    return { id: t.id, color: t.color, buffer: buffers[t.id] ?? null, start: clipStartOf(state, t), gainDb: s.gainDb, muted: !audible, selected: selected === t.id, label: t.name, header: laneHeader(t) };
+  }) : [];
+
   const Arrange = state && (
     <section className="rounded-xl border flex flex-col min-h-0 overflow-hidden h-full" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Arrange">
       <div className="flex items-center gap-2 px-3 h-8 border-b shrink-0" style={{ borderColor: "var(--border)" }}>
         <span className="text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: "var(--text-muted)" }}>Arrange</span>
-        <span className="text-[10px] hidden sm:inline" style={{ color: "var(--text-muted)" }}>{live.length} track{live.length === 1 ? "" : "s"} · click a lane to move the playhead</span>
+        <span className="text-[10px] hidden sm:inline" style={{ color: "var(--text-muted)" }}>{live.length} track{live.length === 1 ? "" : "s"} · drag a clip to move it · Ctrl/⌘ + wheel to zoom · F fits the song · Ctrl/⌘ + Z undoes a move</span>
         <button onClick={() => setGenOpen(o => !o)} className="ml-auto h-6 px-2 rounded-md border text-[10px] font-bold flex items-center gap-1" style={{ borderColor: `${GEN_COLOR}88`, color: GEN_COLOR, background: genOpen ? `${GEN_COLOR}1A` : "transparent" }}
           title="Add a new track made by the Generate Instrument engine — at the song's BPM, key and time signature">
           <Wand2 size={11} />Generate instrument
         </button>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        {/* ruler */}
-        <div className="flex sticky top-0 z-10 h-6 border-b" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
-          <div className="w-[120px] sm:w-[160px] shrink-0 border-r" style={{ borderColor: "var(--border)" }} />
-          <div className="relative flex-1 cursor-pointer" onClick={seekFromLane}>
-            {duration > 0 && Array.from({ length: Math.floor(duration / Math.max(5, Math.ceil(duration / 12 / 5) * 5)) + 1 }, (_, i) => {
-              const step = Math.max(5, Math.ceil(duration / 12 / 5) * 5), t = i * step;
-              return <span key={i} className="absolute top-1 text-[9px] font-mono pl-1 border-l h-4" style={{ left: `${(t / duration) * 100}%`, borderColor: "var(--border)", color: "var(--text-muted)" }}>{fmtTime(t).replace(/\.\d$/, "")}</span>;
-            })}
-            <div ref={el => { if (el) headRefs.current[0] = el; }} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ background: DAW.accent }} />
-          </div>
-        </div>
-        {live.map((t, i) => {
-          const s = state!.channels[t.id];
-          const audible = !s.mute && (!Object.values(state!.channels).some(c => c.solo) || s.solo);
-          return (
-            <div key={t.id} className="flex border-b" style={{ borderColor: "var(--border)", background: selected === t.id ? `${t.color}10` : undefined }}>
-              <div className="w-[120px] sm:w-[160px] shrink-0 border-r px-2 py-1.5 flex flex-col justify-center gap-1 cursor-pointer" style={{ borderColor: "var(--border)", borderLeft: `3px solid ${t.color}` }} onClick={() => selectTrack(t.id)}>
-                <div className="text-[11px] font-semibold truncate flex items-center gap-1" title={t.gen ? `${t.name} — generated: ${clipLabel(t.gen.clip.spec)} · starts bar ${t.gen.startBar + 1}` : t.name}>
-                  {t.gen && <Wand2 size={10} className="shrink-0" style={{ color: GEN_COLOR }} />}{t.name}
-                </div>
-                {t.gen && (
-                  <div className="flex items-center gap-0.5" onClick={e => e.stopPropagation()}>
-                    {genBusy === t.id ? <Loader2 size={11} className="animate-spin" style={{ color: GEN_COLOR }} /> : <>
-                      <button onClick={() => void redoGenerated(t.id, { seed: newSeed() })} title="New variation (same settings)" className="w-5 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: GEN_COLOR }}><Dices size={9} /></button>
-                      <button onClick={() => void redoGenerated(t.id, { startBar: t.gen!.startBar - 1 })} disabled={t.gen.startBar === 0} title="Move one bar earlier" className="w-4 h-4 grid place-items-center rounded border disabled:opacity-30" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronLeft size={9} /></button>
-                      <span className="text-[9px] font-mono px-0.5" style={{ color: "var(--text-muted)" }}>bar {t.gen.startBar + 1}</span>
-                      <button onClick={() => void redoGenerated(t.id, { startBar: t.gen!.startBar + 1 })} title="Move one bar later" className="w-4 h-4 grid place-items-center rounded border" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><ChevronRight size={9} /></button>
-                      <button onClick={() => removeGenerated(t.id)} title="Remove this track" className="w-4 h-4 grid place-items-center rounded border ml-auto" style={{ borderColor: "var(--border)", color: DAW.bad }}><Trash2 size={9} /></button>
-                    </>}
-                  </div>
-                )}
-                <div className="flex items-center gap-1">
-                  <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, mute: !s.mute }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.mute ? { background: "#f59e0b", borderColor: "#f59e0b", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>M</button>
-                  <button onClick={e => { e.stopPropagation(); setChannel(t.id, { ...s, solo: !s.solo }); }} className="text-[9px] font-bold w-5 h-4 rounded border" style={s.solo ? { background: "#22c55e", borderColor: "#22c55e", color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>S</button>
-                  <span className="text-[9px] font-mono ml-auto" style={{ color: "var(--text-muted)" }}>{fmtDb(s.gainDb)}</span>
-                </div>
-              </div>
-              <div ref={i === 0 ? laneRef : undefined} className="relative flex-1 h-12 sm:h-14 xl:h-16 cursor-pointer" onClick={seekFromLane}>
-                <Waveform buffer={buffers[t.id]} color={`${t.color}cc`} gainDb={s.gainDb} duration={duration} muted={!audible} />
-                <div ref={el => { if (el) headRefs.current[i + 1] = el; }} className="absolute top-0 bottom-0 w-px pointer-events-none" style={{ background: DAW.accent, boxShadow: `0 0 6px ${DAW.accent}` }} />
-              </div>
-            </div>
-          );
-        })}
+      <div className="flex-1 min-h-0">
+        <Timeline
+          tracks={tlTracks} duration={duration} grid={tlGrid} getPosition={getPosition} playing={playing}
+          onSeek={seekTo} onSelect={selectTrack} onMove={moveClip}
+          onGridStart={sec => setGridStart(sec, "you")} onDetectGrid={() => void detectGrid()} detectingGrid={detectingGrid} />
       </div>
     </section>
   );
@@ -884,7 +952,7 @@ export default function DAWPage() {
       {genOpen && phase === "ready" && (
         <GenerateTrack
           song={{ tempo: songInfo?.tempo ?? project?.tempo ?? null, key: songInfo?.key ?? null, scale: songInfo?.scale ?? null, meter: songInfo?.meter ?? null }}
-          playheadSec={engineRef.current?.position ?? 0} sampleRate={engineSr}
+          playheadSec={engineRef.current?.position ?? 0} gridStart={gridStart} sampleRate={engineSr}
           onAdd={addGenerated} onClose={() => setGenOpen(false)} />
       )}
     </div>
