@@ -19,7 +19,7 @@ export interface Toast { id: string; tone: "login" | "low" | "medium" | "high"; 
 
 interface State {
   isAdmin: boolean; me: string | null; self: SelfInfo | null;
-  online: OnlineUser[]; events: AdminEvent[];
+  online: OnlineUser[]; recent: OnlineUser[]; events: AdminEvent[];
   panelOpen: boolean; tab: "online" | "logins" | "security";
   seenSecurityAt: string;            // alerts after this time are "new"
   toasts: Toast[];
@@ -28,7 +28,7 @@ interface State {
 
 const SEEN_KEY = "nk-watch-seen";
 let state: State = {
-  isAdmin: false, me: null, self: null, online: [], events: [], panelOpen: false, tab: "online",
+  isAdmin: false, me: null, self: null, online: [], recent: [], events: [], panelOpen: false, tab: "online",
   seenSecurityAt: (() => { try { return localStorage.getItem(SEEN_KEY) ?? new Date(0).toISOString(); } catch { return new Date(0).toISOString(); } })(),
   toasts: [], updatedAt: 0,
 };

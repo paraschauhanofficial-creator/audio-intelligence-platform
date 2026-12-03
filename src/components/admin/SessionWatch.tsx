@@ -35,7 +35,7 @@ export default function SessionWatch() {
       if (busy.current && !keepalive) return;
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
-      if (!token) { if (getWatch().isAdmin) setWatch({ isAdmin: false, online: [], events: [] }); return; }
+      if (!token) { if (getWatch().isAdmin) setWatch({ isAdmin: false, online: [], recent: [], events: [] }); return; }
       busy.current = true; lastSent.current = Date.now();
       const sig = signals.current; signals.current = [];
       try {
@@ -50,11 +50,11 @@ export default function SessionWatch() {
         const me = data.session?.user.id ?? null;
         const incoming: AdminEvent[] = j.events ?? [];
         if (j.first) {
-          setWatch(s => ({ isAdmin: true, me, self: j.self ?? s.self, online: j.online ?? [], events: incoming, updatedAt: Date.now() }));
+          setWatch(s => ({ isAdmin: true, me, self: j.self ?? s.self, online: j.online ?? [], recent: j.recent ?? [], events: incoming, updatedAt: Date.now() }));
         } else {
           const known = new Set(getWatch().events.map(e => e.id));
           const fresh = incoming.filter(e => !known.has(e.id));
-          setWatch(s => ({ isAdmin: true, me, self: j.self ?? s.self, online: j.online ?? [], events: [...fresh, ...s.events].slice(0, 300), updatedAt: Date.now() }));
+          setWatch(s => ({ isAdmin: true, me, self: j.self ?? s.self, online: j.online ?? [], recent: j.recent ?? [], events: [...fresh, ...s.events].slice(0, 300), updatedAt: Date.now() }));
           const oldestFirst = [...fresh].reverse();
           // warnings first (grouped when several arrive together), logins last so they stay on screen
           const warn = oldestFirst.filter(e => e.kind !== "login" && (e.severity === "high" || e.severity === "medium"));
@@ -92,7 +92,7 @@ export default function SessionWatch() {
     window.addEventListener("pagehide", onHide);
     const { data: sub } = supabase.auth.onAuthStateChange(ev => {
       if (ev === "SIGNED_IN") { since.current = null; void send.current(); }
-      if (ev === "SIGNED_OUT") { since.current = null; setWatch({ isAdmin: false, online: [], events: [], panelOpen: false }); }
+      if (ev === "SIGNED_OUT") { since.current = null; setWatch({ isAdmin: false, online: [], recent: [], events: [], panelOpen: false }); }
     });
     return () => { clearInterval(tick); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("pagehide", onHide); sub.subscription.unsubscribe(); };
   }, []);

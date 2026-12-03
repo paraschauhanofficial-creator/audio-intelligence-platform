@@ -28,8 +28,20 @@ async function checkAdmin(token: string) {
   return profile?.role === "admin" ? user : null;
 }
 
+// names for the "Recent runs" list, remembered 5 min so the 5 s poll stays one query
+const names = new Map<string, { at: number; name: string; role: string | null }>();
+async function namesOf(ids: string[]) {
+  const now = Date.now(), need = ids.filter(id => (names.get(id)?.at ?? 0) < now - 300_000);
+  if (need.length) {
+    const { data } = await supabaseAdmin.from("profiles").select("id, full_name, email, role").in("id", need);
+    for (const p of data ?? []) names.set(p.id, { at: now, name: p.full_name || (p.email ? String(p.email).split("@")[0] : "User"), role: p.role ?? null });
+    if (names.size > 2000) names.clear();
+  }
+  return (id: string | null) => (id ? names.get(id) ?? null : null);
+}
+
 interface Run {
-  engine: string; status: string; user_id: string | null; started_at: string; heartbeat_at: string; ended_at: string | null;
+  id?: string; engine: string; status: string; user_id: string | null; started_at: string; heartbeat_at: string; ended_at: string | null;
   wall_ms: number | null; busy_ms: number | null; audio_sec: number | null; cores: number | null; threads: number | null; error: string | null;
 }
 
@@ -42,7 +54,7 @@ export async function GET(req: Request) {
   // both queries at once — the dashboard polls every 5 s
   const [runsQ, settingsQ] = await Promise.all([
     supabaseAdmin.from("engine_runs")
-      .select("engine,status,user_id,started_at,heartbeat_at,ended_at,wall_ms,busy_ms,audio_sec,cores,threads,error")
+      .select("id,engine,status,user_id,started_at,heartbeat_at,ended_at,wall_ms,busy_ms,audio_sec,cores,threads,error")
       .gte("started_at", since).order("started_at", { ascending: false }).limit(20000),
     supabaseAdmin.from("engine_settings").select("engine,capacity"),
   ]);
@@ -109,7 +121,26 @@ export async function GET(req: Request) {
       health,
     };
   });
-  return Response.json({ engines: stats, generatedAt: new Date(now).toISOString(), totals: {
+  // "Recent runs": the last 30 runs with who ran them and a tiny report
+  const last = runs.slice(0, 30);
+  const who = await namesOf([...new Set(last.map(r => r.user_id).filter((x): x is string => !!x))]);
+  const recent = last.map(r => {
+    const live = isLive(r), stuck = r.status === "running" && !live;
+    const wall = r.wall_ms ?? (live ? now - Date.parse(r.started_at) : null);
+    const main = r.wall_ms && r.busy_ms != null ? (r.busy_ms / r.wall_ms) * 100 : null;
+    const worker = r.threads && r.cores && r.threads > 1 ? (r.threads / r.cores) * 100 : null;
+    const u = who(r.user_id);
+    return {
+      id: r.id ?? `${r.engine}-${r.started_at}`, engine: r.engine, userId: r.user_id, user: u?.name ?? "Unknown user", role: u?.role ?? null,
+      status: live ? "running" : stuck ? "stopped" : r.status,   // stopped = tab closed / no heartbeat
+      startedAt: r.started_at, wallMs: wall,
+      speedX: r.status === "ok" && r.audio_sec && r.wall_ms ? Math.round((r.audio_sec / (r.wall_ms / 1000)) * 10) / 10 : null,
+      deviceLoad: main == null && worker == null ? null : Math.round(Math.min(100, Math.max(main ?? 0, worker ?? 0))),
+      audioSec: r.audio_sec, threads: r.threads, cores: r.cores, error: r.error,
+    };
+  });
+
+  return Response.json({ engines: stats, recent, generatedAt: new Date(now).toISOString(), totals: {
     active: runs.filter(isLive).length, runs24h: runs.length, errors24h: runs.filter(r => r.status === "error").length,
     users24h: new Set(runs.map(r => r.user_id)).size,
   } });

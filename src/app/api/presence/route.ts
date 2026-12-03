@@ -17,6 +17,7 @@ import { requireUser } from "@/lib/social/server";
 import { logEvent, clientIp, KIND_LABEL, type EventKind } from "@/lib/security-log";
 
 const ONLINE_MS = 150_000;           // seen in the last 2.5 min
+const RECENT_MS = 60 * 60_000;       // "recently active": seen in the last hour but not now
 const RETURN_MS = 5 * 60_000;        // away longer than this → a new session ("logged in")
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -110,16 +111,19 @@ export async function POST(req: Request) {
   if (!isAdmin) return NextResponse.json({ ok: true });
 
   // ── admins: who is online + new events ──
-  const cutoff = new Date(now.getTime() - ONLINE_MS).toISOString();
-  const [{ data: online }, { data: events }] = await Promise.all([
+  // everyone seen in the last hour: "online" (seen in 2.5 min) + "recent" (left, phone locked, tab closed)
+  const cutoff = now.getTime() - ONLINE_MS, hourAgo = new Date(now.getTime() - RECENT_MS).toISOString();
+  const [{ data: seen }, { data: events }] = await Promise.all([
     admin.from("user_presence").select("user_id, name, email, role, path, module, project_id, status, device, started_at, last_seen")
-      .gt("last_seen", cutoff).neq("status", "offline").order("last_seen", { ascending: false }).limit(200),
+      .gt("last_seen", hourAgo).order("last_seen", { ascending: false }).limit(300),
     since
       ? admin.from("admin_events").select("id, at, kind, severity, user_id, email, name, path, ip, detail").gt("at", since).order("at", { ascending: false }).limit(100)
       : admin.from("admin_events").select("id, at, kind, severity, user_id, email, name, path, ip, detail").order("at", { ascending: false }).limit(150),
   ]);
+  const isOn = (o: { last_seen: string; status: string }) => o.status !== "offline" && Date.parse(o.last_seen) > cutoff;
+  const online = (seen ?? []).filter(isOn), recent = (seen ?? []).filter(o => !isOn(o));
   // project names for "what they're working on"
-  const ids = [...new Set([...(online ?? []).map(o => o.project_id), projectId].filter(Boolean))] as string[];
+  const ids = [...new Set([...(seen ?? []).map(o => o.project_id), projectId].filter(Boolean))] as string[];
   const names: Record<string, string> = {};
   if (ids.length) {
     const { data: ps } = await admin.from("projects").select("id, name").in("id", ids);
@@ -127,7 +131,8 @@ export async function POST(req: Request) {
   }
   return NextResponse.json({
     ok: true, admin: true, now: now.toISOString(), first: !since,
-    online: (online ?? []).map(o => ({ ...o, project_name: o.project_id ? names[o.project_id] ?? null : null })),
+    online: online.map(o => ({ ...o, project_name: o.project_id ? names[o.project_id] ?? null : null })),
+    recent: recent.map(o => ({ ...o, project_name: o.project_id ? names[o.project_id] ?? null : null })),
     // the admin's own card ("You") — built from this request, so it is always there and current
     self: { ...mine, plan: prof.plan, project_name: projectId ? names[projectId] ?? null : null },
     events: (events ?? []).map(e => ({ ...e, label: KIND_LABEL[e.kind as EventKind] ?? e.kind })),

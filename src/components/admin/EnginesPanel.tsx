@@ -8,6 +8,68 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, Cpu, Gauge, Loader2, Play, RefreshCw, AlertTriangle, CheckCircle2, XCircle, Copy, Check, Pencil, Users, Timer, Zap, Clock } from "lucide-react";
 import { ENGINES, PLANNED_ENGINES, type EngineId } from "@/lib/engines";
 import type { SelfTestResult } from "@/intelligence/selftest";
+import { supabase } from "@/lib/supabase";
+
+const RUN_STATUS: Record<RecentRun["status"], { label: string; color: string }> = {
+  running: { label: "Running", color: "#00B7FF" }, ok: { label: "Finished", color: "#22C55E" }, error: { label: "Failed", color: "#EF4444" },
+  cancelled: { label: "Cancelled", color: "#6B7280" }, stopped: { label: "Stopped", color: "#F59E0B" },
+};
+
+/** "Recent runs" — the last engine runs by anyone (you included), each with a tiny report. */
+function RecentRuns({ runs, me }: { runs: RecentRun[]; me: string | null }) {
+  const [who, setWho] = useState<"all" | "me" | "others">("all");
+  const [more, setMore] = useState(false);
+  const list = runs.filter(r => who === "all" || (who === "me" ? r.userId === me : r.userId !== me));
+  const shown = more ? list : list.slice(0, 8);
+  return (
+    <section className="rounded-2xl p-4" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Recent engine runs">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <h3 className="text-sm font-bold flex items-center gap-2 mr-auto"><Clock size={15} style={{ color: "#00B7FF" }} />Recent runs</h3>
+        <div role="radiogroup" aria-label="Whose runs" className="flex gap-1">
+          {(["all", "me", "others"] as const).map(k => (
+            <button key={k} role="radio" aria-checked={who === k} onClick={() => setWho(k)} className="px-2.5 py-1 rounded-md text-[11px] font-semibold border"
+              style={who === k ? { borderColor: "#00B7FF", color: "#00B7FF", backgroundColor: "#00B7FF14" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
+              {k === "all" ? "Everyone" : k === "me" ? "Me" : "Other users"}
+            </button>
+          ))}
+        </div>
+      </div>
+      {shown.length === 0 ? <p className="text-xs py-4 text-center" style={{ color: "var(--text-muted)" }}>No engine runs in the last 24 hours{who !== "all" ? " for this filter" : ""}.</p> : (
+        <div className="flex flex-col gap-1.5">
+          {shown.map(r => {
+            const def = ENGINES.find(e => e.id === r.engine), st = RUN_STATUS[r.status] ?? RUN_STATUS.stopped, mine = r.userId === me;
+            return (
+              <div key={r.id} className="rounded-xl px-3 py-2.5 grid gap-x-3 gap-y-1 items-center grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_auto_auto_auto_auto]" style={{ backgroundColor: "var(--card)", borderLeft: `3px solid ${def?.color ?? MUTED}` }}>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold truncate">{def?.name ?? r.engine}</p>
+                  <p className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>{ago(r.startedAt)} · {new Date(r.startedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</p>
+                </div>
+                <span className="hidden md:flex items-center gap-1.5 min-w-0 text-[12px]">
+                  <span className="truncate">{r.user}</span>
+                  {mine && <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0" style={{ color: "#2DD4BF", backgroundColor: "#2DD4BF1f" }}>You</span>}
+                  {!mine && r.role && r.role !== "user" && <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0" style={{ color: "var(--text-muted)", backgroundColor: "var(--surface)" }}>{r.role.replace("_", " ")}</span>}
+                </span>
+                <span className="justify-self-end md:justify-self-start text-[11px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1.5" style={{ color: st.color, backgroundColor: `${st.color}1f` }}>
+                  {r.status === "running" && <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ backgroundColor: st.color }} />}{st.label}
+                </span>
+                <span className="text-[11px] font-mono md:text-right" style={{ color: "var(--text-muted)" }} title="How long it ran">{fmtMs(r.wallMs)}</span>
+                <span className="text-[11px] font-mono md:text-right" style={{ color: "var(--text-muted)" }} title="Seconds of audio per second of work">{r.speedX != null ? `${r.speedX}× speed` : "—"}</span>
+                <span className="flex items-center gap-1.5 text-[11px] md:w-28" title="How hard it worked the user's device">
+                  <Cpu size={11} style={{ color: "var(--text-muted)" }} className="shrink-0" />
+                  <span className="h-1.5 flex-1 rounded-full overflow-hidden min-w-[2.5rem]" style={{ backgroundColor: "var(--surface)" }}><span className="block h-full rounded-full" style={{ width: `${r.deviceLoad ?? 0}%`, backgroundColor: loadCol(r.deviceLoad ?? 0) }} /></span>
+                  <span className="font-mono w-8 text-right" style={{ color: r.deviceLoad != null ? loadCol(r.deviceLoad) : "var(--text-muted)" }}>{r.deviceLoad != null ? `${r.deviceLoad}%` : "—"}</span>
+                </span>
+                <p className="md:hidden col-span-2 text-[11px] truncate" style={{ color: "var(--text-muted)" }}>{r.user}{mine ? " (you)" : ""}</p>
+                {r.status === "error" && r.error && <p className="col-span-2 md:col-span-6 text-[11px] font-mono truncate" style={{ color: "#EF4444" }} title={r.error}>{r.error}</p>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {list.length > 8 && <button onClick={() => setMore(m => !m)} className="text-[11px] underline mt-2" style={{ color: "var(--text-muted)" }}>{more ? "Show fewer" : `Show all ${list.length}`}</button>}
+    </section>
+  );
+}
 
 interface EngineStat {
   id: EngineId; capacity: number; active: number; activeUsers: number; load: number;
@@ -16,7 +78,12 @@ interface EngineStat {
   lastRunAt: string | null; lastError: { at: string; message: string | null } | null; hourly: number[];
   health: "healthy" | "degraded" | "down" | "idle" | "instant";
 }
-interface Payload { engines: EngineStat[]; totals: { active: number; runs24h: number; errors24h: number; users24h: number }; generatedAt: string; setupRequired?: boolean; error?: string }
+interface RecentRun {
+  id: string; engine: string; userId: string | null; user: string; role: string | null;
+  status: "running" | "ok" | "error" | "cancelled" | "stopped"; startedAt: string; wallMs: number | null;
+  speedX: number | null; deviceLoad: number | null; audioSec: number | null; threads: number | null; cores: number | null; error: string | null;
+}
+interface Payload { recent?: RecentRun[]; engines: EngineStat[]; totals: { active: number; runs24h: number; errors24h: number; users24h: number }; generatedAt: string; setupRequired?: boolean; error?: string }
 
 const GOOD = "#22C55E", WARN = "#F59E0B", BAD = "#EF4444", MUTED = "#6B7280";
 const TEST_STORE = "nokashi-admin-selftest-v1";
@@ -90,7 +157,9 @@ export default function EnginesPanel({ getAuthHeader }: { getAuthHeader: () => P
   const [testing, setTesting] = useState<string | null>(null);
   const [editCap, setEditCap] = useState<{ id: EngineId; value: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [me, setMe] = useState<string | null>(null);
   const authRef = useRef(getAuthHeader);
+  useEffect(() => { supabase.auth.getSession().then(({ data }) => setMe(data.session?.user.id ?? null)).catch(() => {}); }, []);
   useEffect(() => { authRef.current = getAuthHeader; });
 
   const refresh = async () => {
@@ -205,6 +274,9 @@ export default function EnginesPanel({ getAuthHeader }: { getAuthHeader: () => P
         <b>Live load</b> = runs in progress across all users ÷ the engine’s capacity (100 = full; click the capacity to change it).
         <b> Device load</b> = how hard recent runs worked the user’s computer. <b>Health</b> = failures in the last 24 h plus the self-test, which runs each engine on test audio in this browser.
       </p>
+
+      {/* the last runs by anyone, with a tiny report each */}
+      {data?.recent && <RecentRuns runs={data.recent} me={me} />}
 
       {/* engines */}
       <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">

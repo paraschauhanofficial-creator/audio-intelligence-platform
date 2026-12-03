@@ -19,14 +19,15 @@ function Avatar({ name }: { name: string }) {
   return <span className="w-9 h-9 rounded-lg grid place-items-center text-[12px] font-bold shrink-0" style={{ background: `hsl(${h} 55% 45% / 0.18)`, color: `hsl(${h} 70% 62%)`, border: `1px solid hsl(${h} 55% 50% / 0.35)` }}>{initials(name)}</span>;
 }
 
-function UserRow({ u, now, me }: { u: OnlineUser; now: number; me: string | null }) {
+function UserRow({ u, now, me, left }: { u: OnlineUser; now: number; me: string | null; left?: boolean }) {
   const name = u.name || u.email || "Someone";
   const away = u.status === "away";
+  const dot = left ? "#6B7280" : away ? "#F59E0B" : "#22C55E";
   return (
     <div className="rounded-xl border p-3 flex gap-3" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
       <div className="relative">
         <Avatar name={name} />
-        <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2" style={{ background: away ? "#F59E0B" : "#22C55E", borderColor: "var(--card)" }} title={away ? "Away (tab in the background)" : "Active"} />
+        <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2" style={{ background: dot, borderColor: "var(--card)" }} title={left ? "Left — no longer online" : away ? "Away (tab in the background)" : "Active"} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
@@ -41,7 +42,7 @@ function UserRow({ u, now, me }: { u: OnlineUser; now: number; me: string | null
         </p>
         <p className="text-[10px] font-mono truncate mt-0.5" style={{ color: "var(--text-muted)" }} title={u.path ?? ""}>{u.path}</p>
         <p className="text-[10px] mt-1 flex items-center gap-2 flex-wrap" style={{ color: "var(--text-muted)" }}>
-          <span>{away ? "Away" : "Active"} · online {duration(u.started_at, now)}</span>
+          <span>{left ? <>Last seen {timeAgo(u.last_seen, now)}{u.status === "offline" ? " · closed the app" : " · phone locked or tab in the background"}</> : <>{away ? "Away" : "Active"} · online {duration(u.started_at, now)}</>}</span>
           {u.device && <span className="flex items-center gap-1"><Monitor size={10} />{u.device}</span>}
         </p>
       </div>
@@ -131,6 +132,7 @@ export default function OnlinePanel() {
   const newAlerts = unseenAlerts(w);
   const active = w.online.filter(u => u.status === "active").length;
   const others = w.online.filter(u => u.user_id !== w.me);
+  const recentOthers = (w.recent ?? []).filter(u => u.user_id !== w.me);
   const myLogins = logins.filter(e => e.user_id === w.me);
   const lastVisit = w.events.filter(e => e.kind === "login" && e.user_id === w.me).map(e => e.at).sort().reverse()[1] ?? null;
 
@@ -166,8 +168,14 @@ export default function OnlinePanel() {
 
       <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
         {w.tab === "online" && (others.length === 0
-          ? <p className="text-[12px] text-center py-10" style={{ color: "var(--text-muted)" }}>Nobody else is online right now.</p>
+          ? <p className={`text-[12px] text-center ${recentOthers.length ? "py-4" : "py-10"}`} style={{ color: "var(--text-muted)" }}>Nobody else is online right now.</p>
           : others.map(u => <UserRow key={u.user_id} u={u} now={now} me={w.me} />))}
+        {w.tab === "online" && recentOthers.length > 0 && (
+          <>
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] px-1 pt-2" style={{ color: "var(--text-muted)" }}>Earlier · last hour</p>
+            {recentOthers.map(u => <UserRow key={u.user_id} u={u} now={now} me={w.me} left />)}
+          </>
+        )}
 
         {w.tab === "logins" && (logins.length === 0
           ? <p className="text-[12px] text-center py-10" style={{ color: "var(--text-muted)" }}>No logins in the last 24 hours.</p>
