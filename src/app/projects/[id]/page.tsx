@@ -20,6 +20,7 @@ import { supabase } from "@/lib/supabase";
 import { useParams, useRouter } from "next/navigation";
 import { analyzeAudio } from "@/intelligence/ears/audioAnalyzer";
 import { auraMaster, encodeMp3 } from "@/intelligence/master/auraMaster";
+import { saveBlobAs } from "@/intelligence/decoder/client";
 import { makeAiSnapshot, freshState } from "@/intelligence/daw/session";
 import { resolveGenre, GENRE_OPTIONS } from "@/intelligence/genre/profiles";
 import Navbar from "@/components/Navbar";
@@ -746,11 +747,7 @@ const saveProjectDetails = async () => {
         const ctx = new AudioContext();
         try { out = await encodeMp3(await ctx.decodeAudioData(await blob.arrayBuffer())); } finally { ctx.close(); }
       }
-      const url = URL.createObjectURL(out);
-      const a = document.createElement("a");
-      a.href = url; a.download = `${project.name}-master.${kind}`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      saveBlobAs(out, `${project.name}-master.${kind}`);
     } finally { setDownloading(null); }
   };
 

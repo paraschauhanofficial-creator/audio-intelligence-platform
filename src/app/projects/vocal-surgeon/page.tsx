@@ -1,4 +1,5 @@
 "use client";
+import { saveBlobAs } from "@/intelligence/decoder/client";
 /**
  * Vocal Surgeon — src/app/projects/vocal-surgeon/page.tsx  (Pro)
  *
@@ -617,7 +618,7 @@ export default function VocalSurgeonPage() {
   const setKey = (k: { tonic: number; scale: ScaleId } | null) => { setManualKey(k); setSong(s => (s ? { ...s, key: k ? { ...k, source: "manual", confidence: 1 } : s.key } : s)); if (!k) setSong(null); };
 
   // ── export ──
-  const download = (blob: Blob, name: string) => { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 4000); };
+  const download = (blob: Blob, name: string) => saveBlobAs(blob, name);
   const fileName = (t: Take) => `${base(t.name)}-vocal-surgeon.wav`;
   const exportTake = (t: Take) => { const b = finalOf(t); if (b) download(encodeWAV(b, 24), fileName(t)); };
   const exportZip = async () => {

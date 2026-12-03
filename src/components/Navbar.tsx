@@ -167,9 +167,9 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       if (!(menuRef.current?.contains(t) || menuBtnRef.current?.contains(t))) setMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
-    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("pointerdown", handleClickOutside);
     document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", handleClickOutside); document.removeEventListener("keydown", onKey); };
+    return () => { document.removeEventListener("pointerdown", handleClickOutside); document.removeEventListener("keydown", onKey); };
   }, []);
 
   // ── Main menu ── order agreed with the owner: Home · Create · Workspace.

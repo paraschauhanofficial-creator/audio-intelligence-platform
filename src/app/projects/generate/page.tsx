@@ -1,4 +1,5 @@
 "use client";
+import { saveBlobAs } from "@/intelligence/decoder/client";
 
 import { useState, useEffect } from "react";
 import { useCssParallax } from "@/lib/parallax";
@@ -235,26 +236,12 @@ export default function GenerateInstrumentsPage() {
 
   const downloadWav = () => {
     if (!wavBlob) return;
-    const url = URL.createObjectURL(wavBlob);
-    const a   = document.createElement("a");
-    a.href    = url;
-    a.download = `${type}-${style}-${selectedScaleId || selectedTaal || "pattern"}.wav`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    saveBlobAs(wavBlob, `${type}-${style}-${selectedScaleId || selectedTaal || "pattern"}.wav`);
   };
 
   const downloadMidi = () => {
     if (!midiBlob) return;
-    const url = URL.createObjectURL(midiBlob);
-    const a   = document.createElement("a");
-    a.href    = url;
-    a.download = `${type}-${style}-${selectedScaleId || selectedTaal || "pattern"}.mid`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    saveBlobAs(midiBlob, `${type}-${style}-${selectedScaleId || selectedTaal || "pattern"}.mid`);
   };
 
   const inputBg = isDarkMode ? "#081619" : "#f8fbfc";

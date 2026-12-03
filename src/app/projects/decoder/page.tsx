@@ -12,7 +12,7 @@
 // Uploaded files go straight into the browser cache, so play and download
 // come from memory/cache; Supabase is hit only on a cache miss (then cached).
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Upload, Play, Pause, Download, Loader2, AudioLines, Trash2, ArrowLeft, Plus, KeyboardMusic, FileMusic, Archive, FolderDown } from "lucide-react";
 import Navbar from "@/components/Navbar";
@@ -303,6 +303,22 @@ const Spinner = () => (
 // ─────────────────────────────────────────────────────────────────────────────
 // Page
 // ─────────────────────────────────────────────────────────────────────────────
+// Phones (iPhone, Android): splitting loads a ~136 MB AI model and holds the whole song in
+// memory. It works on recent phones, but the browser may stop the page if it's sent to the
+// background or the phone runs low on memory, so say so up front.
+const subscribeNone = () => () => {};
+function PhoneNote() {
+  const phone = useSyncExternalStore(subscribeNone, () => window.matchMedia("(pointer: coarse) and (max-width: 900px)").matches, () => false);
+  if (!phone) return null;
+  return (
+    <p className="text-xs rounded-xl border px-3 py-2.5" style={{ borderColor: `${ACCENT}55`, background: `${ACCENT}10`, color: "var(--text-muted)" }}>
+      <b style={{ color: "var(--text)" }}>On a phone?</b> DeMixing runs on your device: the first time it downloads a 136 MB AI model (use Wi-Fi),
+      and a 4-minute song takes several minutes. Keep this screen open and unlocked until it finishes — switching apps can stop it.
+      Songs under 6 minutes work best; a computer is faster.
+    </p>
+  );
+}
+
 export default function DecoderPage() {
   return (
     <Suspense fallback={<Spinner />}>
@@ -889,6 +905,8 @@ function DecoderInner() {
                 </>
               )}
             </div>
+
+            <PhoneNote />
 
             {file && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

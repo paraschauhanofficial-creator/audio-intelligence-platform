@@ -21,7 +21,8 @@ export function saveBlobAs(blob: Blob, fileName: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  // iPhone/iPad (and Firefox) read the link after a "Download?" prompt, so keep it alive a minute
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export function formatTime(seconds: number): string {

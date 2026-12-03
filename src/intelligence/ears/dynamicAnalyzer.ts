@@ -6,7 +6,8 @@ export async function analyzeDynamics(
   try {
     const arrayBuffer = await file.arrayBuffer();
     const audioContext = new AudioContext();
-    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+    // close right after decoding: iPhones allow only a few AudioContexts at once
+    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer).finally(() => { void audioContext.close().catch(() => {}); });
     const channelData = audioBuffer.getChannelData(0);
     const sampleRate = audioBuffer.sampleRate;
 

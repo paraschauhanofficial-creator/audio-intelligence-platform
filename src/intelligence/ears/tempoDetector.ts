@@ -16,9 +16,9 @@ export async function detectTempo(
       new AudioContext();
 
     const audioBuffer =
-      await audioContext.decodeAudioData(
-        arrayBuffer
-      );
+      await audioContext.decodeAudioData(arrayBuffer)
+        // close right after decoding: iPhones allow only a few AudioContexts at once
+        .finally(() => { void audioContext.close().catch(() => {}); });
 
     const bpm =
       await analyze(audioBuffer);

@@ -280,55 +280,52 @@ export function encodeWAV(audioBuffer: AudioBuffer, bitDepth: 16 | 24 = 16): Blo
 }
 
 // MP3 encoding using MediaRecorder API (built into browser, no library needed)
-export async function encodeMp3(audioBuffer: AudioBuffer): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    try {
-      const audioContext = new AudioContext({
-        sampleRate: audioBuffer.sampleRate,
-      });
-
-      const source = audioContext.createBufferSource();
-      source.buffer = audioBuffer;
-
-      const destination = audioContext.createMediaStreamDestination();
-      source.connect(destination);
-
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : "audio/ogg";
-
-      const recorder = new MediaRecorder(destination.stream, {
-        mimeType,
-        audioBitsPerSecond: 320000,
-      });
-
-      const chunks: Blob[] = [];
-
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
-
-      recorder.onstop = () => {
-        resolve(new Blob(chunks, { type: "audio/mpeg" }));
-        audioContext.close();
-      };
-
-      recorder.onerror = reject;
-
-      recorder.start(100);
-      source.start(0);
-
-      setTimeout(() => {
-        recorder.stop();
-        source.stop();
-      }, (audioBuffer.duration + 0.5) * 1000);
-
-    } catch (err) {
-      reject(err);
-    }
+// Real MP3 (320 kbps) with lamejs, served from /vendor/lame.min.js (same file the DeMixer
+// worker uses). Works the same in Safari/iPhone, Chrome/Android, Firefox and Edge, runs
+// faster than real time and needs no AudioContext. (It used to record the song through
+// MediaRecorder in real time, which fails on Safari/iOS and saved WebM/Opus as ".mp3".)
+type Lame = { Mp3Encoder: new (ch: number, sr: number, kbps: number) => { encodeBuffer(l: Int16Array, r?: Int16Array): Int8Array; flush(): Int8Array } };
+let lameLoad: Promise<Lame> | null = null;
+function loadLame(): Promise<Lame> {
+  const w = globalThis as unknown as { lamejs?: Lame };
+  if (w.lamejs) return Promise.resolve(w.lamejs);
+  lameLoad ??= new Promise<Lame>((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "/vendor/lame.min.js"; sc.async = true;
+    sc.onload = () => (w.lamejs ? resolve(w.lamejs) : reject(new Error("MP3 encoder didn't load")));
+    sc.onerror = () => { lameLoad = null; reject(new Error("MP3 encoder didn't load — check your connection")); };
+    document.head.appendChild(sc);
   });
+  return lameLoad;
+}
+
+const toInt16 = (f: Float32Array) => {
+  const out = new Int16Array(f.length);
+  for (let i = 0; i < f.length; i++) { const v = Math.max(-1, Math.min(1, f[i])); out[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+  return out;
+};
+
+export async function encodeMp3(audioBuffer: AudioBuffer, kbps = 320): Promise<Blob> {
+  const lame = await loadLame();
+  // MP3 supports 32 / 44.1 / 48 kHz here; anything else is resampled to 44.1 kHz first
+  let buf = audioBuffer;
+  if (![32000, 44100, 48000].includes(buf.sampleRate)) {
+    const sr = 44100, oc = new OfflineAudioContext(Math.min(2, buf.numberOfChannels), Math.ceil(buf.duration * sr), sr);
+    const src = oc.createBufferSource(); src.buffer = buf; src.connect(oc.destination); src.start();
+    buf = await oc.startRendering();
+  }
+  const stereo = buf.numberOfChannels > 1;
+  const L = toInt16(buf.getChannelData(0)), R = stereo ? toInt16(buf.getChannelData(1)) : L;
+  const enc = new lame.Mp3Encoder(2, buf.sampleRate, kbps);
+  const parts: BlobPart[] = [], BLOCK = 1152 * 40;
+  for (let i = 0; i < L.length; i += BLOCK) {
+    const out = enc.encodeBuffer(L.subarray(i, i + BLOCK), R.subarray(i, i + BLOCK));
+    if (out.length) parts.push(new Uint8Array(out.buffer, out.byteOffset, out.length).slice());
+    if ((i / BLOCK) % 25 === 24) await new Promise(r => setTimeout(r, 0)); // keep the page responsive on phones
+  }
+  const end = enc.flush();
+  if (end.length) parts.push(new Uint8Array(end.buffer, end.byteOffset, end.length).slice());
+  return new Blob(parts, { type: "audio/mpeg" });
 }
 
 // Measure frequency bands directly from processed channel arrays

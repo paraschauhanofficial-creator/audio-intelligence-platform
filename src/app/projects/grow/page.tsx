@@ -347,9 +347,9 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!menuRef.current?.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    setTimeout(() => document.addEventListener("mousedown", close), 0);
+    setTimeout(() => document.addEventListener("pointerdown", close), 0);
     document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", esc); };
   }, [open]);
 
   useEffect(() => {

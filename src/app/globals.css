@@ -112,3 +112,20 @@ html { zoom: var(--ui-zoom); }
 .h-\[60vh\] { height: calc(60vh / var(--ui-zoom)); }
 .min-h-\[calc\(100vh-80px\)\] { min-height: calc(100vh / var(--ui-zoom) - 80px); }
 @media (min-width: 1024px) { .lg\:max-h-\[70vh\] { max-height: calc(70vh / var(--ui-zoom)); } }
+
+/* ── Phones (iPhone + Android) ─────────────────────────────────────────────
+   1. Phone browsers count the area behind their toolbars in 100vh, which pushed the
+      bottom of full-height screens under the toolbar. 100dvh is the visible height.
+   2. iPhone Safari zooms the whole page when you tap a text field under 16 px, and
+      doesn't zoom back. 16 px on phones stops that (desktop sizes are unchanged).
+   3. Stop iOS from enlarging text by itself when the phone is turned sideways. */
+@supports (height: 100dvh) {
+  .min-h-screen { min-height: calc(100dvh / var(--ui-zoom)); }
+  .h-screen { height: calc(100dvh / var(--ui-zoom)); }
+  .max-h-screen { max-height: calc(100dvh / var(--ui-zoom)); }
+}
+@media (pointer: coarse) and (max-width: 900px) {
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]),
+  select, textarea { font-size: 16px !important; }
+}
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
