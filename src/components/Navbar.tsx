@@ -243,6 +243,19 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         {/* Right side icons */}
         <div className="flex items-center gap-1 md:gap-2">
 
+          {/* Studio Session — one tap from anywhere (every plan; admins land on the same page and use its tabs) */}
+          {(() => { const ns = isDarkMode ? "#A3E635" : "#4d7c0f"; const on = (pathname ?? "").startsWith("/projects/sessions"); return (
+          <button onClick={() => router.push("/projects/sessions")}
+            title="Studio Session" aria-label="Studio Session"
+            className="flex items-center justify-center gap-1.5 h-8 md:h-9 w-8 md:w-auto md:px-3 rounded-lg border transition-colors"
+            style={{
+              borderColor: on ? ns : "var(--border)",
+              backgroundColor: on ? `${ns}22` : "transparent",
+            }}>
+            <Headphones size={15} style={{ color: ns }} />
+            <span className="hidden md:inline text-xs font-semibold whitespace-nowrap" style={{ color: ns }}>Studio Session</span>
+          </button>); })()}
+
           {/* Admin: who's online + security watch (opens the panel on the right) */}
           {isAdmin && <OnlineButton />}
 

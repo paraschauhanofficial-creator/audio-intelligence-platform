@@ -70,15 +70,6 @@ const CARDS: HomeCard[] = [
     active: true,
   },
   {
-    id: "studio",
-    title: "Studio Session",
-    subtitle: "Made in our studio",
-    description: "Send a scratch vocal and our producers and mixing engineer make your song — guide track, programming, mix and master, with 2 free revisions. Follow every stage here.",
-    color: "#A3E635",
-    href: "/projects/sessions",
-    active: true,                     // every plan · charged separately
-  },
-  {
     id: "vocal",
     title: "Vocal Surgeon",
     subtitle: "Timing & Pitch",
@@ -107,6 +98,15 @@ const CARDS: HomeCard[] = [
     href: "/projects/daw",
     active: true,
     pro: true,
+  },
+  {
+    id: "studio",
+    title: "Studio Session",
+    subtitle: "Made in our studio",
+    description: "Send a scratch vocal and our producers and mixing engineer make your song — guide track, programming, mix and master, with 2 free revisions. Follow every stage here.",
+    color: "#A3E635",
+    href: "/projects/sessions",
+    active: true,                     // every plan · charged separately
   },
 ];
 
