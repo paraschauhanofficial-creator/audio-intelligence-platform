@@ -14,6 +14,7 @@
 
 import { NextResponse } from "next/server";
 import { adminClient, ownsPath } from "@/lib/delete-user";
+import { logEvent } from "@/lib/security-log";
 
 const BUCKETS = ["project-files", "audio-files"];
 
@@ -35,7 +36,10 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     .single();
 
   if (projErr || !project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
-  if (project.user_id !== userId) return NextResponse.json({ error: "You can only delete your own projects" }, { status: 403 });
+  if (project.user_id !== userId) {
+    void logEvent(req, { kind: "foreign_project", severity: "high", userId, email: userData.user.email, path: `/api/projects/${id}`, detail: { project: id, action: "delete" } });
+    return NextResponse.json({ error: "You can only delete your own projects" }, { status: 403 });
+  }
 
   // 1. Every file path recorded for this project
   const [{ data: files }, { data: stems }] = await Promise.all([

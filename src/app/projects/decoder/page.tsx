@@ -316,15 +316,13 @@ function DecoderInner() {
   const searchParams = useSearchParams();
   const projectId = searchParams.get("project");
 
-  // Plan gate — same rule as Stems (the API enforces it too).
+  // DeMixer is open to every signed-in user (all plans). It runs in the browser, so it
+  // costs no server time; uploads still count toward each plan's storage and egress.
   const [userId, setUserId] = useState<string | null>(null);
   useEffect(() => {
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { router.push("/login"); return; }
-      const { data: profile } = await supabase.from("profiles").select("plan, role").eq("id", user.id).single();
-      const unrestricted = profile?.role === "admin" || profile?.role === "super_user";
-      if (!unrestricted && (profile?.plan ?? "free") === "free") { router.push("/projects/upgrade"); return; }
       setUserId(user.id);
     })();
   }, [router]);

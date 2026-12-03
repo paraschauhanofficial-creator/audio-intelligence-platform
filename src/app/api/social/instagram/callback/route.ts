@@ -1,13 +1,15 @@
 // GET /api/social/instagram/callback?code&state — Instagram sends the browser here after login.
 // code → short-lived token → 60-day token (renewed automatically), stored server-side.
 import { NextResponse } from "next/server";
-import { verifyState, saveAccount, igProfile } from "@/lib/social/server";
+import { logEvent } from "@/lib/security-log";
+import { verifyState, isForgedState, saveAccount, igProfile } from "@/lib/social/server";
 
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const st = verifyState<{ uid: string; origin: string }>(sp.get("state") ?? "");
   const origin = st?.origin ?? new URL(req.url).origin;
   const back = (q: string) => NextResponse.redirect(`${origin}/projects/grow?${q}#publish`);
+  if (!st && isForgedState(sp.get("state") ?? "")) void logEvent(req, { kind: "bad_oauth_state", severity: "medium", path: "/api/social/instagram/callback" });
   if (!st) return back("error=" + encodeURIComponent("The Instagram login expired. Try Connect again."));
   if (sp.get("error")) return back("error=" + encodeURIComponent(`Instagram: ${sp.get("error_description") ?? sp.get("error")}`));
 

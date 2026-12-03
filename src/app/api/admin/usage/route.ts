@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { EGRESS_BUDGET, STORAGE_BUDGET, planKeyForExport as planKeyFor } from "@/lib/usageTracking";
+import { logAdminProbe } from "@/lib/security-log";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -27,7 +28,7 @@ async function verifyAdmin(req: Request) {
 
 export async function GET(req: Request) {
   const caller = await verifyAdmin(req);
-  if (!caller) return Response.json({ error: "Unauthorized" }, { status: 403 });
+  if (!caller) { void logAdminProbe(req, "/api/admin/usage"); return Response.json({ error: "Unauthorized" }, { status: 403 }); }
 
   const { data: profiles } = await supabaseAdmin
     .from("profiles")

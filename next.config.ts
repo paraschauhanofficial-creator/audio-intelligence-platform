@@ -4,6 +4,8 @@ const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
   poweredByHeader: false, // don't advertise the framework
+  // never ship readable source to browsers (only minified bundles); keep this false
+  productionBrowserSourceMaps: false,
 
   // Decoder + Vocal Surgeon (which runs the same stem engine on the reference
   // song): lets the in-browser stem engine use all CPU cores

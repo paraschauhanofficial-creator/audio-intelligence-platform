@@ -1,6 +1,7 @@
 // src/app/api/admin/update-role/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { logAdminProbe } from "@/lib/security-log";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -21,7 +22,7 @@ async function verifyAdmin(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const admin = await verifyAdmin(req);
-  if (!admin) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  if (!admin) { void logAdminProbe(req, "/api/admin/update-role"); return NextResponse.json({ error: "Unauthorized" }, { status: 403 }); }
 
   const { userId, role, plan } = await req.json();
   if (!userId) return NextResponse.json({ error: "userId is required" }, { status: 400 });

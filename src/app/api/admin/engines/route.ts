@@ -6,6 +6,7 @@
  */
 import { createClient } from "@supabase/supabase-js";
 import { ENGINES, ENGINE_IDS, type EngineId } from "@/lib/engines";
+import { logAdminProbe } from "@/lib/security-log";
 
 const supabaseAdmin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 
@@ -35,7 +36,7 @@ interface Run {
 const LIVE_MS = 45_000; // a run with no heartbeat for 45 s is treated as closed
 
 export async function GET(req: Request) {
-  if (!(await verifyAdmin(req))) return Response.json({ error: "Unauthorized" }, { status: 403 });
+  if (!(await verifyAdmin(req))) { void logAdminProbe(req, "/api/admin/engines"); return Response.json({ error: "Unauthorized" }, { status: 403 }); }
   const now = Date.now(), since = new Date(now - 24 * 3600_000).toISOString();
 
   // both queries at once — the dashboard polls every 5 s
@@ -115,7 +116,7 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  if (!(await verifyAdmin(req))) return Response.json({ error: "Unauthorized" }, { status: 403 });
+  if (!(await verifyAdmin(req))) { void logAdminProbe(req, "/api/admin/engines"); return Response.json({ error: "Unauthorized" }, { status: 403 }); }
   const { engine, capacity } = await req.json().catch(() => ({}));
   if (!ENGINE_IDS.includes(engine as EngineId) || !Number.isInteger(capacity) || capacity < 1 || capacity > 100000)
     return Response.json({ error: "engine and a whole-number capacity (1–100000) are required" }, { status: 400 });

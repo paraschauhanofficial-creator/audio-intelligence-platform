@@ -13,6 +13,7 @@
 
 import crypto from "crypto";
 import { adminClient } from "@/lib/delete-user";
+import { logEvent } from "@/lib/security-log";
 import type { InstagramStats } from "@/lib/music/types";
 
 export const IG = "https://graph.instagram.com/v23.0";
@@ -30,8 +31,15 @@ export async function requireUser(req: Request): Promise<{ id: string; email?: s
   const token = req.headers.get("authorization")?.replace("Bearer ", "");
   if (!token || token.length > 4096) return Response.json({ error: "Not signed in" }, { status: 401 });
   const { data, error } = await adminClient().auth.getUser(token);
-  if (error || !data.user) return Response.json({ error: "Session expired — sign in again" }, { status: 401 });
-  if (limited(data.user.id)) return Response.json({ error: "Too many requests — wait a minute and try again" }, { status: 429 });
+  if (error || !data.user) {
+    // an expired session is normal; a malformed one is someone hand-crafting tokens
+    if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) void logEvent(req, { kind: "invalid_session", severity: "medium", path: new URL(req.url).pathname, throttleMs: 10 * 60_000 });
+    return Response.json({ error: "Session expired — sign in again" }, { status: 401 });
+  }
+  if (limited(data.user.id)) {
+    void logEvent(req, { kind: "rate_limited", severity: "medium", userId: data.user.id, email: data.user.email, path: new URL(req.url).pathname, throttleMs: 5 * 60_000 });
+    return Response.json({ error: "Too many requests — wait a minute and try again" }, { status: 429 });
+  }
   return { id: data.user.id, email: data.user.email };
 }
 
@@ -96,6 +104,15 @@ export function verifyState<T = Record<string, unknown>>(state: string): T | nul
     const p = JSON.parse(Buffer.from(body, "base64url").toString());
     return typeof p.exp === "number" && p.exp > Date.now() ? (p as T) : null;
   } catch { return null; }
+}
+
+/** True when a sign-in state was signed by someone else (forged or edited), not merely expired. */
+export function isForgedState(state: string): boolean {
+  if (!state) return false;
+  const [body, sig] = state.split(".");
+  if (!body || !sig) return true;
+  const want = crypto.createHmac("sha256", secret()).update(body).digest("base64url");
+  return want.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(sig));
 }
 
 // ── Google / YouTube ───────────────────────────────────────────────────────

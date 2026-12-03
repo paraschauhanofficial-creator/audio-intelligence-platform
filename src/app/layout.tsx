@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Space_Grotesk, Manrope } from "next/font/google";
 import "./globals.css";
+import SessionWatch from "@/components/admin/SessionWatch";
 
 const headingFont = Space_Grotesk({
   subsets: ["latin"],
@@ -55,6 +56,8 @@ export default function RootLayout({
         className={`${headingFont.variable} ${bodyFont.variable} antialiased`}
       >
         {children}
+        {/* signed-in heartbeat (who's online) + admin pop-ups; renders nothing for other users */}
+        <SessionWatch />
       </body>
     </html>
   );

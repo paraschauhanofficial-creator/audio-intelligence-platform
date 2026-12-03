@@ -1,6 +1,7 @@
 // src/app/api/admin/reset-password/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { logAdminProbe } from "@/lib/security-log";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -21,7 +22,7 @@ async function verifyAdmin(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const admin = await verifyAdmin(req);
-  if (!admin) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  if (!admin) { void logAdminProbe(req, "/api/admin/reset-password"); return NextResponse.json({ error: "Unauthorized" }, { status: 403 }); }
 
   const { email } = await req.json();
   if (!email) return NextResponse.json({ error: "Email is required" }, { status: 400 });

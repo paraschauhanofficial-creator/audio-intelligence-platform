@@ -1,13 +1,15 @@
 // GET /api/social/google/callback?code&state — Google sends the browser here after consent.
 // Exchanges the code, reads the channel, stores the tokens server-side, then returns to Publish.
 import { NextResponse } from "next/server";
-import { verifyState, saveAccount, googleRedirect } from "@/lib/social/server";
+import { logEvent } from "@/lib/security-log";
+import { verifyState, isForgedState, saveAccount, googleRedirect } from "@/lib/social/server";
 
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const st = verifyState<{ uid: string; origin: string }>(sp.get("state") ?? "");
   const origin = st?.origin ?? new URL(req.url).origin;
   const back = (q: string) => NextResponse.redirect(`${origin}/projects/grow?${q}#publish`);
+  if (!st && isForgedState(sp.get("state") ?? "")) void logEvent(req, { kind: "bad_oauth_state", severity: "medium", path: "/api/social/google/callback" });
   if (!st) return back("error=" + encodeURIComponent("The sign-in link expired. Try Connect YouTube again."));
   if (sp.get("error")) return back("error=" + encodeURIComponent(`Google: ${sp.get("error")}`));
 

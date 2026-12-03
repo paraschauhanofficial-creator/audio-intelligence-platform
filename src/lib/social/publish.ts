@@ -11,6 +11,7 @@
 // URL (Instagram downloads it once = the only egress) and delete the file once it's live.
 
 import { adminClient, ownsPath } from "@/lib/delete-user";
+import { logEvent } from "@/lib/security-log";
 import { igToken, igPost, igFetch } from "./server";
 import type { ScheduledPost, TargetResult, PostStatus } from "@/lib/music/types";
 
@@ -89,8 +90,10 @@ async function publishInstagram(post: ScheduledPost, prev?: TargetResult): Promi
   if (!container) {
     if (!post.media_path) throw new Error("The media file is missing — create the post again");
     // The row is written by the browser: only ever share a file from this user's own publish folder
-    if (!ownsPath(post.user_id, post.media_path) || !post.media_path.startsWith(`${post.user_id}/publish/`))
+    if (!ownsPath(post.user_id, post.media_path) || !post.media_path.startsWith(`${post.user_id}/publish/`)) {
+      void logEvent(null, { kind: "foreign_file", severity: "high", userId: post.user_id, path: "/api/social/run", detail: { post: post.id, file: String(post.media_path).slice(0, 200) } });
       throw new Error("This post's media file isn't in your upload folder — create the post again");
+    }
     const { data: signed, error } = await adminClient().storage.from(BUCKET).createSignedUrl(post.media_path, 3600);
     if (error || !signed?.signedUrl) throw new Error(`Couldn't share the file with Instagram: ${error?.message ?? "no URL"}`);
     const url = signed.signedUrl;

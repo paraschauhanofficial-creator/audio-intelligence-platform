@@ -57,8 +57,7 @@ const CARDS: HomeCard[] = [
     description: "Drop in any finished song and split it into vocals, drums, bass, guitar, piano and more — play, download and keep every stem.",
     color: "#F0A500",
     href: "/projects/decoder",
-    active: true,
-    pro: true,
+    active: true,                     // free for every plan
   },
   {
     id: "compare",

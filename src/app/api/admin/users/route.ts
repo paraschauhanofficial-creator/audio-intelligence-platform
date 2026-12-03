@@ -1,6 +1,7 @@
 // src/app/api/admin/users/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { logAdminProbe } from "@/lib/security-log";
 
 // Service role client — server-only, never expose to frontend
 const supabaseAdmin = createClient(
@@ -26,7 +27,7 @@ async function verifyAdmin(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   const admin = await verifyAdmin(req);
-  if (!admin) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+  if (!admin) { void logAdminProbe(req, "/api/admin/users"); return NextResponse.json({ error: "Unauthorized" }, { status: 403 }); }
 
   const { data: profiles, error } = await supabaseAdmin
     .from("profiles")

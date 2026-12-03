@@ -3,10 +3,12 @@
 
 import { NextResponse } from "next/server";
 import { adminClient, deleteUserCompletely } from "@/lib/delete-user";
+import { logAdminProbe } from "@/lib/security-log";
 
 export async function POST(request: Request) {
   const token = request.headers.get("authorization")?.replace("Bearer ", "");
   if (!token) {
+    void logAdminProbe(request, "/api/admin/delete-user");
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
@@ -24,6 +26,7 @@ export async function POST(request: Request) {
     .single();
 
   if (callerProfile?.role !== "admin") {
+    void logAdminProbe(request, "/api/admin/delete-user");
     return NextResponse.json({ error: "Not authorized" }, { status: 403 });
   }
 

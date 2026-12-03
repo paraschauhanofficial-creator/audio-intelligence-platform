@@ -10,6 +10,7 @@ function sameSecret(a: string, b: string) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 import { requireUser } from "@/lib/social/server";
+import { logEvent } from "@/lib/security-log";
 import { runDuePosts } from "@/lib/social/publish";
 
 export const maxDuration = 60;
@@ -19,6 +20,7 @@ export async function POST(req: Request) {
   let userId: string | null = null;
   if (cron && process.env.CRON_SECRET && process.env.CRON_SECRET.length >= 16 && sameSecret(cron, process.env.CRON_SECRET)) userId = null;
   else {
+    if (cron) void logEvent(req, { kind: "cron_guess", severity: "medium", path: "/api/social/run" }); // someone guessing the scheduler secret
     const u = await requireUser(req);
     if (u instanceof Response) return u;
     userId = u.id;
