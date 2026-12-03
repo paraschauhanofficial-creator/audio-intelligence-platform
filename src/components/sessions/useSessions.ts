@@ -13,7 +13,7 @@ export interface SessionsData {
   setupRequired?: boolean;
 }
 
-export function useSessions(scope: "mine" | "all" | "auto") {
+export function useSessions(scope: "mine" | "all" | "auto" | "archived") {
   const [data, setData] = useState<SessionsData | null>(null);
   const [err, setErr] = useState("");
   const scopeRef = useRef(scope);
@@ -22,6 +22,7 @@ export function useSessions(scope: "mine" | "all" | "auto") {
       let d = await api<SessionsData>("/api/sessions");
       // the admin's Studio Session shows every artist's sessions
       if ((scopeRef.current === "all" || scopeRef.current === "auto") && d.me.admin) d = await api<SessionsData>("/api/sessions?scope=all");
+      else if (scopeRef.current === "archived" && d.me.admin) d = await api<SessionsData>("/api/sessions?scope=archived");
       setData(d); setErr("");
     } catch (e) { setErr((e as Error).message); }
   }, []);

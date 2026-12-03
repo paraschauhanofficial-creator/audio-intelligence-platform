@@ -17,7 +17,7 @@ import {
   type Session, type Availability,
 } from "@/lib/studioSessions";
 
-const SESSION_COLS = "id,code,user_id,title,genre,bpm,song_key,brief,reference_url,status,stage,stage_started_at,start_at,due_at,paused_days,revisions_used,delivered_at,created_at,updated_at,payment";
+const SESSION_COLS = "id,code,user_id,title,genre,bpm,song_key,brief,reference_url,status,stage,stage_started_at,start_at,due_at,paused_days,revisions_used,delivered_at,created_at,updated_at,payment,archived_at,archived_status,archive_name,user_closed_at";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const str = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
 const httpsUrl = (v: unknown) => { const s = str(v, 1000); try { const u = new URL(s); return u.protocol === "https:" ? u.toString() : null; } catch { return null; } };
@@ -70,15 +70,16 @@ function dueFor(start: string, blocked: Map<string, string>) {
   return d;
 }
 
-async function loadSessions(db: Db, q: { userId?: string; all?: boolean }): Promise<Session[]> {
-  let sq = db.from("studio_sessions").select(SESSION_COLS).order("created_at", { ascending: false }).limit(q.all ? 300 : 50);
-  if (!q.all) sq = sq.eq("user_id", q.userId);
+async function loadSessions(db: Db, q: { userId?: string; all?: boolean; archived?: boolean }): Promise<Session[]> {
+  let sq = db.from("studio_sessions").select(SESSION_COLS).order(q.archived ? "archived_at" : "created_at", { ascending: false }).limit(q.all ? 300 : 50);
+  if (!q.all) sq = sq.eq("user_id", q.userId).is("user_closed_at", null).neq("status", "archived");   // artists: closed / archived ones disappear
+  else sq = q.archived ? sq.eq("status", "archived") : sq.neq("status", "archived");
   const { data: sessions, error } = await sq;
   if (error) throw new Error(error.message);
   const ids = (sessions ?? []).map((s: { id: string }) => s.id);
   if (!ids.length) return [];
   const [{ data: files }, { data: notes }] = await Promise.all([
-    db.from("studio_session_files").select("id,session_id,from_studio,stage,name,path,url,size,created_at").in("session_id", ids).order("created_at", { ascending: true }),
+    db.from("studio_session_files").select("id,session_id,from_studio,stage,name,path,url,size,created_at,archived,sha256").in("session_id", ids).order("created_at", { ascending: true }),
     db.from("studio_session_notes").select("id,session_id,from_studio,body,created_at").in("session_id", ids).order("created_at", { ascending: true }).limit(2000),
   ]);
   let artists: Record<string, Session["artist"]> = {};
@@ -103,12 +104,13 @@ export async function GET(req: Request) {
   if (u instanceof Response) return u;
   const db = adminClient();
   const me = await roleOf(db, u.id);
-  const wantAll = new URL(req.url).searchParams.get("scope") === "all";
+  const scope = new URL(req.url).searchParams.get("scope");
+  const wantAll = scope === "all" || scope === "archived";
   const admin = me.role === "admin";
-  if (wantAll && !admin) { void logAdminProbe(req, "/api/sessions?scope=all"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+  if (wantAll && !admin) { void logAdminProbe(req, `/api/sessions?scope=${scope}`); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
   try {
     const [sessions, avail, blocks] = await Promise.all([
-      loadSessions(db, wantAll ? { all: true } : { userId: u.id }),
+      loadSessions(db, wantAll ? { all: true, archived: scope === "archived" } : { userId: u.id }),
       availability(db, wantAll),
       wantAll ? db.from("studio_blocks").select("day, reason").gte("day", addDays(today(), -1)).order("day").limit(200).then((r: { data: unknown }) => r.data ?? []) : Promise.resolve([]),
     ]);
@@ -170,13 +172,15 @@ export async function POST(req: Request) {
   if (se || !s) return fail("Session not found", 404);
   const owner = s.user_id === u.id;
   if (!owner && !admin) { void logAdminProbe(req, `/api/sessions:${action}:foreign`); return fail("Not your session", 403); }
+  if (!admin && (s.status === "archived" || s.user_closed_at)) return fail("This session is closed", 404);
   const asStudio = admin && (b.asStudio === true || !owner);
   const st = stageOf(s.stage);
 
   if (action === "fileUrl") {
     const fid = str(b.fileId, 40);
-    const { data: f } = await db.from("studio_session_files").select("path, url, name").eq("id", fid).eq("session_id", id).maybeSingle();
+    const { data: f } = await db.from("studio_session_files").select("path, url, name, archived").eq("id", fid).eq("session_id", id).maybeSingle();
     if (!f) return fail("File not found", 404);
+    if (f.archived) return fail("This file is archived — it's in the backup ZIP", 410);
     if (f.url) return NextResponse.json({ url: f.url, link: true });
     const { data: sig, error } = await db.storage.from("project-files").createSignedUrl(f.path, 900, { download: b.download === true ? f.name : undefined });
     return error ? fail(error.message, 500) : NextResponse.json({ url: sig.signedUrl });
@@ -224,6 +228,54 @@ export async function POST(req: Request) {
     if (error) return fail(error.message, 500);
     if (v === "paid") await notify(db, [s.user_id], `${s.title}: payment received`, `Thank you — ${s.code} is confirmed.`);
     return NextResponse.json({ ok: true });
+  }
+
+  // ── the artist saved their files and closes the finished project (it disappears for them) ──
+  if (action === "close") {
+    if (!owner) return fail("Only the artist can close their project");
+    if (s.status !== "delivered" && s.status !== "cancelled") return fail("You can close the project once the final master is delivered");
+    const { error } = await db.from("studio_sessions").update({ user_closed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) return fail(error.message, 500);
+    await notify(db, await adminIds(db), `${s.title}: artist closed the project`, `${me.name || me.email || "The artist"} saved their files and closed ${s.code}. You can archive it now.`);
+    return NextResponse.json({ ok: true });
+  }
+
+  // ── archive: the studio downloaded the backup ZIP; remove the files from storage ──
+  if (action === "archive") {
+    if (!admin) return adminOnly();
+    if (s.status === "archived") return fail("Already archived");
+    const hashes = (b.hashes && typeof b.hashes === "object" ? b.hashes : {}) as Record<string, unknown>;
+    const { data: files } = await db.from("studio_session_files").select("id, path, archived").eq("session_id", id);
+    const stored = (files ?? []).filter((f: { path: string | null; archived: boolean }) => f.path && !f.archived);
+    const missing = stored.filter((f: { id: string }) => !/^[0-9a-f]{64}$/.test(String(hashes[f.id] ?? "")));
+    if (missing.length) return fail(`The backup is missing ${missing.length} file(s) — download the ZIP again before archiving`);
+    for (const f of stored) await db.from("studio_session_files").update({ archived: true, sha256: String(hashes[f.id]) }).eq("id", f.id);
+    if (stored.length) {
+      const paths = stored.map((f: { path: string }) => f.path);
+      for (let i = 0; i < paths.length; i += 100) await db.storage.from("project-files").remove(paths.slice(i, i + 100));
+    }
+    const { error } = await db.from("studio_sessions").update({
+      status: "archived", archived_status: s.status, archived_at: new Date().toISOString(), archive_name: str(b.zipName, 160) || null, updated_at: new Date().toISOString(),
+    }).eq("id", id);
+    return error ? fail(error.message, 500) : NextResponse.json({ ok: true, removed: stored.length });
+  }
+
+  // ── unarchive, file by file: the admin's browser re-uploads a file from the backup; we check its fingerprint ──
+  if (action === "restoreFile") {
+    if (!admin) return adminOnly();
+    const fid = str(b.fileId, 40), sha = str(b.sha256, 64);
+    const { data: f } = await db.from("studio_session_files").select("id, path, archived, sha256").eq("id", fid).eq("session_id", id).maybeSingle();
+    if (!f || !f.archived) return fail("Nothing to restore for that file");
+    if (!f.sha256 || f.sha256 !== sha) return fail("That isn't the same file that was archived");
+    const { error } = await db.from("studio_session_files").update({ archived: false }).eq("id", fid);
+    return error ? fail(error.message, 500) : NextResponse.json({ ok: true });
+  }
+  if (action === "unarchive") {
+    if (!admin) return adminOnly();
+    if (s.status !== "archived") return fail("This session isn't archived");
+    const back = ["active", "delivered", "cancelled"].includes(String(s.archived_status)) ? s.archived_status : "delivered";
+    const { error } = await db.from("studio_sessions").update({ status: back, archived_at: null, updated_at: new Date().toISOString() }).eq("id", id);
+    return error ? fail(error.message, 500) : NextResponse.json({ ok: true, status: back });
   }
 
   if (action === "cancel") {

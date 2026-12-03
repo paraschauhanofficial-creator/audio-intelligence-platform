@@ -2,7 +2,7 @@
 -- NOKASHI Sessions (Studio Session / Studio Session Admin). Run once in Supabase → SQL Editor.
 -- Safe to run again. Changes no existing data.
 --
--- 1) Session tables. Row level security ON: an artist can read only their own sessions,
+-- 1) Session tables (+ archive columns). Row level security ON: an artist can read only their own sessions,
 --    files and notes; every write goes through the server (/api/sessions), which checks
 --    ownership and the admin role. Admins see everything through the server.
 -- 2) Storage: the old rules let ANY signed-in user read, upload or delete ANY file in the
@@ -22,7 +22,7 @@ create table if not exists public.studio_sessions (
   song_key         text,
   brief            text check (char_length(brief) <= 4000),
   reference_url    text,
-  status           text not null default 'active' check (status in ('active', 'delivered', 'cancelled')),
+  status           text not null default 'active' check (status in ('active', 'delivered', 'cancelled', 'archived')),
   stage            smallint not null default 1 check (stage between 1 and 9),
   stage_started_at timestamptz not null default now(),
   start_at         date not null default current_date,
@@ -35,6 +35,13 @@ create table if not exists public.studio_sessions (
   updated_at       timestamptz not null default now()
 );
 alter table public.studio_sessions add column if not exists payment text not null default 'pending';
+-- archive: the studio downloads a ZIP backup, the files are removed from storage, the session moves to Archive
+alter table public.studio_sessions add column if not exists archived_at     timestamptz;
+alter table public.studio_sessions add column if not exists archived_status text;          -- status to return to on unarchive
+alter table public.studio_sessions add column if not exists archive_name    text;          -- the backup ZIP's file name
+alter table public.studio_sessions add column if not exists user_closed_at  timestamptz;   -- the artist saved their files and closed it
+alter table public.studio_sessions drop constraint if exists studio_sessions_status_check;
+alter table public.studio_sessions add constraint studio_sessions_status_check check (status in ('active', 'delivered', 'cancelled', 'archived'));
 create index if not exists studio_sessions_user on public.studio_sessions (user_id, created_at desc);
 create index if not exists studio_sessions_active on public.studio_sessions (status, start_at, due_at);
 
@@ -50,6 +57,8 @@ create table if not exists public.studio_session_files (
   created_at  timestamptz not null default now(),
   check (path is not null or url is not null)
 );
+alter table public.studio_session_files add column if not exists archived boolean not null default false;  -- in the backup ZIP, removed from storage
+alter table public.studio_session_files add column if not exists sha256   text;                            -- fingerprint to recognise it on unarchive
 create index if not exists studio_session_files_session on public.studio_session_files (session_id, created_at);
 
 create table if not exists public.studio_session_notes (

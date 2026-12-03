@@ -3,11 +3,12 @@
 // upload / link, revisions, notes, stage actions) and the "book a session" form.
 // `controls` = the Studio Session Admin view (mark stages done, upload as the studio, nudge).
 import { useRef, useState } from "react";
-import { Check, Star, Upload, Link2, Download, Play, Pause, Loader2, Send, BellRing, CheckCircle2, X, Music2, FileText, CalendarDays } from "lucide-react";
+import { Check, Star, Upload, Link2, Download, Play, Pause, Loader2, Send, BellRing, CheckCircle2, X, Music2, FileText, CalendarDays, Archive as ArchiveIcon } from "lucide-react";
+import { ArchiveDialog, FinishCard } from "./Archive";
 import { supabase } from "@/lib/supabase";
 import { api } from "@/lib/music/client";
 import {
-  STAGES, FREE_REVISIONS, MAX_FILE_MB, SESSION_DAYS, PAYMENT_LABEL, stageOf, progressOf, stageDates, waitingOn, fmtDay,
+  STAGES, FREE_REVISIONS, MAX_FILE_MB, SESSION_DAYS, PAYMENT_LABEL, stageOf, progressOf, stageDates, waitingOn, fmtDay, fmtSize,
   type Session, type SessionFile, type Availability,
 } from "@/lib/studioSessions";
 
@@ -17,7 +18,7 @@ export const ARTIST = "#00B7FF";
 export const sessionsCss = `.ns-root{--ns:#A3E635;--ns-soft:rgba(163,230,53,.12);--ns-ink:#10200a}
 .theme-light .ns-root{--ns:#4d7c0f;--ns-soft:rgba(101,163,13,.14);--ns-ink:#fff}`;
 
-export const fmtSize = (b: number | null) => (b == null ? "" : b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
+export { fmtSize };
 const when = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 
 export function Pill({ children, color }: { children: React.ReactNode; color: string }) {
@@ -30,6 +31,7 @@ export function StatusPill({ s }: { s: Session }) {
   const p = progressOf(s), w = waitingOn(s);
   if (s.status === "delivered") return <Pill color="#22C55E">Delivered</Pill>;
   if (s.status === "cancelled") return <Pill color="#6B7280">Cancelled</Pill>;
+  if (s.status === "archived") return <Pill color="#9ab3ae">Archived</Pill>;
   if (p.notStarted) return <Pill color="#F0A500">Starts {fmtDay(s.start_at, { day: "numeric", month: "short" })}</Pill>;
   if (p.late) return <Pill color="#EF4444">Overdue</Pill>;
   return w === "artist" ? <Pill color={ARTIST}>Artist&apos;s turn</Pill> : <Pill color={NS}>In production</Pill>;
@@ -69,7 +71,7 @@ export function Timeline({ s }: { s: Session }) {
 
 function FileRow({ f, s, onPlay, playing }: { f: SessionFile; s: Session; onPlay: (f: SessionFile) => void; playing: boolean }) {
   const [busy, setBusy] = useState(false);
-  const audio = /\.(wav|mp3|m4a|aac|flac|ogg|aif|aiff)$/i.test(f.name) && !!f.path;
+  const audio = /\.(wav|mp3|m4a|aac|flac|ogg|aif|aiff)$/i.test(f.name) && !!f.path && !f.archived;
   const download = async () => {
     setBusy(true);
     try {
@@ -86,10 +88,11 @@ function FileRow({ f, s, onPlay, playing }: { f: SessionFile; s: Session; onPlay
         <p className="text-[13px] font-semibold truncate">{f.name}</p>
         <p className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>Stage {f.stage} · {stageOf(f.stage).title}{f.size ? ` · ${fmtSize(f.size)}` : ""}{f.url ? " · link" : ""} · {when(f.created_at)}</p>
       </div>
+      {f.archived && <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full" style={{ color: "#9ab3ae", background: "rgba(154,179,174,.14)" }} title="In the backup ZIP — restore it from Archive">Archived</span>}
       {audio && <button onClick={() => onPlay(f)} className="h-8 px-2.5 rounded-md border text-[12px] font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause size={13} /> : <Play size={13} />}<span className="hidden sm:inline">{playing ? "Pause" : "Play"}</span></button>}
-      <button onClick={download} disabled={busy} className="h-8 px-2.5 rounded-md border text-[12px] font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }} aria-label={f.url ? "Open link" : "Download"}>
+      {!f.archived && <button onClick={download} disabled={busy} className="h-8 px-2.5 rounded-md border text-[12px] font-semibold flex items-center gap-1" style={{ borderColor: "var(--border)" }} aria-label={f.url ? "Open link" : "Download"}>
         {busy ? <Loader2 size={13} className="animate-spin" /> : f.url ? <Link2 size={13} /> : <Download size={13} />}<span className="hidden sm:inline">{f.url ? "Open" : "Download"}</span>
-      </button>
+      </button>}
     </div>
   );
 }
@@ -141,7 +144,8 @@ function Uploader({ s, stage, asStudio, onDone }: { s: Session; stage: number; a
   );
 }
 
-export function SessionDetail({ s, controls, viewerId, onChanged }: { s: Session; controls: boolean; viewerId: string | null; onChanged: () => void }) {
+export function SessionDetail({ s, controls, viewerId, onChanged, onGone }: { s: Session; controls: boolean; viewerId: string | null; onChanged: () => void; onGone?: () => void }) {
+  const [archiving, setArchiving] = useState(false);
   const p = progressOf(s), st = stageOf(s.stage), owner = s.user_id === viewerId;
   const artistTurn = s.status === "active" && st.who === "artist";
   const canAct = controls || (owner && artistTurn);
@@ -194,6 +198,11 @@ export function SessionDetail({ s, controls, viewerId, onChanged }: { s: Session
               {s.paused_days > 0 && ` · deadline moved ${s.paused_days} day${s.paused_days > 1 ? "s" : ""} (waiting on artist)`}
             </p>
           </div>
+          {controls && s.status !== "archived" && (
+            <button onClick={() => setArchiving(true)} className="h-9 px-3 rounded-md border text-[12.5px] font-semibold flex items-center gap-1.5 self-start" style={{ borderColor: "var(--border)" }} title="Download a ZIP backup, then archive">
+              <ArchiveIcon size={14} />Archive
+            </button>
+          )}
           <div className="ml-auto text-right">
             <p className="text-2xl font-extrabold">{s.status === "delivered" ? "100" : p.pct}%</p>
             <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>{s.status === "active" ? (p.notStarted ? `starts in ${-daysUntil(s.start_at)} days` : `Day ${p.day} of ${SESSION_DAYS} · ${p.late ? `${-p.left} days late` : `${p.left} days left`}`) : s.status}</p>
@@ -202,6 +211,8 @@ export function SessionDetail({ s, controls, viewerId, onChanged }: { s: Session
         <div className="mt-3"><Bar pct={s.status === "delivered" ? 100 : p.pct} h={10} /></div>
         <Timeline s={s} />
       </section>
+      {archiving && <ArchiveDialog s={s} onClose={() => setArchiving(false)} onArchived={() => { setArchiving(false); (onGone ?? onChanged)(); }} />}
+      {!controls && owner && (s.status === "delivered" || s.status === "cancelled") && <FinishCard s={s} onClosed={() => (onGone ?? onChanged)()} />}
 
       <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-4 items-start">
         {/* files */}

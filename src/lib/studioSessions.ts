@@ -42,14 +42,16 @@ export const stageOf = (n: number) => STAGES[Math.min(Math.max(n, 1), STAGES.len
 export interface SessionFile {
   id: string; session_id: string; from_studio: boolean; stage: number; name: string;
   path: string | null; url: string | null; size: number | null; created_at: string;
+  archived?: boolean; sha256?: string | null;      // archived = in the backup ZIP, removed from storage
 }
 export interface SessionNote { id: string; session_id: string; from_studio: boolean; body: string; created_at: string; author?: string | null }
 export interface Session {
   id: string; code: string; user_id: string; title: string; genre: string | null; bpm: number | null; song_key: string | null;
-  brief: string | null; reference_url: string | null; status: "active" | "delivered" | "cancelled";
+  brief: string | null; reference_url: string | null; status: "active" | "delivered" | "cancelled" | "archived";
   stage: number; stage_started_at: string; start_at: string; due_at: string; paused_days: number; revisions_used: number;
   delivered_at: string | null; created_at: string; updated_at: string;
   payment: "pending" | "paid" | "waived";       // charged separately from the plan, set by the admin
+  archived_at?: string | null; archived_status?: string | null; archive_name?: string | null; user_closed_at?: string | null;
   files: SessionFile[]; notes: SessionNote[];
   artist?: { name: string; email: string | null; plan: string | null; role: string | null };   // admin view only
 }
@@ -82,3 +84,7 @@ export function stageDates(s: Pick<Session, "start_at" | "paused_days" | "due_at
 
 /** Who the session is waiting on right now. */
 export const waitingOn = (s: Pick<Session, "stage" | "status">): Who | null => (s.status === "active" ? stageOf(s.stage).who : null);
+
+/** Safe file name for downloads / backups. */
+export const safeName = (s: string) => s.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 100) || "file";
+export const fmtSize = (b: number | null | undefined) => (b == null ? "" : b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);

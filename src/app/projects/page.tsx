@@ -6,10 +6,10 @@ import { useEffect, useState, useRef } from "react";
 import AudioBackground from "@/components/AudioBackground";
 import Navbar from "@/components/Navbar";
 import { supabase } from "@/lib/supabase";
-import { Lock, Crown, Sparkles, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, ArrowRight, type LucideIcon } from "lucide-react";
+import { Lock, Crown, Sparkles, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, ArrowRight, Headphones, type LucideIcon } from "lucide-react";
 
 const CARD_ICONS: Record<string, LucideIcon> = {
-  ai: Sparkles, producer: SlidersHorizontal, decoder: AudioWaveform, compare: Stethoscope, vocal: MicVocal, instruments: Piano, daw: SlidersVertical,
+  ai: Sparkles, producer: SlidersHorizontal, decoder: AudioWaveform, compare: Stethoscope, vocal: MicVocal, instruments: Piano, daw: SlidersVertical, studio: Headphones,
 };
 const CARD_TAGS: Record<string, string[]> = {
   ai: ["Auto mix", "Auto master", "−14 LUFS"],
@@ -19,6 +19,7 @@ const CARD_TAGS: Record<string, string[]> = {
   vocal: ["Timing", "Pitch", "A/B"],
   instruments: ["Piano", "Guitar", "Tabla"],
   daw: ["Faders", "Comp + EQ", "LUFS meter"],
+  studio: ["15 days", "2 revisions", "Mixed in studio"],
 };
 import { Swiper, SwiperSlide } from "swiper/react";
 import { EffectCoverflow, Navigation, Pagination } from "swiper/modules";
@@ -67,6 +68,15 @@ const CARDS: HomeCard[] = [
     color: "#FF6B4A",
     href: "/projects/compare",
     active: true,
+  },
+  {
+    id: "studio",
+    title: "Studio Session",
+    subtitle: "Made in our studio",
+    description: "Send a scratch vocal and our producers and mixing engineer make your song — guide track, programming, mix and master, with 2 free revisions. Follow every stage here.",
+    color: "#A3E635",
+    href: "/projects/sessions",
+    active: true,                     // every plan · charged separately
   },
   {
     id: "vocal",

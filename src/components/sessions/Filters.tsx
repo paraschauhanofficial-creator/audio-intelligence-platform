@@ -44,12 +44,13 @@ export function Filters({ sessions, f, set }: { sessions: Session[]; f: SessionF
 }
 
 /** Studio Session ↔ Studio Session Admin switch (admins only). */
-export function SessionsTabs({ on }: { on: "session" | "admin" }) {
+export function SessionsTabs({ on }: { on: "session" | "admin" | "archive" }) {
   const tab = (active: boolean) => ({ color: active ? NS : "var(--text-muted)", borderColor: active ? `color-mix(in srgb, ${NS} 45%, transparent)` : "transparent", background: active ? "var(--ns-soft)" : "transparent" });
   return (
     <div role="tablist" aria-label="Studio Session views" className="inline-flex p-1 gap-1 rounded-xl border" style={{ borderColor: "var(--border)", background: "var(--surface)" }}>
       <Link role="tab" aria-selected={on === "session"} href="/projects/sessions" className="px-3.5 py-1.5 rounded-md text-[12.5px] font-semibold border" style={tab(on === "session")}>Studio Session</Link>
       <Link role="tab" aria-selected={on === "admin"} href="/projects/sessions/admin" className="px-3.5 py-1.5 rounded-md text-[12.5px] font-semibold border" style={tab(on === "admin")}>Studio Session Admin</Link>
+      <Link role="tab" aria-selected={on === "archive"} href="/projects/sessions/archive" className="px-3.5 py-1.5 rounded-md text-[12.5px] font-semibold border" style={tab(on === "archive")}>Archive</Link>
     </div>
   );
 }
