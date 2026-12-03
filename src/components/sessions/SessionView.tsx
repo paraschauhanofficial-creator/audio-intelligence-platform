@@ -144,7 +144,7 @@ function Uploader({ s, stage, asStudio, onDone }: { s: Session; stage: number; a
   );
 }
 
-export function SessionDetail({ s, controls, viewerId, onChanged, onGone }: { s: Session; controls: boolean; viewerId: string | null; onChanged: () => void; onGone?: () => void }) {
+export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, onGone }: { s: Session; controls: boolean; canArchive?: boolean; viewerId: string | null; onChanged: () => void; onGone?: () => void }) {
   const [archiving, setArchiving] = useState(false);
   const p = progressOf(s), st = stageOf(s.stage), owner = s.user_id === viewerId;
   const artistTurn = s.status === "active" && st.who === "artist";
@@ -198,7 +198,7 @@ export function SessionDetail({ s, controls, viewerId, onChanged, onGone }: { s:
               {s.paused_days > 0 && ` · deadline moved ${s.paused_days} day${s.paused_days > 1 ? "s" : ""} (waiting on artist)`}
             </p>
           </div>
-          {controls && s.status !== "archived" && (
+          {(controls || canArchive) && s.status !== "archived" && (
             <button onClick={() => setArchiving(true)} className="h-9 px-3 rounded-md border text-[12.5px] font-semibold flex items-center gap-1.5 self-start" style={{ borderColor: "var(--border)" }} title="Download a ZIP backup, then archive">
               <ArchiveIcon size={14} />Archive
             </button>

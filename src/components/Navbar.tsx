@@ -42,8 +42,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const [clearingAll, setClearingAll] = useState(false);
 
 
-  const [helpOpen, setHelpOpen] = useState(false);
-  const helpRef = useRef<HTMLDivElement>(null);
+  const [helpOpen, setHelpOpen] = useState(false); // "Help & support" section inside the profile menu
 
   const [isDarkMode, setIsDarkMode] = useState(true);
 
@@ -65,6 +64,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLDivElement>(null);
   const toggleMenu = () => setMenuOpen(v => !v);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, [menuOpen]);
 
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
@@ -163,13 +168,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) setDropdownOpen(false);
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) { setDropdownOpen(false); setHelpOpen(false); }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
-      if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
       const t = e.target as Node;
       if (!(menuRef.current?.contains(t) || menuBtnRef.current?.contains(t))) setMenuOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setMenuOpen(false); setDropdownOpen(false); } };
     document.addEventListener("pointerdown", handleClickOutside);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("pointerdown", handleClickOutside); document.removeEventListener("keydown", onKey); };
@@ -230,14 +234,23 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     {/* Fixed to the top of every page; the spacer below keeps the page content where it was.
         Its height is published as --nav-h so sticky bars (e.g. Mix Doctor Live tabs) sit just under it. */}
     <div ref={barRef} className="console-bar fixed top-0 inset-x-0 z-50" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
-      <div className="flex items-center justify-between px-4 md:px-8 py-3 md:py-4">
+      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 md:px-8 py-3 md:py-4">
 
-        {/* Logo */}
-        <div className="flex-shrink-0 cursor-pointer" onClick={() => router.push("/projects")}>
-          <span className="text-xs md:text-sm font-semibold tracking-[0.25em]"
-            style={{ color: "var(--text)" }}>
-            NOKASHI STUDIOS
-          </span>
+        {/* Menu (opens the side drawer) + logo */}
+        <div className="flex items-center gap-2 md:gap-4 min-w-0">
+          <div ref={menuBtnRef} className="flex-shrink-0">
+            <button onClick={toggleMenu} aria-expanded={menuOpen} aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
+              className={iconBtn}
+              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#9ab3ae" }}>
+              <Menu size={16} />
+            </button>
+          </div>
+          <div className="min-w-0 cursor-pointer" onClick={() => router.push("/projects")}>
+            <span className="block truncate text-[11px] sm:text-xs md:text-sm font-semibold tracking-[0.08em] min-[400px]:tracking-[0.16em] md:tracking-[0.25em]"
+              style={{ color: "var(--text)" }}>
+              NOKASHI STUDIOS
+            </span>
+          </div>
         </div>
 
         {/* Right side icons */}
@@ -340,47 +353,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             )}
           </div>
 
-          {/* Menu — hamburger, between the bell and help */}
-          <div ref={menuBtnRef}>
-            <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
-              className={iconBtn}
-              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#9ab3ae" }}>
-              {menuOpen ? <X size={16} /> : <Menu size={16} />}
-            </button>
-          </div>
-
-          {/* Help (in the menu on phones) */}
-          <div className="relative hidden md:block" ref={helpRef}>
-            <button onClick={() => setHelpOpen(v => !v)}
-              className={iconBtn} style={{ borderColor: "var(--border)" }}
-              aria-label="Help and support">
-              <HelpCircle size={15} className="text-zinc-400" />
-            </button>
-
-            {helpOpen && (
-              <div className={`${dropdownBase} md:w-56`} style={dropdownStyle}>
-                <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-                  <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">Help &amp; support</p>
-                </div>
-                {helpItems.map(({ href, label, Icon, divider }) => (
-                  <div key={href}>
-                    {divider && <div style={{ borderTop: "1px solid var(--border)" }} />}
-                    <button
-                      onClick={() => { setHelpOpen(false); router.push(href); }}
-                      className="w-full flex items-center gap-3 px-4 py-3 text-sm transition-colors"
-                      style={{ color: "var(--text)" }}
-                      onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
-                      onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
-                    >
-                      <Icon size={15} style={{ color: "var(--text-muted)" }} />
-                      {label}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
           {/* Avatar dropdown */}
           <div className="relative flex-shrink-0" ref={dropdownRef}>
             <button onClick={() => setDropdownOpen(v => !v)}
@@ -397,7 +369,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
             </button>
 
             {dropdownOpen && (
-              <div className={`${dropdownBase} md:w-52`} style={dropdownStyle}>
+              <div className={`${dropdownBase} md:w-60 overflow-y-auto`} style={{ ...dropdownStyle, maxHeight: "calc(100vh / var(--ui-zoom, 1) - 5rem)" }}>
                 <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>Signed in as</p>
                   <p className="text-sm truncate mt-0.5" style={{ color: "var(--text)" }}>{userEmail}</p>
@@ -432,6 +404,33 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                   </button>
                 )}
 
+                {/* Help & support (moved here from the bar) */}
+                <div style={{ borderTop: "1px solid var(--border)" }} />
+                <button onClick={() => setHelpOpen(v => !v)} aria-expanded={helpOpen}
+                  className="w-full flex items-center gap-3 px-4 py-3 text-sm transition-colors"
+                  style={{ color: "var(--text)" }}
+                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
+                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
+                  <HelpCircle size={15} style={{ color: "var(--text-muted)" }} />
+                  <span className="flex-1 text-left">Help &amp; support</span>
+                  <ChevronDown size={14} style={{ color: "var(--text-muted)", transform: helpOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
+                </button>
+                {helpOpen && (
+                  <div className="pb-1" style={{ backgroundColor: "rgba(128,128,128,0.06)" }}>
+                    {helpItems.map(({ href, label, Icon }) => (
+                      <button key={href}
+                        onClick={() => { setDropdownOpen(false); setHelpOpen(false); router.push(href); }}
+                        className="w-full flex items-center gap-3 pl-7 pr-4 py-2.5 text-[13px] transition-colors"
+                        style={{ color: "var(--text)" }}
+                        onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
+                        onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
+                        <Icon size={14} style={{ color: "var(--text-muted)" }} />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div style={{ borderTop: "1px solid var(--border)" }} />
 
                 <button onClick={handleLogout}
@@ -448,12 +447,23 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         </div>
       </div>
 
-      {/* Main menu */}
-      {menuOpen && (
-        <div ref={menuRef} id="nokashi-main-menu" role="menu"
-          className="fixed left-3 right-3 top-16 md:absolute md:left-auto md:right-8 md:top-full md:mt-2 md:w-80 rounded-xl overflow-hidden animate-fade-in z-50 flex flex-col"
-          style={{ ...dropdownStyle, maxHeight: "calc(100vh / var(--ui-zoom, 1) - 5rem)" }}>
-          <div className="overflow-y-auto py-1.5">
+    </div>
+
+    {/* Main menu — side drawer from the left (every screen size) */}
+    <div aria-hidden={!menuOpen} onClick={() => setMenuOpen(false)}
+      className="fixed inset-0 z-[60] transition-opacity duration-200"
+      style={{ backgroundColor: "rgba(0,0,0,.5)", opacity: menuOpen ? 1 : 0, pointerEvents: menuOpen ? "auto" : "none" }} />
+    <aside ref={menuRef} id="nokashi-main-menu" aria-label="Main menu" aria-hidden={!menuOpen} inert={!menuOpen}
+      className="fixed inset-y-0 left-0 z-[61] w-[86vw] max-w-[320px] flex flex-col transition-transform duration-200 ease-out"
+      style={{ backgroundColor: "var(--surface)", borderRight: "1px solid var(--border)", boxShadow: menuOpen ? "8px 0 32px var(--shadow)" : "none",
+        transform: menuOpen ? "translateX(0)" : "translateX(-105%)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+      <div className="flex items-center justify-between gap-3 px-4 flex-shrink-0" style={{ height: navH, borderBottom: "1px solid var(--border)" }}>
+        <span className="text-xs font-semibold tracking-[0.25em]" style={{ color: "var(--text)" }}>NOKASHI STUDIOS</span>
+        <button onClick={() => setMenuOpen(false)} aria-label="Close menu" className={iconBtn} style={{ borderColor: "var(--border)", color: "#9ab3ae" }}>
+          <X size={16} />
+        </button>
+      </div>
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-1.5">
             {menuSections.map((sct, si) => (
               <div key={si}>
                 {si >= 2 && <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />}
@@ -490,18 +500,6 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                 })}
               </div>
             ))}
-
-            {/* Phones: help lives here (the bar only keeps bell + profile) */}
-            <div className="md:hidden">
-              <div className="h-2 mt-1.5" style={{ borderTop: "1px solid var(--border)" }} />
-              <p className="px-4 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>Help</p>
-              {helpItems.slice(0, 3).concat(helpItems.filter(h => h.label === "Contact support")).map(({ href, label, Icon }) => (
-                <button key={href} role="menuitem" onClick={() => { setMenuOpen(false); router.push(href); }}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-left" style={{ color: "var(--text)" }}>
-                  <Icon size={16} style={{ color: "var(--text-muted)" }} className="flex-shrink-0" />{label}
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Appearance — dark / light switch */}
@@ -523,9 +521,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
               })}
             </div>
           </div>
-        </div>
-      )}
-    </div>
+    </aside>
     <div aria-hidden style={{ height: navH }} />
     </>
   );
