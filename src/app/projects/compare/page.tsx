@@ -155,7 +155,7 @@ export default function ComparePage() {
   // which version is on screen (null = the newest)
   const [viewIdx, setViewIdx] = useState<number | null>(null);
   const [genre, setGenre] = useState("other");
-  const [fixTab, setFixTab] = useState<"reference" | "standards">("reference");
+  const [fixTab, setFixTab] = useState<"reference" | "standards">("standards");
   const [mode, setMode] = useState<"files" | "live">("files");
 
   useEffect(() => {
@@ -307,29 +307,38 @@ export default function ComparePage() {
         {/* Results */}
         {L && R && C && (
           <div id="results" className="flex flex-col gap-4 md:gap-5 scroll-mt-4">
-            <section className="rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3" style={{ backgroundColor: `${ACCENT}10`, border: `1px solid ${ACCENT}55` }} aria-live="polite">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <History size={18} style={{ color: ACCENT }} className="shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: ACCENT }}>
-                    Now comparing · version {selV} of {totalV}{isNewest ? " (latest upload)" : ""}
-                  </p>
-                  <p className="text-sm font-semibold truncate"><span style={{ color: MINE }}>{L.name}</span><span style={{ color: "var(--text-muted)" }}> against </span><span style={{ color: REF }}>{R.name}</span></p>
-                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>Uploaded {fmtWhen(L.analysedAt)}{!isNewest && <> · <button className="underline" onClick={() => setViewIdx(null)}>show the latest</button></>}</p>
+            {/* 1. industry standard (the main verdict) · 2. match to reference · 3. which upload this is */}
+            {ind && (
+              <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
+                <div className="grid lg:grid-cols-[auto_1fr] gap-5 items-center">
+                  <div className="flex items-center gap-4">
+                    <Ring value={ind.rating} />
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: IND }}><BadgeCheck size={14} />Industry standard · version {selV}</p>
+                      <p className="text-base sm:text-lg font-semibold">{ind.verdict}</p>
+                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Your track on its own against {genre === "other" ? "commercial release norms" : `${gLabel} release norms`} — no reference needed.</p>
+                      {indPrev && (() => { const d = ind.rating - indPrev.rating; return (
+                        <p className="text-xs flex items-center gap-1 mt-1" style={{ color: d > 0.05 ? "#22C55E" : d < -0.05 ? "#EF4444" : "var(--text-muted)" }}>
+                          {d > 0.05 ? <ArrowUpRight size={14} /> : d < -0.05 ? <ArrowDownRight size={14} /> : <Minus size={14} />}{fmtDelta(d)} vs version {prevV}
+                        </p>); })()}
+                      {refInd && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Reference scores <span className="font-mono font-semibold" style={{ color: REF }}>{refInd.rating.toFixed(1)}</span> on the same scale.</p>}
+                    </div>
+                  </div>
+                  <div className="grid gap-2.5">
+                    {(Object.keys(INDUSTRY_LABEL) as IndustryCategory[]).map(c => (
+                      <div key={c} className="grid grid-cols-[8.5rem_1fr_2.5rem] sm:grid-cols-[10rem_1fr_3rem] items-center gap-3">
+                        <span className="text-xs sm:text-sm" style={{ color: "var(--text-muted)" }}>{INDUSTRY_LABEL[c]}</span>
+                        <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
+                          <div className="h-full rounded-full" style={{ width: `${ind.scores[c] * 10}%`, backgroundColor: scoreColor(ind.scores[c]) }} />
+                        </div>
+                        <span className="text-sm font-mono text-right" style={{ color: scoreColor(ind.scores[c]) }}>{ind.scores[c].toFixed(1)}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              {attempts.length > 1 && (
-                <div role="radiogroup" aria-label="Choose a version to view" className="flex flex-wrap gap-1.5">
-                  {attempts.map((a, i) => (
-                    <button key={i} role="radio" aria-checked={i === sel} onClick={() => setViewIdx(i)} title={a.profile.name}
-                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border"
-                      style={i === sel ? { backgroundColor: ACCENT, borderColor: ACCENT, color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
-                      V{verOf(a, i)} · {a.result.rating.toFixed(1)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
+              </section>
+            )}
+
             <section className="rounded-2xl p-4 sm:p-6 grid lg:grid-cols-[auto_1fr] gap-5 items-center" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
               <div className="flex items-center gap-4">
                 <Ring value={C.rating} />
@@ -365,34 +374,32 @@ export default function ComparePage() {
               </div>
             </section>
 
+            <section className="rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3" style={{ backgroundColor: `${ACCENT}10`, border: `1px solid ${ACCENT}55` }} aria-live="polite">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <History size={18} style={{ color: ACCENT }} className="shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.16em]" style={{ color: ACCENT }}>
+                    Now comparing · version {selV} of {totalV}{isNewest ? " (latest upload)" : ""}
+                  </p>
+                  <p className="text-sm font-semibold truncate"><span style={{ color: MINE }}>{L.name}</span><span style={{ color: "var(--text-muted)" }}> against </span><span style={{ color: REF }}>{R.name}</span></p>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>Uploaded {fmtWhen(L.analysedAt)}{!isNewest && <> · <button className="underline" onClick={() => setViewIdx(null)}>show the latest</button></>}</p>
+                </div>
+              </div>
+              {attempts.length > 1 && (
+                <div role="radiogroup" aria-label="Choose a version to view" className="flex flex-wrap gap-1.5">
+                  {attempts.map((a, i) => (
+                    <button key={i} role="radio" aria-checked={i === sel} onClick={() => setViewIdx(i)} title={a.profile.name}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border"
+                      style={i === sel ? { backgroundColor: ACCENT, borderColor: ACCENT, color: "#111" } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
+                      V{verOf(a, i)} · {a.result.rating.toFixed(1)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+            {/* industry standard in detail: frequency chart + where the track lies */}
             {ind && (
               <section className="rounded-2xl p-4 sm:p-6" style={{ backgroundColor: "var(--surface)", border: "1px solid var(--border)" }}>
-                <div className="grid lg:grid-cols-[auto_1fr] gap-5 items-center mb-5">
-                  <div className="flex items-center gap-4">
-                    <Ring value={ind.rating} />
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: IND }}><BadgeCheck size={14} />Industry standard · version {selV}</p>
-                      <p className="text-base sm:text-lg font-semibold">{ind.verdict}</p>
-                      <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Your track on its own against {genre === "other" ? "commercial release norms" : `${gLabel} release norms`} — no reference needed.</p>
-                      {indPrev && (() => { const d = ind.rating - indPrev.rating; return (
-                        <p className="text-xs flex items-center gap-1 mt-1" style={{ color: d > 0.05 ? "#22C55E" : d < -0.05 ? "#EF4444" : "var(--text-muted)" }}>
-                          {d > 0.05 ? <ArrowUpRight size={14} /> : d < -0.05 ? <ArrowDownRight size={14} /> : <Minus size={14} />}{fmtDelta(d)} vs version {prevV}
-                        </p>); })()}
-                      {refInd && <p className="text-xs mt-1" style={{ color: "var(--text-muted)" }}>Reference scores <span className="font-mono font-semibold" style={{ color: REF }}>{refInd.rating.toFixed(1)}</span> on the same scale.</p>}
-                    </div>
-                  </div>
-                  <div className="grid gap-2.5">
-                    {(Object.keys(INDUSTRY_LABEL) as IndustryCategory[]).map(c => (
-                      <div key={c} className="grid grid-cols-[8.5rem_1fr_2.5rem] sm:grid-cols-[10rem_1fr_3rem] items-center gap-3">
-                        <span className="text-xs sm:text-sm" style={{ color: "var(--text-muted)" }}>{INDUSTRY_LABEL[c]}</span>
-                        <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: "var(--card)" }}>
-                          <div className="h-full rounded-full" style={{ width: `${ind.scores[c] * 10}%`, backgroundColor: scoreColor(ind.scores[c]) }} />
-                        </div>
-                        <span className="text-sm font-mono text-right" style={{ color: scoreColor(ind.scores[c]) }}>{ind.scores[c].toFixed(1)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
                 <div className="rounded-xl p-3 sm:p-4 mb-5" style={{ border: "1px solid var(--border)" }}>
                   <h3 className="text-sm font-bold mb-1">Standard vs your mix</h3>
                   <p className="text-xs mb-3" style={{ color: "var(--text-muted)" }}>
@@ -421,10 +428,10 @@ export default function ComparePage() {
               <div className="flex flex-wrap items-center gap-3 mb-1">
                 <h2 className="text-lg font-bold flex items-center gap-2 mr-auto"><Lightbulb size={18} style={{ color: ACCENT }} />What to do next</h2>
                 <div role="tablist" aria-label="Aim for" className="flex rounded-xl overflow-hidden border text-xs font-semibold" style={{ borderColor: "var(--border)" }}>
-                  <button role="tab" aria-selected={fixTab === "reference"} onClick={() => setFixTab("reference")} className="px-3 py-2"
-                    style={fixTab === "reference" ? { backgroundColor: `${REF}22`, color: REF } : { color: "var(--text-muted)" }}>Match the reference · {C.advice.length}</button>
                   <button role="tab" aria-selected={fixTab === "standards"} onClick={() => setFixTab("standards")} className="px-3 py-2"
                     style={fixTab === "standards" ? { backgroundColor: `${IND}22`, color: IND } : { color: "var(--text-muted)" }}>Reach industry standard · {ind?.advice.length ?? 0}</button>
+                  <button role="tab" aria-selected={fixTab === "reference"} onClick={() => setFixTab("reference")} className="px-3 py-2"
+                    style={fixTab === "reference" ? { backgroundColor: `${REF}22`, color: REF } : { color: "var(--text-muted)" }}>Match the reference · {C.advice.length}</button>
                 </div>
               </div>
               <p className="text-xs mb-4" style={{ color: "var(--text-muted)" }}>
