@@ -1,13 +1,14 @@
 "use client";
 // The signed-in user's artist photo (from Artist Home: Spotify first, else YouTube/Deezer),
 // used for the round avatar in the navbar and on the profile page.
-// Egress-light: one tiny query (just the image URL) per user per 12 h, cached in
-// localStorage; Artist Home announces a new photo with the "nk-avatar" event.
+// Egress-light: shows the remembered photo instantly, then re-checks with one tiny query
+// (just the image URL) at most every 10 min; Artist Home announces a new photo at once
+// with the "nk-avatar" event.
 import { useEffect, useState } from "react";
 import { supabase } from "./supabase";
 
 const KEY = "nk-avatar:";
-const TTL = 12 * 3600_000;
+const TTL = 10 * 60_000;   // re-check the saved photo at most every 10 min
 
 export function rememberAvatar(uid: string, url: string | null) {
   try { localStorage.setItem(KEY + uid, JSON.stringify({ url, at: Date.now() })); } catch { /* private mode */ }
