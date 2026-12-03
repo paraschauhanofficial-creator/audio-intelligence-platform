@@ -88,7 +88,7 @@ async function loadSessions(db: Db, q: { userId?: string; all?: boolean }): Prom
     artists = Object.fromEntries((ps ?? []).map((p: { id: string; full_name: string | null; email: string | null; plan: string | null; role: string | null }) =>
       [p.id, { name: p.full_name || (p.email ? p.email.split("@")[0] : "Artist"), email: p.email, plan: p.plan, role: p.role }]));
   }
-  return (sessions ?? []).map((s: Session) => ({
+  return ((sessions ?? []) as unknown as Session[]).map(s => ({
     ...s,
     files: (files ?? []).filter((f: { session_id: string }) => f.session_id === s.id),
     notes: (notes ?? []).filter((n: { session_id: string }) => n.session_id === s.id),
