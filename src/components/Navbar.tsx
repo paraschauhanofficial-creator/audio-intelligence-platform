@@ -198,7 +198,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     ] },
     { title: "Studio", items: [
       // NOKASHI Sessions: open to every plan (charged separately). Admins also get the admin desk.
-      { href: "/projects/sessions", label: "Studio Session", desc: "Get your song made with Paras — track, mix & master in 15 days", Icon: Headphones, color: "#A3E635",
+      { href: "/projects/sessions", label: "Studio Session", desc: "Get your song made in our studio — track, mix & master in 15 days", Icon: Headphones, color: "#A3E635",
         match: p => p === "/projects/sessions" },
       ...(isAdmin ? [{ href: "/projects/sessions/admin", label: "Studio Session Admin", desc: "All bookings, stages, files & availability", Icon: ClipboardCheck, color: "#A3E635" }] : []),
     ] },

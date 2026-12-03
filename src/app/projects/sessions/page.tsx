@@ -39,7 +39,7 @@ function Inner() {
             <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: NS }}>NOKASHI Sessions</p>
             <h1 className="text-3xl font-extrabold tracking-tight mt-1">Studio Session</h1>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
-              {admin ? "Every artist's booked tracks — stages, files and revisions. Open Studio Session Admin to mark stages done." : "Your songs, made with Paras in the studio — every stage, file and revision in one place."}
+              {admin ? "Every artist's booked tracks — stages, files and revisions. Open Studio Session Admin to mark stages done." : "Your songs, made in the NOKASHI studio — every stage, file and revision in one place."}
             </p>
           </div>
           <div className="ml-auto flex flex-col items-end gap-2">
@@ -64,7 +64,7 @@ function Inner() {
             <Headphones size={34} className="mx-auto" style={{ color: NS }} />
             <h2 className="text-xl font-bold mt-3">Get your song made in the studio</h2>
             <p className="text-sm mt-2 max-w-xl mx-auto" style={{ color: "var(--text-muted)" }}>
-              Send a scratch vocal, get a guide track, record your final vocals — Paras programs, mixes and masters your song.
+              Send a scratch vocal, get a guide track, record your final vocals — our producers program your track and our mixing engineer mixes and masters it in the studio.
               {` ${SESSION_DAYS} days to your final master, ${FREE_REVISIONS} free revisions, and you can follow every stage here.`}
             </p>
             <button onClick={() => setBooking(true)} className="mt-5 h-10 px-5 rounded-md text-sm font-bold inline-flex items-center gap-2" style={{ background: NS, color: "var(--ns-ink)" }}><Plus size={16} />Book your first session</button>

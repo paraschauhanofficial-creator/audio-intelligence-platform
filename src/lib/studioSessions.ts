@@ -24,17 +24,17 @@ export const PAYMENT_LABEL = { pending: "Payment pending", paid: "Paid", waived:
 export const STAGES: StageDef[] = [
   { n: 1, title: "Scratch vocal & brief", who: "artist", days: [1, 1], doing: "Waiting for your scratch vocal and brief.",
     artistTodo: "Upload a scratch (dummy) vocal and fill in the brief — lyrics, a reference song, tempo or key if you know them. Then press “Send to studio”." },
-  { n: 2, title: "Guide track", who: "studio", days: [2, 3], doing: "Paras is building the guide track you'll record your final vocals on." },
+  { n: 2, title: "Guide track", who: "studio", days: [2, 3], doing: "Our producer is building the guide track you'll record your final vocals on." },
   { n: 3, title: "Final vocals", who: "artist", days: [4, 5], doing: "Waiting for your final vocals.",
     artistTodo: "Record your final vocals on the guide track and upload them (lead + any harmonies or ad-libs). Big files: paste a Google Drive / WeTransfer link. Then press “Send to studio”." },
-  { n: 4, title: "Programming", who: "studio", days: [6, 9], doing: "Paras is programming your track — drums, bass and instruments around your final vocals." },
-  { n: 5, title: "Mix & master v1", who: "studio", days: [10, 11], doing: "Mixing and mastering the first version." },
+  { n: 4, title: "Programming", who: "studio", days: [6, 9], doing: "Our producer is programming your track — drums, bass and instruments around your final vocals." },
+  { n: 5, title: "Mix & master v1", who: "studio", days: [10, 11], doing: "Our mixing engineer is mixing and mastering the first version in the studio." },
   { n: 6, title: "Revision 1 notes", who: "artist", days: [12, 12], doing: "Waiting for your notes on master v1.",
     artistTodo: "Listen to master v1 and write what you'd like changed (be specific: times, instruments, levels). Or approve it as it is." },
-  { n: 7, title: "Master v2", who: "studio", days: [13, 13], doing: "Working on your revision 1 notes." },
+  { n: 7, title: "Master v2", who: "studio", days: [13, 13], doing: "Our mixing engineer is working on your revision 1 notes." },
   { n: 8, title: "Revision 2 notes", who: "artist", days: [14, 14], doing: "Waiting for your notes on master v2.",
     artistTodo: "Listen to master v2 and send your last notes — or approve it as it is." },
-  { n: 9, title: "Final master", who: "studio", days: [15, 15], doing: "Finishing and delivering your final master." },
+  { n: 9, title: "Final master", who: "studio", days: [15, 15], doing: "Our mixing engineer is finishing your final master." },
 ];
 
 export const stageOf = (n: number) => STAGES[Math.min(Math.max(n, 1), STAGES.length) - 1];
