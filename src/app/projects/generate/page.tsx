@@ -257,7 +257,7 @@ export default function GenerateInstrumentsPage() {
     URL.revokeObjectURL(url);
   };
 
-  const inputBg = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
+  const inputBg = isDarkMode ? "#081619" : "#f8fbfc";
   const accentColor = "#A78BFA";
 
   // SectionCard and Label moved outside component to prevent remount on state change

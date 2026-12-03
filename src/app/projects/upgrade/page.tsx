@@ -28,7 +28,7 @@ const PLANS = [
     price: '₹0',
     period: 'forever',
     icon: Sparkles,
-    accent: '#a1a1aa',
+    accent: '#9ab3ae',
     projects: '2 total',
     features: ['Mix workflow only', `${formatBytes(STORAGE_BUDGET.free)} storage`, '2 projects total', 'Standard AI mastering'],
     cta: 'Current plan',
@@ -129,7 +129,7 @@ export default function UpgradePage() {
                   plan.highlighted ? 'md:-translate-y-3' : ''
                 }`}
                 style={{
-                  backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)",
+                  backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)",
                   // Highlighted card keeps its semantic cyan border — it marks "most popular"
                   borderColor: plan.highlighted ? "rgba(0,183,255,0.6)" : "var(--border)",
                   boxShadow: plan.highlighted ? "0 0 40px -12px #00B7FF" : undefined,

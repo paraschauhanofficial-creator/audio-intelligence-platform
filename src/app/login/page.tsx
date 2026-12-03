@@ -56,9 +56,9 @@ export default function LoginPage() {
           <button type="button" role="switch" aria-checked={rememberMe} onClick={() => setRememberMe(v => !v)}
             className="flex items-center gap-2.5 text-sm" style={{ color: "var(--text-muted)" }}>
             <span className="relative w-9 h-5 rounded-full transition-colors"
-              style={{ background: rememberMe ? "var(--primary)" : "var(--surface)", boxShadow: "inset 0 1px 3px var(--lth-lo)" }}>
+              style={{ background: rememberMe ? "var(--primary)" : "var(--surface)", boxShadow: "inset 0 1px 3px var(--c-drop)" }}>
               <span className="absolute top-0.5 w-4 h-4 rounded-full transition-all"
-                style={{ left: rememberMe ? 18 : 2, background: "var(--text)", boxShadow: "0 1px 2px var(--lth-deep)" }} />
+                style={{ left: rememberMe ? 18 : 2, background: "var(--text)", boxShadow: "0 1px 2px var(--c-drop)" }} />
             </span>
             Keep me signed in
           </button>

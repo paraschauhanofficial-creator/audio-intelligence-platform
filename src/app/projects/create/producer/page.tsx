@@ -164,7 +164,7 @@ export default function ProducerProjectPage() {
     } catch (err) { console.error(err); alert("CHECK CONSOLE"); }
   };
 
-  const inputBg = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
+  const inputBg = isDarkMode ? "#081619" : "#f8fbfc";
   const ACCENT = "#14D8C4"; // producer page accent — distinct from AI page's #00B7FF
 
   return (

@@ -20,7 +20,8 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
     const ctx = canvas.getContext("2d")!;
     let animId: number;
 
-    const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; if (still) requestAnimationFrame(() => frame()); };
     resize();
     window.addEventListener("resize", resize);
 
@@ -66,8 +67,23 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
         + Math.sin(p * Math.PI * 3.5 * line.freq + time * line.speed * 1.4 + line.off) * h * line.amp * 0.4;
     };
 
+    // Cost control: 30 fps is plenty for slow ambient lines; stop entirely when the tab is
+    // hidden; one still frame for people who ask their system for reduced motion.
+    let lastDraw = 0;
+    const loop = (now: number) => {
+      animId = requestAnimationFrame(loop);
+      if (now - lastDraw < 32) return;
+      lastDraw = now;
+      frame();
+    };
+    const onVis = () => {
+      cancelAnimationFrame(animId);
+      if (!document.hidden && !still) animId = requestAnimationFrame(loop);
+    };
+    document.addEventListener("visibilitychange", onVis);
+
     const frame = () => {
-      t += 0.012;
+      t += 0.024; // same speed as before at half the frame rate
       const w = W(), h = H();
       ctx.clearRect(0, 0, w, h); // transparent: the page's leather shows through behind the lines
 
@@ -75,7 +91,7 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
       lines.forEach((line, li) => {
         // Thin continuous line
         ctx.beginPath();
-        for (let x = 0; x <= w; x += 2) {
+        for (let x = 0; x <= w + 6; x += 6) {
           const y = getLineY(line, x, w, h, t);
           x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
         }
@@ -100,9 +116,9 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
 
       // Moving particles
       particles.forEach(p => {
-        p.progress += p.speed;
+        p.progress += p.speed * 2;
         if (p.progress > 1) p.progress = 0;
-        p.pulse += 0.05;
+        p.pulse += 0.1;
 
         const line = lines[p.lineIdx];
         const px = p.progress * w;
@@ -132,8 +148,8 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
       const eqColors = ["#00B7FF","#14D8C4","#F0A500","#FF6B4A"];
 
       bars.forEach((bar, i) => {
-        if (Math.random() < 0.015) bar.t = Math.random() * 0.18 + 0.03;
-        bar.h += (bar.t - bar.h) * bar.s;
+        if (Math.random() < 0.03) bar.t = Math.random() * 0.18 + 0.03;
+        bar.h += (bar.t - bar.h) * bar.s * 2;
         const bh = bar.h * maxH * (1 + Math.sin(t * 0.5 + i * 0.2) * 0.1);
         const bx = i * barW + barW * 0.15;
         const bww = barW * 0.65;
@@ -144,26 +160,16 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
         ctx.fill();
       });
 
-      // Vignette — edges dark, centre clear
-      const gv = ctx.createRadialGradient(w*0.5, h*0.5, 0, w*0.5, h*0.5, w*0.7);
-      gv.addColorStop(0, lightModeRef.current ? "rgba(242,237,228,0)" : "rgba(10,10,10,0)");
-      gv.addColorStop(1, lightModeRef.current ? "rgba(242,237,228,0.85)" : "rgba(10,10,10,0.85)");
-      ctx.fillStyle = gv; ctx.fillRect(0, 0, w, h);
-
-      // Top header fade
-      const gt = ctx.createLinearGradient(0, 0, 0, h * 0.12);
-      gt.addColorStop(0, lightModeRef.current ? "rgba(242,237,228,0.95)" : "rgba(10,10,10,0.95)");
-      gt.addColorStop(1, lightModeRef.current ? "rgba(242,237,228,0)" : "rgba(10,10,10,0)");
-      ctx.fillStyle = gt; ctx.fillRect(0, 0, w, h * 0.12);
-
-      animId = requestAnimationFrame(frame);
     };
 
     frame();
-    return () => { cancelAnimationFrame(animId); window.removeEventListener("resize", resize); };
+    if (!still) animId = requestAnimationFrame(loop);
+    return () => { cancelAnimationFrame(animId); window.removeEventListener("resize", resize); document.removeEventListener("visibilitychange", onVis); };
   }, []);
 
+  const edge = lightMode ? "227,237,239" : "10,28,31";
   return (
+    <>
     <canvas ref={canvasRef} style={{
       position: "fixed", top: 0, left: 0,
       width: "100%", height: "100%", // fills the screen at any page scale
@@ -172,5 +178,11 @@ export default function AudioBackground({ parallax, lightMode = false, cssParall
       transition: "transform 0.15s ease-out",
       willChange: "transform",
     }} />
+    {/* vignette (edges dark, centre clear) + header fade — static, so it is painted once, not every frame */}
+    <div aria-hidden style={{
+      position: "fixed", inset: 0, zIndex: 0, pointerEvents: "none",
+      background: `linear-gradient(180deg, rgba(${edge},0.95), rgba(${edge},0) 12%), radial-gradient(70vw 70vw at 50% 50%, rgba(${edge},0) 0%, rgba(${edge},0.85) 100%)`,
+    }} />
+    </>
   );
 }

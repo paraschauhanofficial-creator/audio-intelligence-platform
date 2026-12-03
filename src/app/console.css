@@ -1,0 +1,245 @@
+/* ════════════════════════════════════════════════════════════════════════════
+   NOKASHI console finish: the whole app, dark and light.
+
+   Studio-hardware look (the Slate-style plugins and the Orpheus console reference):
+   • Panels: smooth brushed-metal gradient, a thin edge, a lit top line and a soft
+     drop shadow. No textures.
+   • Buttons: square-cornered keys (6 px corners, never pills) with a soft bevel
+     (lit top edge, shaded bottom). Coloured buttons keep their colour and get the
+     same sheen. Selected buttons (aria-pressed / aria-selected / aria-current /
+     data-active) glow teal with a thin LED strip on top.
+   • Inputs: recessed wells. Focus is a teal ring.
+   • Performance: nothing is fixed to the screen, there is no blur and there are no
+     image textures, so the browser paints each element once and reuses it.
+
+   The rules sit in a cascade layer, so Tailwind utilities and inline styles still
+   win for colour. Opt out with the class "no-console" (on the element or any parent).
+   ════════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --c-sheen: rgba(255, 255, 255, 0.07);      /* top half of a panel */
+  --c-edge: rgba(255, 255, 255, 0.075);      /* thin panel / button edge */
+  --c-lip: rgba(255, 255, 255, 0.09);        /* lit top line */
+  --c-shade: rgba(0, 0, 0, 0.30);            /* bottom of a key */
+  --c-drop: rgba(0, 0, 0, 0.50);             /* soft drop shadow */
+  --c-well: rgba(0, 0, 0, 0.28);             /* recessed wells / tracks */
+  --c-key-sheen: rgba(255, 255, 255, 0.10);
+  --c-key-dark: rgba(0, 0, 0, 0.16);
+  --c-glow: rgba(45, 212, 191, 0.32);
+  --c-led: #2dd4bf;
+  --c-ring: rgba(45, 212, 191, 0.35);
+}
+html.theme-light {
+  --c-sheen: rgba(255, 255, 255, 0.75);
+  --c-edge: rgba(10, 60, 70, 0.12);
+  --c-lip: rgba(255, 255, 255, 0.95);
+  --c-shade: rgba(20, 60, 70, 0.10);
+  --c-drop: rgba(20, 60, 70, 0.16);
+  --c-well: rgba(20, 60, 70, 0.08);
+  --c-key-sheen: rgba(255, 255, 255, 0.70);
+  --c-key-dark: rgba(20, 60, 70, 0.05);
+  --c-glow: rgba(15, 181, 163, 0.30);
+  --c-led: #0fb5a3;
+  --c-ring: rgba(15, 181, 163, 0.30);
+}
+
+/* Older pages hard-code a dark grey border as a Tailwind class: use the theme edge
+   (dashed drop zones keep their dashes). */
+[class*="border-[#1F2937]"]:not(.border-dashed):not(:focus):not(:hover) { border-color: var(--c-edge); }
+
+/* Tracks and dividers filled with the border colour become thin recessed grooves. */
+[style*="background-color: var(--border)"], [style*="background: var(--border)"] {
+  background-color: var(--c-well) !important;
+}
+
+@layer components {
+  /* ── panels ──────────────────────────────────────────────────────────── */
+  :is([style*="var(--surface)"], [style*="var(--card)"], [style*="var(--g-surface)"]):not(button, a, input, select, textarea, option, span, svg *, .no-console, .no-console *),
+  div[style*="border: 1px solid"]:is(.rounded-xl, .rounded-2xl, .rounded-3xl):not(.no-console, .no-console *) {
+    background-image: linear-gradient(180deg, var(--c-sheen), transparent 38%);
+    border-color: var(--c-edge);
+    box-shadow:
+      inset 0 1px 0 var(--c-lip),
+      0 1px 2px var(--c-shade),
+      0 14px 28px -18px var(--c-drop);
+  }
+
+  /* ── buttons: square-cornered keys ───────────────────────────────────── */
+  :is(
+    button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
+    a[class*="rounded"]:is([class*="bg-"], [style*="background"])
+  ):not([role="switch"], .no-console, .no-console *, .w-2, .w-3, .w-4, .w-5, .h-2, .h-3, .h-4, .h-5, :has(> img)) {
+    border-radius: 6px !important;
+    background-image: linear-gradient(180deg, var(--c-key-sheen), transparent 52%, var(--c-key-dark));
+    box-shadow:
+      inset 0 1px 0 var(--c-lip),
+      inset 0 -1px 0 var(--c-shade),
+      0 1px 2px var(--c-shade),
+      0 6px 12px -8px var(--c-drop);
+    transition-property: color, background-color, border-color, box-shadow, transform, filter;
+    transition-duration: 150ms;
+  }
+  /* small keys (icons, chips, compact controls) */
+  :is(
+    button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
+    a[class*="rounded"]:is([class*="bg-"], [style*="background"])
+  ):is([class*="h-6"], [class*="h-7"], [class*="h-8"], [class*="w-8"], [class*="py-0"], [class*="text-[10px]"], [class*="text-[11px]"]):not([role="switch"], .no-console, .no-console *, :has(> img)) {
+    border-radius: 5px !important;
+    box-shadow:
+      inset 0 1px 0 var(--c-lip),
+      inset 0 -1px 0 var(--c-shade),
+      0 1px 2px var(--c-shade);
+  }
+  /* hover: a little brighter */
+  :is(
+    button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
+    a[class*="rounded"]:is([class*="bg-"], [style*="background"])
+  ):not([role="switch"], .no-console, .no-console *):hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+  /* pressed: the key goes down */
+  :is(
+    button[class*="rounded"]:is([class*="border"], [class*="bg-"], [style*="background"], [style*="border"]),
+    a[class*="rounded"]:is([class*="bg-"], [style*="background"])
+  ):not([role="switch"], .no-console, .no-console *):active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow: inset 0 2px 4px var(--c-drop), inset 0 -1px 0 var(--c-lip);
+  }
+  /* selected: teal glow + LED strip on top (console style) */
+  button:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], [aria-current="true"], [data-active="true"]):not([role="switch"], .no-console, .no-console *),
+  a:is([aria-current="page"], [data-active="true"]):not(.no-console, .no-console *) {
+    position: relative;
+    box-shadow:
+      inset 0 1px 0 var(--c-lip),
+      0 0 0 1px color-mix(in srgb, currentColor 55%, transparent),
+      0 0 16px -3px color-mix(in srgb, currentColor 45%, transparent);
+  }
+  button:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], [aria-current="true"], [data-active="true"]):not([role="switch"], .no-console, .no-console *)::before,
+  a:is([aria-current="page"], [data-active="true"]):not(.no-console, .no-console *)::before {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 24%;
+    right: 24%;
+    height: 2px;
+    border-radius: 2px;
+    background: currentColor;               /* the module's own colour */
+    box-shadow: 0 0 6px currentColor;
+    pointer-events: none;
+  }
+  button:disabled[class*="rounded"] { box-shadow: none; background-image: none; }
+
+  /* keyboard focus: teal ring */
+  :is(button, a):focus-visible { outline: 2px solid var(--c-ring); outline-offset: 2px; }
+
+  /* ── inputs: recessed wells ──────────────────────────────────────────── */
+  :is(input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"], [type="file"], [type="hidden"]), textarea, select):not(.no-console, .no-console *) {
+    box-shadow: inset 0 1px 3px var(--c-drop), 0 1px 0 var(--c-lip);
+    transition: box-shadow 150ms, border-color 150ms;
+  }
+  :is(input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"], [type="file"], [type="hidden"]), textarea, select):not(.no-console, .no-console *):focus {
+    outline: none;
+    box-shadow: inset 0 1px 3px var(--c-drop), 0 0 0 3px var(--c-ring);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:active { transform: none !important; }
+}
+
+/* Old variable names (leather finish) still used in a few inline styles: mapped to the console values. */
+:root, html.theme-light {
+  --lth-lo: var(--c-drop); --lth-deep: var(--c-drop); --lth-hi: var(--c-lip); --lth-hi-strong: var(--c-lip);
+  --lth-lip: var(--c-lip); --lth-under: var(--c-shade); --lth-cast: var(--c-drop);
+  --lth-weave: none; --lth-mottle: none;
+}
+
+/* ── Mix Doctor Live: its own petrol palette, following the Light / Dark switch ── */
+.live-theme {
+  --background: #03171a; --surface: #072529; --card: #0b3036; --border: #15474d;
+  --text: #e3fbf7; --text-muted: #86b5af;
+  color-scheme: dark;
+}
+html.theme-light .live-theme {
+  --background: #dfeeee; --surface: #f1f9f8; --card: #ffffff; --border: rgba(10, 90, 85, 0.16);
+  --text: #0b2b2c; --text-muted: #4a6f6b;
+  color-scheme: light;
+}
+
+/* ── DAW hardware: knobs, fader caps and display screens ──
+   Dark theme: dark metal. Light theme: brushed silver controls (like the console reference),
+   while meters and readouts stay dark "screens" with their own light text in both themes. */
+:root {
+  --knob-hi: #232b31; --knob-lo: #07090c; --knob-rim: rgba(255, 255, 255, 0.08);
+  --knob-track: rgba(255, 255, 255, 0.08); --knob-pointer: #e4f1ee;
+  --fader-cap: linear-gradient(180deg, #3b4250 0%, #262b34 45%, #1b1f26 55%, #2c323c 100%);
+  --fader-cap-shadow: 0 2px 6px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --fader-slot: rgba(0, 0, 0, 0.67);
+}
+html.theme-light {
+  --knob-hi: #ffffff; --knob-lo: #c4d1d4; --knob-rim: rgba(10, 60, 70, 0.22);
+  --knob-track: rgba(10, 60, 70, 0.14); --knob-pointer: #1c3236;
+  --fader-cap: linear-gradient(180deg, #ffffff 0%, #e8eef0 45%, #cfdadd 55%, #f1f5f6 100%);
+  --fader-cap-shadow: 0 2px 5px rgba(20, 60, 70, 0.30), inset 0 0 0 1px rgba(10, 60, 70, 0.18);
+  --fader-slot: rgba(10, 40, 45, 0.55);
+}
+.daw-screen {
+  background: #0b0e13;
+  color: #d6ebe7;
+  --text: #d6ebe7;
+  --text-muted: #7f9e99;
+  --border: rgba(255, 255, 255, 0.08);
+}
+
+/* ── Tabs and segmented choices: clearly defined console keys in a recessed well ──
+   Every tab bar ([role="tablist"]) and segmented choice ([role="radiogroup"], e.g. Light/Dark,
+   Whole song / Loop focus / Last 10 s / This pass) laid out in a row becomes a well; each
+   option is its own key with an edge and a bevel; the selected one glows in its module's
+   colour with an LED strip on top. */
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) {
+  gap: 4px !important;
+  padding: 3px !important;
+  border-radius: 9px !important;
+  background-image: none;
+  box-shadow: inset 0 1px 3px var(--c-drop), 0 1px 0 var(--c-lip);
+}
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) > :is([role="tab"], [role="radio"]) {
+  position: relative;
+  border: 1px solid var(--c-edge) !important;
+  border-radius: 6px !important;
+  background-image: linear-gradient(180deg, var(--c-key-sheen), transparent 55%, var(--c-key-dark));
+  box-shadow: inset 0 1px 0 var(--c-lip), 0 1px 2px var(--c-shade);
+  transition: color 150ms, background-color 150ms, box-shadow 150ms, border-color 150ms;
+}
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) > :is([role="tab"][aria-selected="false"], [role="radio"][aria-checked="false"]) {
+  background-color: var(--card);
+}
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) > :is([role="tab"][aria-selected="false"], [role="radio"][aria-checked="false"]):hover:not(:disabled) {
+  color: var(--text) !important;
+  filter: brightness(1.06);
+}
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) > :is([role="tab"][aria-selected="true"], [role="radio"][aria-checked="true"]) {
+  border-color: color-mix(in srgb, currentColor 60%, transparent) !important;
+  box-shadow:
+    inset 0 1px 0 var(--c-lip),
+    0 0 0 1px color-mix(in srgb, currentColor 35%, transparent),
+    0 0 14px -3px color-mix(in srgb, currentColor 45%, transparent);
+}
+:is([role="tablist"], [role="radiogroup"]).flex:not(.no-console) > :is([role="tab"][aria-selected="true"], [role="radio"][aria-checked="true"])::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 24%;
+  right: 24%;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+  pointer-events: none;
+}
+
+/* ── Navbar: a console top panel ── */
+.console-bar {
+  background-image: linear-gradient(180deg, var(--c-sheen), transparent 70%);
+  box-shadow: inset 0 -1px 0 var(--c-edge), 0 6px 18px -12px var(--c-drop);
+}

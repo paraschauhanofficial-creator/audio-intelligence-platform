@@ -68,23 +68,23 @@ function ProjectCard({
     }
   };
   const stage = (project.processing_stage ?? "uploaded").toLowerCase();
-  const stageColor = STAGE_COLORS[stage] ?? "#71717A";
-  const textColor = isDarkMode ? "#ffffff" : "#1A1714";
-  const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
+  const stageColor = STAGE_COLORS[stage] ?? "#8fb0aa";
+  const textColor = isDarkMode ? "#ffffff" : "#102a2e";
+  const mutedColor = isDarkMode ? "#9ab3ae" : "#52706d";
 
   const isStems = project.workflow === "ai_assisted_stems" || project.workflow === "producer_mode_stems";
   const isProducer = project.workflow === "producer_mode" || project.workflow === "producer_mode_stems";
   const isDecoder = project.workflow === "decoder";
   const isVocal = project.workflow === "vocal_surgeon";
   const isLive = project.workflow === "mix_live";
-  const tagColor = isLive ? "#2DD4BF" : isVocal ? "#F43F5E" : isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#71717A";
+  const tagColor = isLive ? "#2DD4BF" : isVocal ? "#F43F5E" : isDecoder ? "#F0A500" : isStems ? "#A78BFA" : "#8fb0aa";
 
   return (
     <div
       className="flex-shrink-0 rounded-2xl p-5 select-none transition-all duration-200"
       style={{
         width: 280,
-        backgroundColor: isDarkMode ? "rgba(14,39,43,0.88)" : "rgba(234,228,216,0.92)",
+        backgroundColor: isDarkMode ? "rgba(14,39,43,0.88)" : "rgba(248,251,252,0.92)",
         border: `1px solid ${isDarkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}`,
         backdropFilter: "blur(12px)",
       }}
@@ -262,8 +262,8 @@ function ProjectRow({
   emptyText?: string;
 }) {
   const router = useRouter();
-  const textColor = isDarkMode ? "#ffffff" : "#1A1714";
-  const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
+  const textColor = isDarkMode ? "#ffffff" : "#102a2e";
+  const mutedColor = isDarkMode ? "#9ab3ae" : "#52706d";
 
   return (
     <div className="mb-14">
@@ -288,7 +288,7 @@ function ProjectRow({
         <div
           className="mx-4 sm:mx-8 rounded-2xl flex flex-col items-center justify-center py-12 cursor-pointer transition-all duration-200"
           style={{
-            backgroundColor: isDarkMode ? "rgba(14,39,43,0.5)" : "rgba(234,228,216,0.5)",
+            backgroundColor: isDarkMode ? "rgba(14,39,43,0.5)" : "rgba(248,251,252,0.5)",
             border: `1px dashed ${accentColor}40`,
           }}
           onClick={() => router.push(emptyHref)}
@@ -377,8 +377,8 @@ export default function ProjectsListPage() {
   const liveProjects = projects.filter(p => p.workflow === "mix_live");
   const removeProject = (id: string) => setProjects(prev => prev.filter(p => p.id !== id));
 
-  const textColor = isDarkMode ? "#ffffff" : "#1A1714";
-  const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
+  const textColor = isDarkMode ? "#ffffff" : "#102a2e";
+  const mutedColor = isDarkMode ? "#9ab3ae" : "#52706d";
 
   return (
     <div

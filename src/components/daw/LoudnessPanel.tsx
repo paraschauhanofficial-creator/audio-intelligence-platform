@@ -101,7 +101,7 @@ export default function LoudnessPanel({ read, history, target, ceiling, onTarget
   const preset = LOUDNESS_TARGETS.find(t => t.lufs === target && t.tp === ceiling) ?? LOUDNESS_TARGETS.find(t => t.lufs === target);
 
   const read_ = ({ k, v, unit, col, big = false }: { k: string; v: string; unit: string; col?: string; big?: boolean }) => (
-    <div className="rounded-lg px-2 py-1.5 min-w-0" style={{ background: "#0b0e13", border: "1px solid var(--border)" }}>
+    <div className="daw-screen rounded-lg px-2 py-1.5 min-w-0" style={{ border: "1px solid var(--border)" }}>
       <div className="text-[8px] uppercase tracking-[0.14em] truncate" style={{ color: "var(--text-muted)" }}>{k}</div>
       <div className={`font-mono leading-tight ${big ? "text-2xl" : "text-sm"}`} style={{ color: col ?? "var(--text)" }}>
         {v}<span className="text-[9px] ml-1" style={{ color: "var(--text-muted)" }}>{unit}</span>

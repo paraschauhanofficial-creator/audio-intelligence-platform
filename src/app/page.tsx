@@ -33,8 +33,8 @@ export default function HomePage() {
     }
   };
 
-  const textColor = isDarkMode ? "#ffffff" : "#1A1714";
-  const mutedColor = isDarkMode ? "#71717a" : "#6B6560";
+  const textColor = isDarkMode ? "#ffffff" : "#102a2e";
+  const mutedColor = isDarkMode ? "#8fb0aa" : "#52706d";
   const borderColor = "var(--border)";
 
   return (
@@ -103,7 +103,7 @@ export default function HomePage() {
       <nav className="sticky top-0 z-40 px-4 md:px-8 py-5 flex items-center justify-between"
         style={{ borderBottom: `1px solid ${borderColor}`, backgroundColor: "var(--background)" }}>
         <h1 className="text-xs md:text-sm font-semibold tracking-[0.25em]"
-          style={{ color: isDarkMode ? "#E8E4DC" : "#1A1714" }}>
+          style={{ color: isDarkMode ? "#e4f1ee" : "#102a2e" }}>
           NOKASHI STUDIOS
         </h1>
         <button onClick={toggleTheme}
@@ -169,7 +169,7 @@ export default function HomePage() {
             <div key={card.title}
               className="backdrop-blur-sm rounded-2xl p-6"
               style={{
-                backgroundColor: isDarkMode ? "rgba(14,39,43,0.6)" : "rgba(234,228,216,0.6)",
+                backgroundColor: isDarkMode ? "rgba(14,39,43,0.6)" : "rgba(248,251,252,0.6)",
                 border: `1px solid ${borderColor}`,
               }}>
               <h2 className="text-lg font-semibold mb-2" style={{ color: card.color }}>

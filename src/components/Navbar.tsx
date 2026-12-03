@@ -190,7 +190,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     { title: "Workspace", items: [
       { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#E879F9", locked, pro: true,
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
-      { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#a1a1aa" },
+      { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#9ab3ae" },
     ] },
     { title: "Grow", items: [
       { href: "/projects/grow", label: "Artist Home", desc: "Your numbers, plan, posting, releases & trends", Icon: TrendingUp, color: "#2DD4BF",
@@ -219,13 +219,13 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     <PublishTicker />
     {/* Fixed to the top of every page; the spacer below keeps the page content where it was.
         Its height is published as --nav-h so sticky bars (e.g. Mix Doctor Live tabs) sit just under it. */}
-    <div ref={barRef} className="fixed top-0 inset-x-0 z-50" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
+    <div ref={barRef} className="console-bar fixed top-0 inset-x-0 z-50" style={{ backgroundColor: "var(--surface)", borderBottom: "1px solid var(--border)" }}>
       <div className="flex items-center justify-between px-4 md:px-8 py-3 md:py-4">
 
         {/* Logo */}
         <div className="flex-shrink-0 cursor-pointer" onClick={() => router.push("/projects")}>
           <span className="text-xs md:text-sm font-semibold tracking-[0.25em]"
-            style={{ color: isDarkMode ? "#E8E4DC" : "#1A1714" }}>
+            style={{ color: "var(--text)" }}>
             NOKASHI STUDIOS
           </span>
         </div>
@@ -318,7 +318,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
           <div ref={menuBtnRef}>
             <button onClick={toggleMenu} aria-expanded={menuOpen} aria-haspopup="menu" aria-controls="nokashi-main-menu" aria-label={menuOpen ? "Close menu" : "Open menu"}
               className={iconBtn}
-              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#a1a1aa" }}>
+              style={{ borderColor: menuOpen ? accentColor : "var(--border)", color: menuOpen ? accentColor : "#9ab3ae" }}>
               {menuOpen ? <X size={16} /> : <Menu size={16} />}
             </button>
           </div>
@@ -437,7 +437,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                     <button key={it.href} role="menuitem" onClick={() => go(it)}
                       className="w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors"
                       style={{
-                        backgroundColor: active ? `${accentColor}14` : "transparent",
+                        backgroundColor: active ? `color-mix(in srgb, ${accentColor} 8%, transparent)` : "transparent",
                         borderLeft: `2px solid ${active ? accentColor : "transparent"}`,
                       }}
                       onMouseEnter={e => { if (!active) e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"; }}
@@ -487,7 +487,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                 return (
                   <button key={opt.label} role="radio" aria-checked={on} onClick={() => { if (!on) toggleTheme(); }}
                     className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors"
-                    style={on ? { backgroundColor: accentColor, color: "#0a0a0a" } : { color: "var(--text-muted)" }}>
+                    style={on ? { backgroundColor: `color-mix(in srgb, ${accentColor} 18%, transparent)`, color: accentColor } : { color: "var(--text-muted)" }}>
                     <opt.Icon size={13} />{opt.label}
                   </button>
                 );

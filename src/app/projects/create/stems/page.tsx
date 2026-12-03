@@ -93,8 +93,8 @@ export default function CreateStemsPage() {
     return () => observer.disconnect();
   }, []);
 
-  const inputBg = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
-  const hoverBorder = isDarkMode ? "#52525b" : "#a1a1aa";
+  const inputBg = isDarkMode ? "#081619" : "#f8fbfc";
+  const hoverBorder = isDarkMode ? "#52525b" : "#9ab3ae";
 
   // Workflow-aware accent — UNCHANGED logic. Do not hardcode either color.
   const isProducer   = sourceWorkflow === "producer_mode";

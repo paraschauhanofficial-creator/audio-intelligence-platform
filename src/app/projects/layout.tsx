@@ -29,8 +29,9 @@ export default function ProjectsLayout({
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center text-white">
-        Loading...
+      <div className="min-h-screen flex items-center justify-center text-[11px] tracking-[0.4em] uppercase"
+        style={{ backgroundColor: "var(--background)", color: "var(--text-muted)" }}>
+        Loading…
       </div>
     );
   }

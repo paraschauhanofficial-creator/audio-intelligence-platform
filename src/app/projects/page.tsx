@@ -131,8 +131,8 @@ export default function ProjectsPage() {
 
   useCssParallax(); // CSS-variable parallax — no re-render per mouse move (that caused the twitch)
 
-  const textColor = isDarkMode ? "white" : "#1A1714";
-  const mutedColor = isDarkMode ? "#a1a1aa" : "#6B6560";
+  const textColor = isDarkMode ? "white" : "#102a2e";
+  const mutedColor = isDarkMode ? "#9ab3ae" : "#52706d";
   const card = CARDS[current];
 
   return (
@@ -318,12 +318,11 @@ export default function ProjectsPage() {
             .swiper-button-prev,
             .swiper-button-next {
               color: ${mutedColor};
-              background: ${isDarkMode ? "rgba(14,39,43,0.7)" : "rgba(255,255,255,0.6)"};
+              background: ${isDarkMode ? "rgba(16,41,46,0.92)" : "rgba(255,255,255,0.9)"};
               border: 1px solid ${isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"};
-              backdrop-filter: blur(8px);
               width: 44px;
               height: 44px;
-              border-radius: 50%;
+              border-radius: 8px;
               top: 50%;
               transform: translateY(-50%);
             }
@@ -392,14 +391,13 @@ export default function ProjectsPage() {
                   <div
                     className="relative rounded-3xl p-7 sm:p-9 cursor-pointer select-none overflow-hidden flex flex-col h-[400px] sm:h-[420px]"
                     style={{
-                      // leather card in the theme's surface colour, tinted by the card's own colour
+                      // console panel in the theme's surface colour, tinted by the card's own colour
                       backgroundColor: "var(--surface)",
-                      backgroundImage: `var(--lth-weave), var(--lth-mottle), radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? (isDarkMode ? "1f" : "26") : (isDarkMode ? "10" : "14")} 0%, transparent 55%)`,
-                      backgroundAttachment: "fixed, fixed, scroll",
-                      border: "1px solid transparent",
+                      backgroundImage: `linear-gradient(180deg, var(--c-sheen), transparent 38%), radial-gradient(120% 90% at 100% 0%, ${c.color}${isActive ? (isDarkMode ? "1f" : "26") : (isDarkMode ? "10" : "14")} 0%, transparent 55%)`,
+                      border: `1px solid ${isActive ? `${c.color}55` : "var(--c-edge)"}`,
                       boxShadow: isActive
-                        ? `inset 0 1px 0 var(--lth-lip), inset 0 -10px 18px -12px var(--lth-under), 0 0 60px ${c.color}2e, 0 28px 60px -20px var(--lth-cast)`
-                        : "inset 0 1px 0 var(--lth-lip), inset 0 -10px 18px -12px var(--lth-under), 0 18px 36px -18px var(--lth-cast)",
+                        ? `inset 0 1px 0 var(--c-lip), 0 0 50px -10px ${c.color}55, 0 28px 50px -24px var(--c-drop)`
+                        : "inset 0 1px 0 var(--c-lip), 0 18px 32px -20px var(--c-drop)",
                       transition: "border 0.35s ease, box-shadow 0.35s ease, background 0.35s ease",
                     }}
                     onClick={() => {

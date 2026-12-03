@@ -24,7 +24,7 @@ export const P = {
 const DARK: Record<string, string> = {
   "--g-bg": "#061a1f", "--g-bg-rgb": "6,26,31",
   "--g-surface": "rgba(10,44,52,0.72)", "--g-surface-solid": "#0b2a31",
-  "--g-border": "rgba(45,212,191,0.06)", "--g-border-strong": "rgba(45,212,191,0.28)",
+  "--g-border": "rgba(255,255,255,0.07)", "--g-border-strong": "rgba(45,212,191,0.28)",
   "--g-accent": "#2DD4BF", "--g-primary": "#14B8A6", "--g-primary-text": "#042f2e",
   "--g-text": "#E6F4F1", "--g-muted": "#8FB3AE",
   "--g-up": "#5EEAD4", "--g-down": "#FB7185", "--g-warn": "#FBBF24",
@@ -32,9 +32,9 @@ const DARK: Record<string, string> = {
 };
 
 const LIGHT: Record<string, string> = {
-  "--g-bg": "#eef6f4", "--g-bg-rgb": "238,246,244",
+  "--g-bg": "#e3edef", "--g-bg-rgb": "227,237,239",
   "--g-surface": "rgba(255,255,255,0.82)", "--g-surface-solid": "#ffffff",
-  "--g-border": "rgba(15,118,110,0.07)", "--g-border-strong": "rgba(15,118,110,0.3)",
+  "--g-border": "rgba(10,60,70,0.12)", "--g-border-strong": "rgba(15,118,110,0.3)",
   "--g-accent": "#0F766E", "--g-primary": "#0F766E", "--g-primary-text": "#F0FDFA",
   "--g-text": "#0B2A31", "--g-muted": "#4B6B67",
   "--g-up": "#047857", "--g-down": "#E11D48", "--g-warn": "#B45309",
@@ -49,9 +49,8 @@ export function petrolVars(dark: boolean): React.CSSProperties {
     "--background": v["--g-bg"], "--surface": v["--g-surface"], "--card": v["--g-surface-solid"], "--border": v["--g-border"],
     "--text": v["--g-text"], "--text-muted": v["--g-muted"], "--accent": v["--g-accent"],
     backgroundColor: v["--g-bg"], color: v["--g-text"],
-    // the app-wide leather sheet (leather.css) under the petrol glow
-    backgroundImage: `var(--lth-weave), var(--lth-mottle), radial-gradient(1200px 600px at 85% -10%, ${v["--g-glow"]}, transparent 60%), radial-gradient(900px 500px at -10% 30%, ${v["--g-glow2"]}, transparent 60%)`,
-    backgroundAttachment: "fixed, fixed, scroll, scroll",
+    // soft petrol glow (no textures, nothing fixed: cheap to paint)
+    backgroundImage: `radial-gradient(1200px 600px at 85% -10%, ${v["--g-glow"]}, transparent 60%), radial-gradient(900px 500px at -10% 30%, ${v["--g-glow2"]}, transparent 60%)`,
     colorScheme: dark ? "dark" : "light",
   } as React.CSSProperties;
 }

@@ -24,11 +24,8 @@ import { useLiveProject, ProjectBar, JourneyCard, journeyOverall } from "./LiveP
 import TimelinePanel from "./TimelinePanel";
 
 export const LIVE = "#2DD4BF";
-/** Dark petrol teal — applied to the whole page while live mode is on. */
-export const LIVE_THEME: React.CSSProperties = {
-  ["--background" as string]: "#03171A", ["--surface" as string]: "#072529", ["--card" as string]: "#0B3036",
-  ["--border" as string]: "#15474D", ["--text" as string]: "#E3FBF7", ["--text-muted" as string]: "#86B5AF",
-};
+/** Live mode's own petrol palette lives in console.css (class "live-theme"):
+ *  dark petrol in the dark theme, a cool teal-white in the light theme. */
 
 const DAWS = ["Pro Tools", "Logic Pro", "Ableton Live", "FL Studio", "Cubase / Nuendo", "Studio One", "Reaper", "Bitwig Studio", "Other"] as const;
 type Daw = (typeof DAWS)[number];
@@ -157,7 +154,7 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
 function LiveHeader({ meta, st, genre, onGenre, genreLocked, elapsed }: { meta: Meta; st: LiveState; genre: string; onGenre: (g: string) => void; genreLocked: boolean; elapsed: number }) {
   const live = st.status === "listening" || st.status === "silent";
   return (
-    <section className="rounded-2xl p-4 sm:p-5 relative overflow-hidden" style={{ ...card, background: "linear-gradient(120deg, #0A3a3f 0%, var(--surface) 55%)" }}>
+    <section className="rounded-2xl p-4 sm:p-5 relative overflow-hidden" style={{ ...card, background: `linear-gradient(120deg, color-mix(in srgb, ${LIVE} 14%, var(--surface)) 0%, var(--surface) 55%)` }}>
       <div className="flex flex-wrap items-center gap-3">
         <span className="flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full" style={{ background: live ? "#ef444422" : "var(--card)", color: live ? "#F87171" : "var(--text-muted)", border: `1px solid ${live ? "#ef444466" : "var(--border)"}` }}>
           <span className={`w-2 h-2 rounded-full ${st.status === "listening" ? "animate-pulse" : ""}`} style={{ background: live ? "#EF4444" : "#64748B" }} />

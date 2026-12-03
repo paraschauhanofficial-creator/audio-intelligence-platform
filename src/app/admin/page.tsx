@@ -60,7 +60,7 @@ export default function AdminPage() {
     return () => observer.disconnect();
   }, []);
 
-  const inputBg = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
+  const inputBg = isDarkMode ? "#081619" : "#f8fbfc";
 
   useEffect(() => { checkAdminAndLoad(); }, []);
 
@@ -236,7 +236,7 @@ export default function AdminPage() {
           {([["users", "Users", Users], ["engines", "Engines", Cpu]] as const).map(([id, label, Icon]) => (
             <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
               className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition"
-              style={tab === id ? { backgroundColor: "#00B7FF", color: "#000" } : { color: "var(--text-muted)" }}>
+              style={tab === id ? { backgroundColor: "#00B7FF22", color: "#00B7FF" } : { color: "var(--text-muted)" }}>
               <Icon size={15} />{label}{id === "users" && users.length ? <span className="text-[11px] font-mono opacity-80">{users.length}</span> : null}
             </button>
           ))}

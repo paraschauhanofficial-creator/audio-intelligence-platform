@@ -101,7 +101,7 @@ export function SongInfoChip({ info, onSave }: { info: SongInfo; onSave: (i: Son
   return (
     <div className="relative shrink-0">
       <button onClick={() => { setDraft(info); setOpen(o => !o); }} title={title} aria-label={`Song: ${info.tempo ?? "unknown"} BPM, key ${keyText}, ${info.meter ?? "unknown"} time. Click to correct.`}
-        className="flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-mono" style={{ borderColor: "var(--border)", background: "#0b0e13" }}>
+        className="daw-screen flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-mono" style={{ borderColor: "var(--border)" }}>
         <Music2 size={13} style={{ color: DAW.accent }} />
         <span style={{ color: DAW.accent }}>{info.tempo ? `${Math.round(info.tempo * 10) / 10}` : "—"}<span className="text-[9px] ml-0.5" style={{ color: "var(--text-muted)" }}>BPM</span></span>
         <span style={{ color: "var(--text-muted)" }}>·</span><span>{keyText}</span>

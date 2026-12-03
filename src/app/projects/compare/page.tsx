@@ -20,7 +20,7 @@ import TimelinePanel from "@/components/compare/TimelinePanel";
 import EnvironmentPanel from "@/components/compare/EnvironmentPanel";
 import { Ring, StandardsChart, LoudnessScale, Gauge, REF, IND, fmt, scoreColor } from "@/components/compare/Charts";
 import { inPlugin } from "@/intelligence/compare/link";
-import LivePanel, { LIVE, LIVE_THEME } from "@/components/compare/LivePanel";
+import LivePanel, { LIVE } from "@/components/compare/LivePanel";
 import { Radio, FileAudio } from "lucide-react";
 
 const ACCENT = "#FF6B4A";
@@ -243,7 +243,7 @@ export default function ComparePage() {
 
   const isLive = mode === "live";
   return (
-    <div className="min-h-screen transition-colors duration-500" style={{ ...(isLive ? LIVE_THEME : {}), backgroundColor: "var(--background)", color: "var(--text)" }}>
+    <div className={`min-h-screen transition-colors duration-500 ${isLive ? "live-theme" : ""}`} style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
       <div className="relative z-50"><Navbar accentColor={isLive ? LIVE : ACCENT} /></div>
 
       <main className="relative z-10 w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 md:py-12">

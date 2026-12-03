@@ -217,7 +217,7 @@ export default function ProfilePage() {
   const egressBudget     = EGRESS_BUDGET[profile.plan];
   const initials         = (profile.full_name || profile.email).slice(0, 2).toUpperCase();
   const isUnlimited      = profile.role === "admin" || profile.role === "super_user";
-  const inputBg          = isDarkMode ? "#0A0A0A" : "rgba(255,255,255,0.6)";
+  const inputBg          = isDarkMode ? "#081619" : "#f8fbfc";
 
   return (
     <div className="min-h-screen relative" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
@@ -230,7 +230,7 @@ export default function ProfilePage() {
 
         {/* Identity card */}
         <div className="backdrop-blur-sm rounded-2xl p-5 sm:p-8 mb-6 flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-6 border"
-          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
+          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "var(--border)" }}>
           <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold flex-shrink-0"
             style={{ backgroundColor: accentColor + "20", color: accentColor }}>
             {initials}
@@ -280,7 +280,7 @@ export default function ProfilePage() {
 
           {/* Plan card */}
           <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
-            style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
+            style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "var(--border)" }}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold" style={{ color: "var(--text)" }}>Current Plan</h3>
               {isUnlimited ? (
@@ -357,7 +357,7 @@ export default function ProfilePage() {
 
           {/* Stats grid */}
           <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
-            style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
+            style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "var(--border)" }}>
             <h3 className="text-lg font-semibold mb-4" style={{ color: "var(--text)" }}>Your Activity</h3>
             <div className="grid grid-cols-2 gap-4">
               <div className="rounded-xl p-4" style={{ backgroundColor: "var(--background)" }}>
@@ -396,7 +396,7 @@ export default function ProfilePage() {
 
         {/* Recent projects */}
         <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 border"
-          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)", borderColor: "var(--border)" }}>
+          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "var(--border)" }}>
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-semibold" style={{ color: "var(--text)" }}>Recent Projects</h3>
             <button onClick={() => router.push("/projects/list")} className="text-xs transition"
@@ -419,7 +419,7 @@ export default function ProfilePage() {
                 return (
                   <div key={i} className="flex items-center justify-between gap-3 px-3 sm:px-4 py-3 rounded-lg border transition"
                     style={{ borderColor: "var(--border)" }}
-                    onMouseEnter={e => (e.currentTarget.style.borderColor = isDarkMode ? "#374151" : "#a1a1aa")}
+                    onMouseEnter={e => (e.currentTarget.style.borderColor = isDarkMode ? "#374151" : "#9ab3ae")}
                     onMouseLeave={e => (e.currentTarget.style.borderColor = "var(--border)")}>
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="flex-shrink-0">{isDecoder ? <AudioLines size={16} style={{ color }} /> : isStems ? <Mic2 size={16} style={{ color }} /> : <Music2 size={16} style={{ color }} />}</span>
@@ -443,7 +443,7 @@ export default function ProfilePage() {
 
         {/* Danger zone */}
         <div className="backdrop-blur-sm rounded-2xl p-4 sm:p-6 mt-6 border"
-          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(234,228,216,0.85)", borderColor: "#FF6B4A40" }}>
+          style={{ backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)", borderColor: "#FF6B4A40" }}>
           <div className="flex items-center justify-between gap-4 flex-wrap">
             <div>
               <h3 className="text-lg font-semibold mb-1" style={{ color: "#FF6B4A" }}>Danger Zone</h3>

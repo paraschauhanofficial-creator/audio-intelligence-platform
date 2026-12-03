@@ -793,7 +793,7 @@ export default function DAWPage() {
         {songInfo && <SongInfoChip info={songInfo} onSave={saveSongInfo} />}
 
         {/* transport */}
-        <div className="flex items-center gap-1 rounded-lg border px-1 py-0.5 order-last sm:order-none w-full sm:w-auto justify-center" style={{ borderColor: "var(--border)", background: "#0b0e13" }}>
+        <div className="daw-screen flex items-center gap-1 rounded-lg border px-1 py-0.5 order-last sm:order-none w-full sm:w-auto justify-center" style={{ borderColor: "var(--border)" }}>
           <button onClick={toStart} className="p-1.5 rounded hover:opacity-80" aria-label="Go to start" title="Go to start (Home)"><SkipBack size={15} /></button>
           <button onClick={togglePlay} disabled={phase !== "ready"} className="p-1.5 rounded-md disabled:opacity-40" aria-label={playing ? "Pause" : "Play"} title="Play / pause (Space)"
             style={{ background: playing ? DAW.accent : "transparent", color: playing ? "#111" : DAW.accent }}>

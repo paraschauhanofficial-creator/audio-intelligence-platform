@@ -2,7 +2,7 @@
 // DAW controls — fader, knob, level meter — src/components/daw/Controls.tsx
 // Meters draw on <canvas> from their own rAF loop (no React re-render per frame).
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { DAW, clamp, dbToFader, dbToMeter, faderToDb, fitCanvas, FADER_MIN_DB, fmtDb } from "./ui";
 
 // ── Fader ───────────────────────────────────────────────────────────────────
@@ -63,7 +63,7 @@ export function Fader({ value, onChange, aiValue, color = DAW.accent, height = 2
         title="Drag · Shift = fine · double-click = AI value"
       >
         {/* slot */}
-        <div className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[4px] rounded-full" style={{ background: "#000a", boxShadow: "inset 0 0 0 1px var(--border)" }} />
+        <div className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[4px] rounded-full" style={{ background: "var(--fader-slot)", boxShadow: "inset 0 0 0 1px var(--border)" }} />
         {/* unity line */}
         <div className="absolute left-0 right-0 h-px" style={{ top: `${(1 - dbToFader(0)) * 100}%`, background: "var(--text-muted)", opacity: 0.45 }} />
         {/* AI marker */}
@@ -75,8 +75,8 @@ export function Fader({ value, onChange, aiValue, color = DAW.accent, height = 2
         <div className="absolute left-1/2 -translate-x-1/2 w-7 h-[22px] rounded-[4px] pointer-events-none"
           style={{
             top: `calc(${(1 - pos) * 100}% - 11px)`,
-            background: "linear-gradient(180deg,#3b4250 0%,#262b34 45%,#1b1f26 55%,#2c323c 100%)",
-            boxShadow: `0 2px 6px #0008, inset 0 0 0 1px #ffffff14`,
+            background: "var(--fader-cap)",                       // brushed metal: dark or silver (console.css)
+            boxShadow: "var(--fader-cap-shadow)",
           }}>
           <div className="absolute left-1 right-1 top-1/2 h-[2px] -translate-y-1/2 rounded" style={{ background: color }} />
         </div>
@@ -105,6 +105,7 @@ export function Knob({ value, min, max, onChange, aiValue, size = 34, color = DA
     return `M${x0} ${y0} A${r} ${r} 0 ${Math.abs(b - a) > 180 ? 1 : 0} ${b > a ? 1 : 0} ${x1} ${y1}`;
   };
   const zeroAng = bipolar ? A0 + clamp(toN(0), 0, 1) * (A1 - A0) : A0;
+  const gid = `kf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
 
   return (
     <div className="flex flex-col items-center gap-0.5 select-none">
@@ -125,8 +126,15 @@ export function Knob({ value, min, max, onChange, aiValue, size = 34, color = DA
         }}
       >
         <title>{`${label ?? ""} ${display ?? value} · double-click = AI value`}</title>
-        <circle cx={c} cy={c} r={r} fill="#0b0e13" stroke="var(--border)" />
-        <path d={arc(A0, A1)} stroke="#ffffff14" strokeWidth={3} fill="none" strokeLinecap="round" />
+        {/* knob face: dark metal in the dark theme, brushed silver in the light theme (console.css) */}
+        <defs>
+          <radialGradient id={gid} cx="38%" cy="30%" r="78%">
+            <stop offset="0" style={{ stopColor: "var(--knob-hi)" }} />
+            <stop offset="1" style={{ stopColor: "var(--knob-lo)" }} />
+          </radialGradient>
+        </defs>
+        <circle cx={c} cy={c} r={r} fill={`url(#${gid})`} style={{ stroke: "var(--knob-rim)" }} />
+        <path d={arc(A0, A1)} style={{ stroke: "var(--knob-track)" }} strokeWidth={3} fill="none" strokeLinecap="round" />
         {Math.abs(ang - zeroAng) > 0.5 && (
           <path d={ang > zeroAng ? arc(zeroAng, ang) : arc(ang, zeroAng)} stroke={color} strokeWidth={3} fill="none" strokeLinecap="round" />
         )}
@@ -135,7 +143,7 @@ export function Knob({ value, min, max, onChange, aiValue, size = 34, color = DA
           return <circle cx={c + (r + 0.5) * Math.cos(a)} cy={c + (r + 0.5) * Math.sin(a)} r={1.8} fill={DAW.ai} />;
         })()}
         <line x1={c} y1={c} x2={c + (r - 4) * Math.cos(((ang - 90) * Math.PI) / 180)} y2={c + (r - 4) * Math.sin(((ang - 90) * Math.PI) / 180)}
-          stroke="var(--text)" strokeWidth={2} strokeLinecap="round" />
+          style={{ stroke: "var(--knob-pointer)" }} strokeWidth={2} strokeLinecap="round" />
       </svg>
       {label && <span className="text-[8px] uppercase tracking-wider leading-none" style={{ color: "var(--text-muted)" }}>{label}</span>}
       {display != null && <span className="text-[9px] font-mono leading-none" style={{ color }}>{display}</span>}

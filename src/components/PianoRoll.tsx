@@ -160,7 +160,7 @@ export default function PianoRoll({ notes, duration, currentTime, color, drums, 
     g.globalAlpha = 1;
 
     // playhead
-    g.fillStyle = dark ? "#ffffff" : "#1A1714";
+    g.fillStyle = dark ? "#ffffff" : "#102a2e";
     g.fillRect(Math.round(currentTime * pxPerSec), 0, 2, height);
   }, [notes, rows, rowH, height, width, pxPerSec, duration, currentTime, color, drums, bpm, inScale, rowOf]);
 
@@ -183,7 +183,7 @@ export default function PianoRoll({ notes, duration, currentTime, color, drums, 
       if (drums) {
         g.fillStyle = lit ? color : dark ? "#1f2937" : "#DDD8CC";
         g.fillRect(0, y, KEYS_W, rowH - 1);
-        g.fillStyle = lit ? "#0A0A0A" : dark ? "#e5e7eb" : "#1A1714";
+        g.fillStyle = lit ? "#0A0A0A" : dark ? "#e5e7eb" : "#102a2e";
         g.fillText(DRUM_LANES.find(l => l.pitch === p)?.label ?? String(p), 6, y + rowH / 2);
         return;
       }

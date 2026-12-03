@@ -41,7 +41,7 @@ export default function AuthShell({ eyebrow, title, subtitle, children, footer }
           NOKASHI&nbsp;STUDIOS
         </Link>
         <button onClick={toggle} aria-label={dark ? "Switch to light" : "Switch to dark"}
-          className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--surface)]" style={{ color: "var(--text-muted)" }}>
+          className="w-9 h-9 rounded-md flex items-center justify-center bg-[var(--surface)] border border-[var(--border)]" style={{ color: "var(--text-muted)" }}>
           {dark ? <Sun size={15} /> : <Moon size={15} />}
         </button>
       </header>
@@ -95,11 +95,11 @@ export default function AuthShell({ eyebrow, title, subtitle, children, footer }
         .auth-eq span { animation: auth-eq 1.8s ease-in-out infinite; transform-origin: bottom; }
         @keyframes auth-eq { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
         @media (prefers-reduced-motion: reduce) { .auth-vinyl, .auth-eq span { animation: none; } }
-        .auth-field { width: 100%; height: 52px; padding: 0 18px; border-radius: 14px; border: 0; background: var(--surface); color: var(--text); font-size: 15px; }
+        .auth-field { width: 100%; height: 50px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 15px; }
         .auth-field::placeholder { color: var(--text-muted); opacity: .8; }
-        .auth-primary { width: 100%; height: 52px; border-radius: 9999px; font-weight: 700; letter-spacing: .02em;
+        .auth-primary { width: 100%; height: 50px; border-radius: 8px; font-weight: 700; letter-spacing: .02em;
           background: linear-gradient(180deg, color-mix(in srgb, var(--primary) 88%, white), var(--primary)); color: #04121a; }
-        .auth-quiet { width: 100%; height: 50px; border-radius: 9999px; font-weight: 600; background: var(--surface); color: var(--text); }
+        .auth-quiet { width: 100%; height: 50px; border-radius: 8px; font-weight: 600; background: var(--surface); color: var(--text); border: 1px solid var(--border); }
       `}</style>
     </div>
   );

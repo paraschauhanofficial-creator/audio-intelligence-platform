@@ -10,21 +10,29 @@ import { useEffect } from "react";
  */
 export function useCssParallax(strengthX = 20, strengthY = 14) {
   useEffect(() => {
+    // Write the variables only on the layers that use them. Setting them on <html> made the
+    // browser restyle the whole page on every mouse move (custom properties inherit).
     const root = document.documentElement;
+    let layers: HTMLElement[] = [], found = 0;
+    const targets = () => {
+      if (performance.now() - found > 1000) { layers = Array.from(document.querySelectorAll<HTMLElement>('[style*="--px"]')); found = performance.now(); }
+      return layers;
+    };
     let raf = 0, x = 0, y = 0;
     const onMove = (e: MouseEvent) => {
       x = (e.clientX / window.innerWidth - 0.5) * -strengthX;
       y = (e.clientY / window.innerHeight - 0.5) * -strengthY;
       if (!raf) raf = requestAnimationFrame(() => {
         raf = 0;
-        root.style.setProperty("--px", `${x.toFixed(2)}px`);
-        root.style.setProperty("--py", `${y.toFixed(2)}px`);
+        const px = `${x.toFixed(2)}px`, py = `${y.toFixed(2)}px`;
+        for (const el of targets()) { el.style.setProperty("--px", px); el.style.setProperty("--py", py); }
       });
     };
     window.addEventListener("mousemove", onMove, { passive: true });
     return () => {
       window.removeEventListener("mousemove", onMove);
       cancelAnimationFrame(raf);
+      for (const el of layers) { el.style.removeProperty("--px"); el.style.removeProperty("--py"); }
       root.style.removeProperty("--px");
       root.style.removeProperty("--py");
     };
