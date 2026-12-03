@@ -3,12 +3,12 @@
 // ZIP backup and removed from storage. Unarchive = give the ZIP (or single files) back.
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Archive as ArchiveIcon, Loader2, RotateCcw, Search, FileArchive, Link2, MessageSquare } from "lucide-react";
+import { Archive as ArchiveIcon, Loader2, RotateCcw, Search, FileArchive, Link2, MessageSquare, Hourglass } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { useSessions } from "@/components/sessions/useSessions";
-import { sessionsCss, NS, PaymentPill, Pill } from "@/components/sessions/SessionView";
+import { sessionsCss, NS, PaymentPill, Pill, ArchivedBy, ARTIST } from "@/components/sessions/SessionView";
 import { SessionsTabs } from "@/components/sessions/Filters";
-import { RestoreDialog, backupName } from "@/components/sessions/Archive";
+import { RestoreDialog, ArchiveDialog, backupName } from "@/components/sessions/Archive";
 import { SESSION_COLOR, fmtDay, fmtSize, type Session } from "@/lib/studioSessions";
 
 export default function StudioSessionArchivePage() {
@@ -22,8 +22,11 @@ const STATUS_BEFORE: Record<string, { label: string; color: string }> = {
 function Inner() {
   const router = useRouter();
   const { data, err, reload } = useSessions("archived");
+  const live = useSessions("all");   // to list what artists archived that the studio hasn't yet
   const [q, setQ] = useState(""), [artist, setArtist] = useState("");
-  const [restoring, setRestoring] = useState<Session | null>(null);
+  const [restoring, setRestoring] = useState<Session | null>(null), [archiving, setArchiving] = useState<Session | null>(null);
+  const waiting = useMemo(() => (live.data?.me.admin ? live.data.sessions : []).filter(s => s.user_closed_at && s.status !== "archived"), [live.data]);
+  const day = (x: string | null | undefined) => x ? new Date(x).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
   useEffect(() => { if (data && !data.me.admin) router.replace("/projects/sessions"); }, [data, router]);
 
   const all = useMemo(() => data?.sessions ?? [], [data]);
@@ -51,13 +54,32 @@ function Inner() {
         {data?.setupRequired && <div className="mt-6 rounded-xl border p-4 text-sm" style={{ borderColor: "#F0A50066", background: "#F0A50012" }}>Run <b>supabase/studio-sessions.sql</b> once in Supabase → SQL Editor, then reload.</div>}
 
         {data && !data.setupRequired && <>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mt-6">
-            {[{ l: "Archived sessions", v: all.length }, { l: "Files in backups", v: all.reduce((n, s) => n + s.files.filter(f => f.archived).length, 0) }, { l: "Storage freed", v: fmtSize(totalBytes) || "0 KB" }].map(k => (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-6">
+            {[{ l: "Archived sessions", v: all.length }, { l: "Artist archived · waiting for you", v: waiting.length }, { l: "Files in backups", v: all.reduce((n, s) => n + s.files.filter(f => f.archived).length, 0) }, { l: "Storage freed", v: totalBytes > 0 ? fmtSize(totalBytes) : "0 KB" }].map(k => (
               <div key={k.l} className="rounded-2xl border p-4" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
                 <p className="text-xl font-bold tabular-nums">{k.v}</p><p className="text-[10.5px] uppercase tracking-wider font-semibold" style={{ color: "var(--text-muted)" }}>{k.l}</p>
               </div>
             ))}
           </div>
+
+          {waiting.length > 0 && (
+            <section className="mt-5 rounded-2xl border p-3 sm:p-4" style={{ borderColor: "color-mix(in srgb, #00B7FF 40%, transparent)", background: "color-mix(in srgb, #00B7FF 6%, var(--surface))" }}>
+              <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: ARTIST }}><Hourglass size={13} />Archived by the artist · waiting for you</p>
+              <p className="text-[12px] mt-1" style={{ color: "var(--text-muted)" }}>These are gone from the artist&apos;s list but still in your Studio Session, with their files in storage. Archive them to download the backup and free the space.</p>
+              <div className="flex flex-col gap-2 mt-3">
+                {waiting.map(s => (
+                  <div key={s.id} className="rounded-xl border p-3 flex flex-wrap items-center gap-3" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2"><b className="truncate">{s.title}</b><span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded" style={{ background: "var(--card)", color: "var(--text-muted)" }}>{s.code}</span></div>
+                      <p className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>{s.artist?.name} · {s.files.filter(f => f.path && !f.archived).length} files · {fmtSize(s.files.filter(f => f.path && !f.archived).reduce((n, f) => n + (f.size ?? 0), 0)) || "0 KB"} in storage</p>
+                      <div className="flex flex-wrap gap-1 mt-1.5"><ArchivedBy s={s} /><PaymentPill s={s} /></div>
+                    </div>
+                    <button onClick={() => setArchiving(s)} className="h-9 px-3 rounded-md text-[12.5px] font-bold flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><ArchiveIcon size={14} />Archive</button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           <div className="flex flex-wrap gap-2 mt-5">
             <select aria-label="Artist" value={artist} onChange={e => setArtist(e.target.value)} className="h-9 px-2.5 rounded-md border text-[12.5px]" style={{ borderColor: "var(--border)", color: "var(--text)", backgroundColor: "var(--surface)" }}>
@@ -84,14 +106,15 @@ function Inner() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2"><b className="truncate">{s.title}</b><span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded" style={{ background: "var(--card)", color: "var(--text-muted)" }}>{s.code}</span></div>
                     <p className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>{s.artist?.name}{s.artist?.email ? ` · ${s.artist.email}` : ""}</p>
-                    <div className="flex flex-wrap gap-1 mt-1.5"><Pill color={before.color}>{before.label}</Pill><PaymentPill s={s} />{s.user_closed_at && <Pill color="#00B7FF">Artist saved & closed</Pill>}</div>
+                    <div className="flex flex-wrap gap-1 mt-1.5"><Pill color={before.color}>{before.label}</Pill><PaymentPill s={s} /><ArchivedBy s={s} /></div>
                   </div>
                   <div className="min-w-0 hidden md:block text-[12px]">
                     <p className="flex items-center gap-1.5 truncate"><FileArchive size={13} style={{ color: NS }} className="shrink-0" /><span className="truncate" title={s.archive_name ?? ""}>{s.archive_name ?? backupName(s)}</span></p>
                     <p className="mt-0.5" style={{ color: "var(--text-muted)" }}>{arch.length} file{arch.length === 1 ? "" : "s"} · {fmtSize(size) || "0 KB"}{links.length ? <> · <Link2 size={11} className="inline -mt-0.5" /> {links.length} link{links.length === 1 ? "" : "s"}</> : null}{s.notes.length ? <> · <MessageSquare size={11} className="inline -mt-0.5" /> {s.notes.length}</> : null}</p>
                   </div>
                   <div className="hidden md:block text-[12px]">
-                    <p>Archived {s.archived_at ? new Date(s.archived_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}</p>
+                    <p>Admin archived {day(s.archived_at)}</p>
+                    <p style={{ color: s.user_closed_at ? ARTIST : "var(--text-muted)" }}>{s.user_closed_at ? `Artist archived ${day(s.user_closed_at)}` : "Artist hasn't archived it"}</p>
                     <p style={{ color: "var(--text-muted)" }}>{fmtDay(s.start_at, { day: "numeric", month: "short" })} → {s.delivered_at ? new Date(s.delivered_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : fmtDay(s.due_at, { day: "numeric", month: "short" })} · {s.revisions_used} revision{s.revisions_used === 1 ? "" : "s"}</p>
                   </div>
                   <button onClick={() => setRestoring(s)} className="justify-self-end h-9 px-3 rounded-md text-[12.5px] font-bold flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><RotateCcw size={14} />Unarchive</button>
@@ -102,7 +125,8 @@ function Inner() {
           </div>
         </>}
       </main>
-      {restoring && <RestoreDialog s={restoring} onClose={() => setRestoring(null)} onRestored={() => { setRestoring(null); void reload(); }} />}
+      {archiving && <ArchiveDialog s={archiving} onClose={() => setArchiving(null)} onArchived={() => { setArchiving(null); void reload(); void live.reload(); }} />}
+      {restoring && <RestoreDialog s={restoring} onClose={() => setRestoring(null)} onRestored={() => { setRestoring(null); void reload(); void live.reload(); }} />}
     </div>
   );
 }

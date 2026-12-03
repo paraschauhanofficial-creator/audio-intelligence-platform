@@ -71,6 +71,7 @@ function dueFor(start: string, blocked: Map<string, string>) {
 }
 
 async function loadSessions(db: Db, q: { userId?: string; all?: boolean; archived?: boolean }): Promise<Session[]> {
+  if (!q.all && q.archived) return loadMyArchived(db, String(q.userId));
   let sq = db.from("studio_sessions").select(SESSION_COLS).order(q.archived ? "archived_at" : "created_at", { ascending: false }).limit(q.all ? 300 : 50);
   if (!q.all) sq = sq.eq("user_id", q.userId).is("user_closed_at", null).neq("status", "archived");   // artists: closed / archived ones disappear
   else sq = q.archived ? sq.eq("status", "archived") : sq.neq("status", "archived");
@@ -97,6 +98,18 @@ async function loadSessions(db: Db, q: { userId?: string; all?: boolean; archive
   }));
 }
 
+/** An artist's own archived projects (they archived it, or the studio did) — a read-only summary:
+ *  no files, links or notes are sent, only how many files there were. */
+async function loadMyArchived(db: Db, userId: string): Promise<Session[]> {
+  const { data, error } = await db.from("studio_sessions").select(SESSION_COLS).eq("user_id", userId).order("updated_at", { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  const rows = ((data ?? []) as unknown as Session[]).filter(s => s.user_closed_at || s.status === "archived");
+  if (!rows.length) return [];
+  const { data: files } = await db.from("studio_session_files").select("session_id").in("session_id", rows.map(s => s.id));
+  return rows.map(s => ({ ...s, brief: null, reference_url: null, archive_name: null, files: [], notes: [],
+    file_count: (files ?? []).filter((f: { session_id: string }) => f.session_id === s.id).length }));
+}
+
 const setupError = (e: unknown) => /relation|does not exist|schema cache/i.test(String((e as Error)?.message ?? e));
 
 export async function GET(req: Request) {
@@ -106,12 +119,13 @@ export async function GET(req: Request) {
   const me = await roleOf(db, u.id);
   const scope = new URL(req.url).searchParams.get("scope");
   const wantAll = scope === "all" || scope === "archived";
+  const mineArchived = scope === "mine-archived";   // any signed-in user: their own archived projects
   const admin = me.role === "admin";
   if (wantAll && !admin) { void logAdminProbe(req, `/api/sessions?scope=${scope}`); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
   try {
     const [sessions, avail, blocks] = await Promise.all([
-      loadSessions(db, wantAll ? { all: true, archived: scope === "archived" } : { userId: u.id }),
-      availability(db, wantAll),
+      loadSessions(db, wantAll ? { all: true, archived: scope === "archived" } : { userId: u.id, archived: mineArchived }),
+      mineArchived ? Promise.resolve(null) : availability(db, wantAll),
       wantAll ? db.from("studio_blocks").select("day, reason").gte("day", addDays(today(), -1)).order("day").limit(200).then((r: { data: unknown }) => r.data ?? []) : Promise.resolve([]),
     ]);
     return NextResponse.json({ me: { id: u.id, role: me.role, admin }, sessions, availability: avail, blocks });
@@ -172,7 +186,7 @@ export async function POST(req: Request) {
   if (se || !s) return fail("Session not found", 404);
   const owner = s.user_id === u.id;
   if (!owner && !admin) { void logAdminProbe(req, `/api/sessions:${action}:foreign`); return fail("Not your session", 403); }
-  if (!admin && (s.status === "archived" || s.user_closed_at)) return fail("This session is closed", 404);
+  if (!admin && (s.status === "archived" || s.user_closed_at)) return fail("This session is archived", 404);
   const asStudio = admin && (b.asStudio === true || !owner);
   const st = stageOf(s.stage);
 
@@ -232,11 +246,11 @@ export async function POST(req: Request) {
 
   // ── the artist saved their files and closes the finished project (it disappears for them) ──
   if (action === "close") {
-    if (!owner) return fail("Only the artist can close their project");
-    if (s.status !== "delivered" && s.status !== "cancelled") return fail("You can close the project once the final master is delivered");
+    if (!owner) return fail("Only the artist can archive their project");
+    if (s.status !== "delivered" && s.status !== "cancelled") return fail("You can archive the project once the final master is delivered");
     const { error } = await db.from("studio_sessions").update({ user_closed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", id);
     if (error) return fail(error.message, 500);
-    await notify(db, await adminIds(db), `${s.title}: artist closed the project`, `${me.name || me.email || "The artist"} saved their files and closed ${s.code}. You can archive it now.`);
+    await notify(db, await adminIds(db), `${s.title}: artist archived it`, `${me.name || me.email || "The artist"} archived ${s.code} from their list. It stays in your Studio Session until you archive it.`);
     return NextResponse.json({ ok: true });
   }
 

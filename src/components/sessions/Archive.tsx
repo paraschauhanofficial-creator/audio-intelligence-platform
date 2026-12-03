@@ -3,7 +3,8 @@
 //  • buildBackup: every file stored on the platform + a "Session info.txt" (brief, links, notes)
 //    → one ZIP, with a SHA-256 fingerprint per file (used to recognise the files on unarchive).
 //  • ArchiveDialog (admin): download the backup, then archive (files are removed from storage).
-//  • FinishCard (artist): download everything when the track is delivered, then close the project.
+//  • FinishCard (artist): download everything (ZIP or one by one), then archive it from their own list.
+//    The studio still sees it — marked "Artist archived" — until the admin archives it.
 //  • RestoreDialog (admin, Archive page): give the backup ZIP or single files back; matching files
 //    are re-uploaded and the session is unarchived.
 import { useRef, useState } from "react";
@@ -87,6 +88,7 @@ export function ArchiveDialog({ s, onClose, onArchived }: { s: Session; onClose:
         a “Session info.txt” with the brief, {links.length} link{links.length === 1 ? "" : "s"} and all notes. Then archive: the files are removed from storage to free space,
         and the session moves to <b style={{ color: "var(--text)" }}>Archive</b>. To bring it back, you&apos;ll give that ZIP (or the single files) again.
       </p>
+      {s.user_closed_at && <p className="text-xs mt-3 flex gap-2 rounded-lg p-2.5" style={{ background: "rgba(0,183,255,.1)", color: ARTIST }}><Check size={14} className="shrink-0 mt-0.5" />The artist already archived this from their list on {new Date(s.user_closed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}.</p>}
       {s.status === "active" && <p className="text-xs mt-3 flex gap-2 rounded-lg p-2.5" style={{ background: "rgba(240,165,0,.1)", color: "#F0A500" }}><AlertTriangle size={14} className="shrink-0 mt-0.5" />This session is still in progress — the artist won&apos;t see it while it&apos;s archived.</p>}
       <ol className="mt-4 flex flex-col gap-2">
         <li className="rounded-xl border p-3 flex items-center gap-3" style={{ borderColor: step === "saved" || step === "archiving" ? NS : "var(--border)" }}>
@@ -109,45 +111,82 @@ export function ArchiveDialog({ s, onClose, onArchived }: { s: Session; onClose:
   );
 }
 
-/** Artist: the track is delivered — download everything, then close the project. */
+/** Artist: the track is delivered — download everything (ZIP or file by file), then archive it from their list.
+ *  This only clears the artist's list (user_closed_at). The studio still sees it until the admin archives it. */
 export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }) {
-  const [busy, setBusy] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [saved, setSaved] = useState(false), [ask, setAsk] = useState(false);
-  const stored = s.files.filter(f => f.path && !f.archived);
+  const [busy, setBusy] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [got, setGot] = useState<Set<string>>(new Set()), [ask, setAsk] = useState(false);
+  const stored = s.files.filter(f => f.path && !f.archived), links = s.files.filter(f => f.url);
+  const mark = (k: string) => setGot(g => new Set(g).add(k));
   const zip = async () => {
     setBusy("zip"); setErr("");
-    try { const b = await buildBackup(s, setMsg); saveBlob(b.blob, `${s.code} ${safeName(s.title)} - all files.zip`); setSaved(true); setAsk(true); }
+    try { const b = await buildBackup(s, setMsg); saveBlob(b.blob, `${s.code} ${safeName(s.title)} - all files.zip`); mark("zip"); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(""); setMsg(""); }
   };
-  const close = async () => {
-    setBusy("close"); setErr("");
+  const one = async (f: SessionFile) => {
+    setBusy(f.id); setErr("");
+    try {
+      const r = await api<{ url: string; link?: boolean }>("/api/sessions", { method: "POST", body: JSON.stringify({ action: "fileUrl", sessionId: s.id, fileId: f.id, download: true }) });
+      if (r.link) window.open(r.url, "_blank", "noopener"); else { const a = document.createElement("a"); a.href = r.url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); }
+      mark(f.id);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
+  const archive = async () => {
+    setBusy("archive"); setErr("");
     try { await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "close", sessionId: s.id }) }); onClosed(); }
     catch (e) { setErr((e as Error).message); setBusy(""); }
   };
+  const saved = got.size > 0;
   return (
     <section className="rounded-2xl border p-4 sm:p-5" style={{ background: "linear-gradient(180deg, var(--ns-soft), var(--surface))", borderColor: `color-mix(in srgb, ${NS} 45%, transparent)` }}>
-      <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: NS }}><PartyPopper size={13} />Your track is complete</p>
-      <p className="text-[15px] font-bold mt-1.5">Save your files, then close the project</p>
+      <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: NS }}><PartyPopper size={13} />{s.status === "cancelled" ? "This session was cancelled" : "Your track is complete"}</p>
+      <p className="text-[15px] font-bold mt-1.5">Save your files, then archive the project</p>
       <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
-        {`Download everything in one ZIP (${stored.length} file${stored.length === 1 ? "" : "s"} + a summary with your links and notes), or file by file below. `}
-        When you close the project it leaves your Studio Session — the files aren&apos;t kept here afterwards.
+        Archiving clears it from your Studio Session. You&apos;ll be asked to download your files first — all in one ZIP or one by one.
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
-        <button onClick={zip} disabled={!!busy} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-60" style={primary}>
-          {busy === "zip" ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{saved ? "Download ZIP again" : "Download all (.zip)"}
-        </button>
-        <button onClick={() => setAsk(true)} disabled={!!busy} className="h-9 px-4 rounded-md border text-sm font-semibold" style={{ borderColor: "var(--border)" }}>I&apos;ve saved my files — close project</button>
+        <button onClick={() => setAsk(true)} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5" style={primary}><ArchiveIcon size={14} />Archive project</button>
       </div>
-      {busy === "zip" && msg && <p className="text-[11.5px] mt-2" style={{ color: "var(--text-muted)" }}>{msg}</p>}
-      {err && <p className="text-xs mt-2" style={{ color: "#EF4444" }}>{err}</p>}
       {ask && (
-        <Modal title="Close this project?" onClose={() => setAsk(false)}>
+        <Modal title={`Archive ${s.title}?`} onClose={() => { if (busy !== "archive") setAsk(false); }}>
           <p className="text-sm mt-2" style={{ color: "var(--text-muted)" }}>
-            {saved ? "Your ZIP is downloading — check it's in your Downloads folder." : "Make sure you've downloaded the files you need (the final master especially)."}
-            {" "}After closing, <b style={{ color: "var(--text)" }}>{s.title}</b> disappears from your Studio Session.
+            Download what you want to keep first. After archiving, <b style={{ color: "var(--text)" }}>{s.title}</b> leaves your Studio Session and its files are no longer available to you here.
           </p>
-          <div className="flex justify-end gap-2 mt-4">
-            <button onClick={() => setAsk(false)} className="h-9 px-4 rounded-md border text-sm font-semibold" style={{ borderColor: "var(--border)" }}>Not yet</button>
-            <button onClick={close} disabled={busy === "close"} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5" style={primary}>{busy === "close" && <Loader2 size={14} className="animate-spin" />}Yes, close project</button>
+
+          <div className="rounded-xl border p-3 mt-4 flex items-center gap-3" style={{ borderColor: got.has("zip") ? NS : "var(--border)" }}>
+            <span className="w-8 h-8 rounded-lg grid place-items-center shrink-0" style={{ background: NS_SOFT, color: NS }}>{got.has("zip") ? <Check size={15} /> : <Download size={15} />}</span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold">Everything in one ZIP</p>
+              <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>{busy === "zip" && msg ? msg : `${stored.length} file${stored.length === 1 ? "" : "s"} + a summary with your links and notes`}</p>
+            </div>
+            <button onClick={zip} disabled={!!busy} className="h-9 px-3 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-60 shrink-0" style={got.has("zip") ? { border: "1px solid var(--border)" } : primary}>
+              {busy === "zip" ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{got.has("zip") ? "Again" : "Download .zip"}
+            </button>
+          </div>
+
+          {(stored.length > 0 || links.length > 0) && <>
+            <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] mt-4 mb-1.5" style={{ color: "var(--text-muted)" }}>Or one by one</p>
+            <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1">
+              {[...stored, ...links].map(f => (
+                <div key={f.id} className="flex items-center gap-2.5 rounded-lg border px-2.5 py-2" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[12.5px] font-semibold truncate">{f.name}</p>
+                    <p className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>Stage {f.stage} · {f.from_studio ? "from the studio" : "yours"}{f.size ? ` · ${fmtSize(f.size)}` : ""}{f.url ? " · link" : ""}</p>
+                  </div>
+                  <button onClick={() => one(f)} disabled={!!busy} className="h-8 px-2.5 rounded-md border text-[12px] font-semibold flex items-center gap-1 shrink-0 disabled:opacity-60" style={{ borderColor: got.has(f.id) ? NS : "var(--border)", color: got.has(f.id) ? NS : undefined }}>
+                    {busy === f.id ? <Loader2 size={13} className="animate-spin" /> : got.has(f.id) ? <Check size={13} /> : <Download size={13} />}{f.url ? "Open" : got.has(f.id) ? "Saved" : "Download"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>}
+
+          {err && <p className="text-xs mt-3" style={{ color: "#EF4444" }}>{err}</p>}
+          <div className="flex flex-wrap items-center justify-end gap-2 mt-4 pt-3" style={{ borderTop: "1px solid var(--border)" }}>
+            {!saved && <p className="text-[11.5px] mr-auto" style={{ color: "#F0A500" }}>You haven&apos;t downloaded anything yet.</p>}
+            <button onClick={() => setAsk(false)} disabled={busy === "archive"} className="h-9 px-4 rounded-md border text-sm font-semibold" style={{ borderColor: "var(--border)" }}>Not yet</button>
+            <button onClick={archive} disabled={!!busy} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-60" style={primary}>
+              {busy === "archive" ? <Loader2 size={14} className="animate-spin" /> : <ArchiveIcon size={14} />}{saved ? "Archive" : "Archive anyway"}
+            </button>
           </div>
         </Modal>
       )}

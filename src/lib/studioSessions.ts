@@ -53,6 +53,7 @@ export interface Session {
   payment: "pending" | "paid" | "waived";       // charged separately from the plan, set by the admin
   archived_at?: string | null; archived_status?: string | null; archive_name?: string | null; user_closed_at?: string | null;
   files: SessionFile[]; notes: SessionNote[];
+  file_count?: number;                          // artist archived list: files are not sent, only the count
   artist?: { name: string; email: string | null; plan: string | null; role: string | null };   // admin view only
 }
 export interface Availability { capacity: number; nextFree: string; nextDue: string; days?: { day: string; load: number; waiting: number; blocked: string | null }[] }

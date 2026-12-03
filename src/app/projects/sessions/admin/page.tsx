@@ -8,7 +8,7 @@ import { Activity, Timer, RefreshCcw, AlertTriangle, PenLine, Loader2, ChevronDo
 import Navbar from "@/components/Navbar";
 import { api } from "@/lib/music/client";
 import { useSessions } from "@/components/sessions/useSessions";
-import { SessionDetail, Bar, StatusPill, PaymentPill, Pill, sessionsCss, NS, ARTIST } from "@/components/sessions/SessionView";
+import { SessionDetail, Bar, StatusPill, PaymentPill, Pill, ArchivedBy, sessionsCss, NS, ARTIST } from "@/components/sessions/SessionView";
 import { Filters, applyFilter, NO_FILTER, SessionsTabs, type SessionFilter } from "@/components/sessions/Filters";
 import { SESSION_COLOR, SESSION_DAYS, FREE_REVISIONS, STUDIO_CAPACITY, progressOf, stageOf, waitingOn, fmtDay, today } from "@/lib/studioSessions";
 
@@ -133,12 +133,12 @@ function Inner() {
                       <div className="min-w-0"><p className="font-semibold truncate">{s.artist?.name}</p><p className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>{s.artist?.role === "super_user" ? "Super user" : s.artist?.plan ?? ""}</p></div>
                     </div>
                     <div className="min-w-0 hidden md:block"><p className="font-semibold truncate">{s.title}</p><p className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>{s.code}</p></div>
-                    <div className="hidden md:flex flex-wrap gap-1">{s.status === "active" ? <Pill color={w === "artist" ? ARTIST : NS}>{st.n} · {st.title}</Pill> : <StatusPill s={s} />}<PaymentPill s={s} /></div>
+                    <div className="hidden md:flex flex-wrap gap-1">{s.status === "active" ? <Pill color={w === "artist" ? ARTIST : NS}>{st.n} · {st.title}</Pill> : <StatusPill s={s} />}<PaymentPill s={s} /><ArchivedBy s={s} /></div>
                     <div className="hidden md:block"><Bar pct={s.status === "delivered" ? 100 : p.pct} h={6} /><p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>{s.status === "active" ? `Day ${p.day} / ${SESSION_DAYS}${s.paused_days ? ` · +${s.paused_days}d` : ""}` : s.status}</p></div>
                     <div className="hidden md:block"><p className="font-semibold" style={{ color: p.late ? "#EF4444" : s.status === "active" && p.left <= 3 ? "#F0A500" : undefined }}>{fmtDay(s.due_at, { day: "numeric", month: "short" })}</p><p className="text-[11px]" style={{ color: "var(--text-muted)" }}>{s.status === "active" ? (p.late ? `${-p.left}d late` : `${p.left} days`) : ""}</p></div>
                     <p className="hidden md:block text-sm">{s.revisions_used} / {FREE_REVISIONS}</p>
                     <span className="flex items-center gap-2 justify-self-end">
-                      <span className="md:hidden">{s.status === "active" ? <Pill color={w === "artist" ? ARTIST : NS}>{w === "artist" ? "Artist" : "You"}</Pill> : <StatusPill s={s} />}</span>
+                      <span className="md:hidden flex gap-1">{s.user_closed_at ? <ArchivedBy s={s} /> : s.status === "active" ? <Pill color={w === "artist" ? ARTIST : NS}>{w === "artist" ? "Artist" : "You"}</Pill> : <StatusPill s={s} />}</span>
                       <span className="hidden md:inline">{s.status === "active" && <Pill color={w === "artist" ? ARTIST : NS}>{w === "artist" ? "Artist" : "You"}</Pill>}</span>
                       {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                     </span>

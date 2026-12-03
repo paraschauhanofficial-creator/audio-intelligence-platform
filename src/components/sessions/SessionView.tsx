@@ -37,6 +37,16 @@ export function StatusPill({ s }: { s: Session }) {
   return w === "artist" ? <Pill color={ARTIST}>Artist&apos;s turn</Pill> : <Pill color={NS}>In production</Pill>;
 }
 
+/** Who archived it: the artist (cleared it from their list), the admin (backed up + removed from storage), or both. */
+export function ArchivedBy({ s }: { s: Session }) {
+  const d = (x: string | null | undefined) => x ? new Date(x).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "";
+  const byArtist = !!s.user_closed_at, byAdmin = s.status === "archived";
+  if (byArtist && byAdmin) return <Pill color="#9ab3ae">Archived · artist & admin</Pill>;
+  if (byArtist) return <span title={`The artist archived it from their list on ${d(s.user_closed_at)} — archive it to back it up and free storage`}><Pill color={ARTIST}>Artist archived · {d(s.user_closed_at)}</Pill></span>;
+  if (byAdmin) return <Pill color="#9ab3ae">Admin archived · {d(s.archived_at)}</Pill>;
+  return null;
+}
+
 export function PaymentPill({ s }: { s: Session }) {
   const pay = s.payment ?? "pending";
   return <Pill color={pay === "paid" ? "#22C55E" : pay === "waived" ? "#9ab3ae" : "#F0A500"}>{PAYMENT_LABEL[pay]}</Pill>;
@@ -190,6 +200,7 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
               <span className="text-[11px] font-mono px-2 py-0.5 rounded" style={{ background: "var(--card)", color: "var(--text-muted)" }}>{s.code}</span>
               <StatusPill s={s} />
               <PaymentPill s={s} />
+              {controls || canArchive ? <ArchivedBy s={s} /> : null}
             </div>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
               {s.artist && <><b style={{ color: "var(--text)" }}>{s.artist.name}</b> · </>}
