@@ -107,6 +107,11 @@ function EventRow({ e, now, fresh }: { e: AdminEvent; now: number; fresh: boolea
       <p className="text-[10px] font-mono truncate mt-0.5" style={{ color: "var(--text-muted)" }}>
         {e.path ?? ""}{e.ip ? ` · ${e.ip}` : ""}{e.detail?.project ? ` · project ${String(e.detail.project).slice(0, 8)}…` : ""}
       </p>
+      {e.kind === "page_error" && e.detail?.message ? (
+        <p className="text-[10.5px] font-mono mt-1 break-words" style={{ color: "#F59E0B" }} title={String(e.detail.stack ?? "")}>
+          {String(e.detail.message).slice(0, 240)}{e.detail.browser ? <span style={{ color: "var(--text-muted)" }}> · {String(e.detail.browser)}</span> : null}
+        </p>
+      ) : null}
     </div>
   );
 }

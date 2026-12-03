@@ -15,7 +15,8 @@ export type EventKind =
   | "rate_limited"     // a flood of requests
   | "invalid_session"  // calls with an invalid / forged session token
   | "devtools"         // a non-admin opened the browser's developer tools
-  | "cron_guess";      // a wrong scheduler secret
+  | "cron_guess"       // a wrong scheduler secret
+  | "page_error";      // a page crashed in someone's browser (the error is attached)
 
 export const KIND_LABEL: Record<EventKind, string> = {
   login: "Signed in",
@@ -27,6 +28,7 @@ export const KIND_LABEL: Record<EventKind, string> = {
   invalid_session: "Forged or expired session token",
   devtools: "Opened developer tools",
   cron_guess: "Wrong scheduler secret",
+  page_error: "Page crashed for a user",
 };
 
 export function clientIp(req: Request | null): string | null {
