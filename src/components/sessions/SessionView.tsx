@@ -223,7 +223,12 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
         <Timeline s={s} />
       </section>
       {archiving && <ArchiveDialog s={s} onClose={() => setArchiving(false)} onArchived={() => { setArchiving(false); (onGone ?? onChanged)(); }} />}
-      {!controls && owner && (s.status === "delivered" || s.status === "cancelled") && <FinishCard s={s} onClosed={() => (onGone ?? onChanged)()} />}
+      {!controls && owner && (s.status === "delivered" || s.status === "cancelled") && !s.user_closed_at && <FinishCard s={s} onClosed={() => (onGone ?? onChanged)()} />}
+      {owner && s.user_closed_at && s.status !== "archived" && (
+        <p className="rounded-xl border px-4 py-3 text-sm flex items-center gap-2" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text-muted)" }}>
+          <Check size={15} style={{ color: NS }} />You archived this from your list on {new Date(s.user_closed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}.
+        </p>
+      )}
 
       <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-4 items-start">
         {/* files */}

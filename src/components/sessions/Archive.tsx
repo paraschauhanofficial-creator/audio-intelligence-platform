@@ -132,8 +132,10 @@ export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }
   };
   const archive = async () => {
     setBusy("archive"); setErr("");
-    try { await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "close", sessionId: s.id }) }); onClosed(); }
-    catch (e) { setErr((e as Error).message); setBusy(""); }
+    try {
+      await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "close", sessionId: s.id }) });
+      setBusy(""); setAsk(false); onClosed();          // never leave the pop-up spinning after it worked
+    } catch (e) { setErr((e as Error).message); setBusy(""); }
   };
   const saved = got.size > 0;
   return (

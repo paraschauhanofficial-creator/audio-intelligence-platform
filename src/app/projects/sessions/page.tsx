@@ -109,7 +109,8 @@ function Inner() {
                 {list.length === 0 && <p className="text-xs p-2" style={{ color: "var(--text-muted)" }}>No sessions match these filters.</p>}
               </div>
             </aside>
-            {sel ? <SessionDetail s={sel} controls={false} canArchive={data.me.admin} viewerId={data.me.id} onChanged={() => { void reload(); if (!admin) void loadMine(); }} /> : null}
+            {sel ? <SessionDetail s={sel} controls={false} canArchive={data.me.admin} viewerId={data.me.id} onChanged={() => { void reload(); if (!admin) void loadMine(); }}
+              onGone={() => { router.replace("/projects/sessions", { scroll: false }); void reload(); if (!admin) { void loadMine(); setTab("archived"); } }} /> : null}
           </div>
         ))}
       </main>
