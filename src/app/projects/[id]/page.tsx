@@ -41,6 +41,7 @@ export default function ProjectPage() {
   const router = useRouter();
 
   const [project, setProject] = useState<any>(null);
+  const [missing, setMissing] = useState(false);   // deleted, someone else's, or a wrong link — don't show the loading skeleton forever
   const [files, setFiles] = useState<any[]>([]);
   const [daysRemaining, setDaysRemaining] = useState(0);
   const [editing, setEditing] = useState(false);
@@ -307,8 +308,9 @@ const loadProject = async () => {
       .eq("id", params.id)
       .single();
 
-    if (error) {
-      console.error(error);
+    if (error || !data) {
+      if (error) console.error(error);
+      setMissing(true);
       return;
     }
 
@@ -696,6 +698,20 @@ const saveProjectDetails = async () => {
   const isStems = project?.workflow === "ai_assisted_stems" || project?.workflow === "producer_mode_stems";
   const accentColor = isProducer ? "#14D8C4" : "#00B7FF";
   const workflowLabel = isProducer ? "Take Control" : "You Handle It";
+
+  if (!project && missing) {
+    return (
+      <div className="min-h-screen" style={{ backgroundColor: "var(--background)", color: "var(--text)" }}>
+        <Navbar accentColor="#00B7FF" />
+        <div className="max-w-xl mx-auto px-4 sm:px-8 pt-28 pb-16 text-center">
+          <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: "#00B7FF" }}>Project not found</p>
+          <h1 className="text-2xl font-extrabold tracking-tight mt-2">This project isn&apos;t available</h1>
+          <p className="text-sm mt-2" style={{ color: "var(--text-muted)" }}>It may have been deleted, or the link is wrong. Your other projects are safe.</p>
+          <button onClick={() => router.push("/projects/list")} className="mt-6 h-10 px-5 rounded-md text-sm font-bold" style={{ backgroundColor: "#00B7FF", color: "#00141c" }}>Go to my projects</button>
+        </div>
+      </div>
+    );
+  }
 
   if (!project) {
     return (
