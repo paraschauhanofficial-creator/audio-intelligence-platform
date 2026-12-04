@@ -88,4 +88,4 @@ export const waitingOn = (s: Pick<Session, "stage" | "status">): Who | null => (
 
 /** Safe file name for downloads / backups. */
 export const safeName = (s: string) => s.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 100) || "file";
-export const fmtSize = (b: number | null | undefined) => (b == null ? "" : b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
+export const fmtSize = (b: number | null | undefined) => (b == null ? "" : b <= 0 ? "0 KB" : b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))} KB` : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);

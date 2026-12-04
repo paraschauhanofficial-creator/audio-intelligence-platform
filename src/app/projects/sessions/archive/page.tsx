@@ -8,7 +8,7 @@ import Navbar from "@/components/Navbar";
 import { useSessions } from "@/components/sessions/useSessions";
 import { sessionsCss, NS, PaymentPill, Pill, ArchivedBy, ARTIST } from "@/components/sessions/SessionView";
 import { SessionsTabs } from "@/components/sessions/Filters";
-import { RestoreDialog, ArchiveDialog, backupName } from "@/components/sessions/Archive";
+import { RestoreDialog, ArchiveDialog, backupName, type RestoreResult } from "@/components/sessions/Archive";
 import { SESSION_COLOR, fmtDay, fmtSize, type Session } from "@/lib/studioSessions";
 
 export default function StudioSessionArchivePage() {
@@ -25,6 +25,7 @@ function Inner() {
   const live = useSessions("all");   // to list what artists archived that the studio hasn't yet
   const [q, setQ] = useState(""), [artist, setArtist] = useState("");
   const [restoring, setRestoring] = useState<Session | null>(null), [archiving, setArchiving] = useState<Session | null>(null);
+  const [back, setBack] = useState<RestoreResult | null>(null);   // "NS-001 is back" banner after an unarchive
   const waiting = useMemo(() => (live.data?.me.admin ? live.data.sessions : []).filter(s => s.user_closed_at && s.status !== "archived"), [live.data]);
   const day = (x: string | null | undefined) => x ? new Date(x).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
   useEffect(() => { if (data && !data.me.admin) router.replace("/projects/sessions"); }, [data, router]);
@@ -61,6 +62,20 @@ function Inner() {
               </div>
             ))}
           </div>
+
+          {back && (
+            <div className="mt-5 rounded-xl border p-3.5 flex flex-wrap items-center gap-3" role="status" style={{ borderColor: `color-mix(in srgb, ${NS} 50%, transparent)`, background: "var(--ns-soft)" }}>
+              <span className="w-8 h-8 rounded-full grid place-items-center shrink-0" style={{ background: NS, color: "var(--ns-ink)" }}><RotateCcw size={15} /></span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold" style={{ color: NS }}>{back.session.code} {back.session.title} was unarchived</p>
+                <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  {back.restored.length} file{back.restored.length === 1 ? "" : "s"} uploaded back{back.leftArchived.length ? ` · ${back.leftArchived.length} still archived` : ""} · now {back.status === "delivered" ? "Delivered" : back.status === "cancelled" ? "Cancelled" : "Active"} in Studio Session
+                </p>
+              </div>
+              <a href={`/projects/sessions?id=${back.session.id}`} className="h-8 px-3 rounded-md text-[12.5px] font-bold flex items-center" style={{ background: NS, color: "var(--ns-ink)" }}>Open session</a>
+              <button onClick={() => setBack(null)} aria-label="Dismiss" className="h-8 w-8 rounded-md border grid place-items-center text-sm" style={{ borderColor: "var(--border)" }}>✕</button>
+            </div>
+          )}
 
           {waiting.length > 0 && (
             <section className="mt-5 rounded-2xl border p-3 sm:p-4" style={{ borderColor: "color-mix(in srgb, #00B7FF 40%, transparent)", background: "color-mix(in srgb, #00B7FF 6%, var(--surface))" }}>
@@ -126,7 +141,7 @@ function Inner() {
         </>}
       </main>
       {archiving && <ArchiveDialog s={archiving} onClose={() => setArchiving(null)} onArchived={() => { setArchiving(null); void reload(); void live.reload(); }} />}
-      {restoring && <RestoreDialog s={restoring} onClose={() => setRestoring(null)} onRestored={() => { setRestoring(null); void reload(); void live.reload(); }} />}
+      {restoring && <RestoreDialog s={restoring} onClose={() => setRestoring(null)} onRestored={r => { setRestoring(null); setBack(r); void reload(); void live.reload(); }} />}
     </div>
   );
 }

@@ -195,21 +195,30 @@ export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }
 }
 
 /** Admin (Archive page): give back the backup ZIP or single files → re-upload what matches → unarchive. */
-export function RestoreDialog({ s, onClose, onRestored }: { s: Session; onClose: () => void; onRestored: () => void }) {
+export type RestoreResult = { session: Session; restored: string[]; leftArchived: string[]; status: string };
+
+export function RestoreDialog({ s, onClose, onRestored }: { s: Session; onClose: () => void; onRestored: (r: RestoreResult) => void }) {
   const archived = s.files.filter(f => f.archived && f.path);
   const input = useRef<HTMLInputElement>(null);
   const [found, setFound] = useState<Record<string, { data: Uint8Array; from: string }>>({});
   const [busy, setBusy] = useState(""), [err, setErr] = useState(""), [over, setOver] = useState(false);
+  // per-file progress while restoring: waiting → uploading → done (or failed)
+  const [state, setState] = useState<Record<string, "uploading" | "done" | "failed">>({});
+  const [scanNote, setScanNote] = useState("");
+  const [result, setResult] = useState<RestoreResult | null>(null);
   // fingerprint → every archived file with it (the same file can be in a session twice)
   const want = new Map<string, SessionFile[]>();
   for (const f of archived) want.set(f.sha256 ?? "", [...(want.get(f.sha256 ?? "") ?? []), f]);
   const sizes = new Set(archived.map(f => f.size ?? -1));
 
   const scan = async (files: FileList | File[]) => {
-    setErr(""); const next = { ...found }; let checked = 0;
+    setErr(""); setScanNote(""); const next = { ...found }; let checked = 0;
+    const before = Object.keys(next).length;
+    const names = Array.from(files).map(f => f.name);
     try {
       for (const file of Array.from(files)) {
         const isZip = /\.zip$/i.test(file.name) || file.type === "application/zip";
+        setBusy(isZip ? `Opening ${file.name}…` : `Reading ${file.name}…`);
         const items: { name: string; size: number; read: () => Promise<Uint8Array> }[] = isZip
           ? await readZip(file)
           : [{ name: file.name, size: file.size, read: async () => new Uint8Array(await file.arrayBuffer()) }];
@@ -221,47 +230,116 @@ export function RestoreDialog({ s, onClose, onRestored }: { s: Session; onClose:
         }
       }
       setFound(next);
-      if (!checked) setErr("None of those files are the right size to be from this backup.");
+      const added = Object.keys(next).length - before, total = Object.keys(next).length;
+      const what = names.length === 1 ? names[0] : `${names.length} files`;
+      if (!checked) setErr(`Nothing in ${what} matches this session's archived files (wrong backup?).`);
+      else if (added === 0) setScanNote(`Checked ${what} — no new matches (${total} of ${archived.length} found so far).`);
+      else setScanNote(`Found ${added} file${added === 1 ? "" : "s"} in ${what} · ${total} of ${archived.length} ready to restore.`);
     } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
   };
   const restore = async () => {
     setErr("");
+    const restored: string[] = [];
     try {
       for (const f of archived) {
-        const hit = found[f.id]; if (!hit) continue;
-        setBusy(`Uploading ${f.name}…`);
-        const { error } = await supabase.storage.from("project-files").upload(f.path!, new Blob([hit.data as Uint8Array<ArrayBuffer>]), { upsert: true });
-        if (error && !/exists/i.test(error.message)) throw new Error(`${f.name}: ${error.message}`);
-        await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "restoreFile", sessionId: s.id, fileId: f.id, sha256: f.sha256 }) });
+        const hit = found[f.id]; if (!hit || state[f.id] === "done") { if (state[f.id] === "done") restored.push(f.name); continue; }
+        setState(st => ({ ...st, [f.id]: "uploading" }));
+        setBusy(`Uploading ${f.name} (${fmtSize(f.size)})…`);
+        try {
+          const { error } = await supabase.storage.from("project-files").upload(f.path!, new Blob([hit.data as Uint8Array<ArrayBuffer>]), { upsert: true });
+          if (error && !/exists/i.test(error.message)) throw new Error(`${f.name}: ${error.message}`);
+          await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "restoreFile", sessionId: s.id, fileId: f.id, sha256: f.sha256 }) });
+          setState(st => ({ ...st, [f.id]: "done" })); restored.push(f.name);
+        } catch (e) { setState(st => ({ ...st, [f.id]: "failed" })); throw e; }
       }
       setBusy("Unarchiving…");
-      await api("/api/sessions", { method: "POST", body: JSON.stringify({ action: "unarchive", sessionId: s.id }) });
-      onRestored();
-    } catch (e) { setErr((e as Error).message); setBusy(""); }
+      const r = await api<{ status?: string }>("/api/sessions", { method: "POST", body: JSON.stringify({ action: "unarchive", sessionId: s.id }) });
+      const res: RestoreResult = { session: s, restored, leftArchived: archived.filter(f => !found[f.id]).map(f => f.name), status: r.status ?? s.archived_status ?? "delivered" };
+      setResult(res); setBusy("");
+    } catch (e) { setErr(`${(e as Error).message} — nothing else was changed; fix it and press Restore again.`); setBusy(""); }
   };
   const n = Object.keys(found).length;
+  const doneN = Object.values(state).filter(x => x === "done").length;
+  const restoring = busy.startsWith("Uploading") || busy === "Unarchiving…";
+  const finish = () => { if (result) onRestored(result); else onClose(); };
+  const statusWord = (x: string) => x === "delivered" ? "Delivered" : x === "cancelled" ? "Cancelled" : "Active";
+
+  // ── done: say exactly what happened ──
+  if (result) return (
+    <Modal title={`${s.title} is back`} onClose={finish}>
+      <div className="mt-3 rounded-xl p-3.5 flex gap-3" style={{ background: NS_SOFT, border: `1px solid color-mix(in srgb, ${NS} 45%, transparent)` }}>
+        <span className="w-9 h-9 rounded-full grid place-items-center shrink-0" style={primary}><Check size={18} strokeWidth={3} /></span>
+        <div className="min-w-0">
+          <p className="text-sm font-bold" style={{ color: NS }}>Unarchived · {statusWord(result.status)}</p>
+          <p className="text-[12.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+            {archived.length === 0 ? "No stored files to bring back — the session is in Studio Session again."
+              : `${result.restored.length} of ${archived.length} file${archived.length === 1 ? "" : "s"} uploaded back to the platform. ${s.code} is in Studio Session and Studio Session Admin again.`}
+          </p>
+        </div>
+      </div>
+      {archived.length > 0 && (
+        <div className="flex flex-col gap-1.5 mt-3 max-h-64 overflow-y-auto pr-1">
+          {archived.map(f => {
+            const ok = state[f.id] === "done";
+            return (
+              <div key={f.id} className="flex items-center gap-2.5 rounded-lg border px-3 py-2" style={{ borderColor: ok ? `color-mix(in srgb, ${NS} 50%, transparent)` : "var(--border)", background: "var(--card)" }}>
+                <span className="w-5 h-5 rounded-full grid place-items-center shrink-0" style={ok ? primary : { border: "1.5px solid var(--border)", color: "var(--text-muted)" }}>{ok ? <Check size={12} strokeWidth={3} /> : <ArchiveIcon size={11} />}</span>
+                <p className="text-[12.5px] font-semibold truncate flex-1">{f.name}</p>
+                <span className="text-[10.5px] font-bold uppercase tracking-wider shrink-0" style={{ color: ok ? NS : "var(--text-muted)" }}>{ok ? `Uploaded · ${fmtSize(f.size)}` : "Still archived"}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {result.leftArchived.length > 0 && <p className="text-[11.5px] mt-2" style={{ color: ARTIST }}>The files still archived can be restored later: open the session and give them back, or archive and unarchive again with the full ZIP.</p>}
+      <div className="flex flex-wrap justify-end gap-2 mt-4">
+        <a href={`/projects/sessions?id=${s.id}`} className="h-9 px-4 rounded-md border text-sm font-semibold flex items-center" style={{ borderColor: "var(--border)" }}>Open session</a>
+        <button onClick={finish} className="h-9 px-4 rounded-md text-sm font-bold" style={primary}>Done</button>
+      </div>
+    </Modal>
+  );
+
   return (
-    <Modal title={`Unarchive ${s.title}`} onClose={onClose}>
+    <Modal title={`Unarchive ${s.title}`} onClose={() => { if (!restoring) onClose(); }}>
       <p className="text-sm mt-2" style={{ color: "var(--text-muted)" }}>
-        Give back the backup <b style={{ color: "var(--text)" }}>{s.archive_name ?? backupName(s)}</b>{" — or just the files you need."} Each file is recognised by its fingerprint,
+        Give back the backup <b style={{ color: "var(--text)" }}>{s.archive_name ?? backupName(s)}</b>{" — or just the files you need. "}Each file is recognised by its fingerprint,
         so renamed files still match. Matching files go back to the platform; anything you don&apos;t provide stays archived.
       </p>
-      <div onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) void scan(e.dataTransfer.files); }}
-        onClick={() => input.current?.click()} role="button" tabIndex={0} onKeyDown={e => { if (e.key === "Enter") input.current?.click(); }}
-        className="mt-4 rounded-xl border-[1.5px] border-dashed p-4 text-center cursor-pointer" style={{ borderColor: over ? NS : `color-mix(in srgb, ${NS} 45%, transparent)`, background: over ? NS_SOFT : "transparent" }}>
-        <input ref={input} type="file" multiple className="hidden" onChange={e => { if (e.target.files?.length) void scan(e.target.files); e.target.value = ""; }} />
-        <p className="text-sm font-semibold flex items-center justify-center gap-2"><Upload size={15} style={{ color: NS }} />Drop the backup ZIP or single files</p>
-        <p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>Nothing is uploaded until you press Restore</p>
-      </div>
-      <div className="flex flex-col gap-1.5 mt-3">
+      {!restoring && (
+        <div onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) void scan(e.dataTransfer.files); }}
+          onClick={() => input.current?.click()} role="button" tabIndex={0} onKeyDown={e => { if (e.key === "Enter") input.current?.click(); }}
+          className="mt-4 rounded-xl border-[1.5px] border-dashed p-4 text-center cursor-pointer" style={{ borderColor: over ? NS : `color-mix(in srgb, ${NS} 45%, transparent)`, background: over ? NS_SOFT : "transparent" }}>
+          <input ref={input} type="file" multiple className="hidden" onChange={e => { if (e.target.files?.length) void scan(e.target.files); e.target.value = ""; }} />
+          <p className="text-sm font-semibold flex items-center justify-center gap-2"><Upload size={15} style={{ color: NS }} />{n ? "Add more files or another ZIP" : "Drop the backup ZIP or single files"}</p>
+          <p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>Nothing is uploaded until you press Restore</p>
+        </div>
+      )}
+      {scanNote && !restoring && <p className="text-[12px] mt-2.5 flex items-center gap-1.5 font-semibold" style={{ color: NS }}><Check size={13} strokeWidth={3} />{scanNote}</p>}
+
+      {/* progress while uploading */}
+      {restoring && n > 0 && (
+        <div className="mt-4">
+          <div className="flex justify-between text-[11.5px] font-semibold mb-1.5"><span>Uploading to the platform</span><span style={{ color: NS }}>{doneN} of {n}</span></div>
+          <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--card)" }}>
+            <div className="h-full rounded-full transition-all duration-300" style={{ width: `${Math.max(4, (doneN / n) * 100)}%`, background: NS }} />
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1.5 mt-3 max-h-72 overflow-y-auto pr-1">
         {archived.length === 0 && <p className="text-xs" style={{ color: "var(--text-muted)" }}>This session had no files stored on the platform (links only) — you can unarchive it straight away.</p>}
         {archived.map(f => {
-          const hit = found[f.id];
+          const hit = found[f.id], st = state[f.id];
+          const label = st === "done" ? "Uploaded" : st === "uploading" ? "Uploading…" : st === "failed" ? "Failed" : hit ? "Ready" : "Not found yet";
+          const color = st === "failed" ? "#EF4444" : st === "done" || hit ? NS : "var(--text-muted)";
           return (
-            <div key={f.id} className="flex items-center gap-2.5 rounded-lg border px-3 py-2" style={{ borderColor: hit ? `color-mix(in srgb, ${NS} 50%, transparent)` : "var(--border)", background: "var(--card)" }}>
-              <span className="w-5 h-5 rounded grid place-items-center shrink-0" style={hit ? primary : { border: "1.5px solid var(--border)" }}>{hit && <Check size={12} strokeWidth={3} />}</span>
+            <div key={f.id} className="flex items-center gap-2.5 rounded-lg border px-3 py-2" style={{ borderColor: hit ? `color-mix(in srgb, ${color} 50%, transparent)` : "var(--border)", background: "var(--card)" }}>
+              <span className="w-5 h-5 rounded-full grid place-items-center shrink-0" style={st === "done" ? primary : hit ? { border: `1.5px solid ${color}`, color } : { border: "1.5px dashed var(--border)" }}>
+                {st === "uploading" ? <Loader2 size={11} className="animate-spin" /> : st === "done" ? <Check size={12} strokeWidth={3} /> : st === "failed" ? <X size={11} /> : hit ? <Check size={11} strokeWidth={3} /> : null}
+              </span>
               <div className="min-w-0 flex-1"><p className="text-[12.5px] font-semibold truncate">{f.name}</p>
-                <p className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>Stage {f.stage} · {f.from_studio ? "studio" : "artist"} · {fmtSize(f.size)}{hit ? ` · from ${hit.from}` : " · not found yet"}</p></div>
+                <p className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>Stage {f.stage} · {f.from_studio ? "studio" : "artist"} · {fmtSize(f.size)}{hit ? ` · from ${hit.from}` : ""}</p></div>
+              <span className="text-[10.5px] font-bold uppercase tracking-wider shrink-0" style={{ color }}>{label}</span>
             </div>
           );
         })}
@@ -269,12 +347,12 @@ export function RestoreDialog({ s, onClose, onRestored }: { s: Session; onClose:
       {busy && <p className="text-[11.5px] mt-3 flex items-center gap-1.5" style={{ color: "var(--text-muted)" }}><Loader2 size={12} className="animate-spin" />{busy}</p>}
       {err && <p className="text-xs mt-3" style={{ color: "#EF4444" }}>{err}</p>}
       <div className="flex flex-wrap justify-end gap-2 mt-4">
-        <button onClick={onClose} className="h-9 px-4 rounded-md border text-sm font-semibold" style={{ borderColor: "var(--border)" }}>Cancel</button>
+        <button onClick={onClose} disabled={restoring} className="h-9 px-4 rounded-md border text-sm font-semibold disabled:opacity-50" style={{ borderColor: "var(--border)" }}>Cancel</button>
         <button onClick={restore} disabled={!!busy || (archived.length > 0 && n === 0)} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-50" style={primary}>
-          <RotateCcw size={14} />{archived.length === 0 ? "Unarchive" : n === archived.length ? `Restore all ${n} & unarchive` : `Restore ${n} of ${archived.length} & unarchive`}
+          {restoring ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}{archived.length === 0 ? "Unarchive" : n === archived.length ? `Restore all ${n} & unarchive` : `Restore ${n} of ${archived.length} & unarchive`}
         </button>
       </div>
-      {n > 0 && n < archived.length && <p className="text-[11px] mt-2 text-right" style={{ color: ARTIST }}>{archived.length - n} file(s) will stay archived (shown as archived in the session).</p>}
+      {n > 0 && n < archived.length && !restoring && <p className="text-[11px] mt-2 text-right" style={{ color: ARTIST }}>{archived.length - n} file(s) will stay archived (shown as archived in the session).</p>}
     </Modal>
   );
 }
