@@ -210,8 +210,8 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
             </p>
           </div>
           {(controls || canArchive) && s.status !== "archived" && (
-            <button onClick={() => setArchiving(true)} className="h-9 px-3 rounded-md border text-[12.5px] font-semibold flex items-center gap-1.5 self-start" style={{ borderColor: "var(--border)" }} title="Download a ZIP backup, then archive">
-              <ArchiveIcon size={14} />Archive
+            <button onClick={() => setArchiving(true)} className="h-9 px-3 rounded-md border text-[12.5px] font-semibold flex items-center gap-1.5 self-start" style={{ borderColor: "var(--border)" }} title="Admin: download a ZIP backup, then remove the files from storage">
+              <ArchiveIcon size={14} />Archive &amp; back up
             </button>
           )}
           <div className="ml-auto text-right">
@@ -223,7 +223,7 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
         <Timeline s={s} />
       </section>
       {archiving && <ArchiveDialog s={s} onClose={() => setArchiving(false)} onArchived={() => { setArchiving(false); (onGone ?? onChanged)(); }} />}
-      {!controls && owner && (s.status === "delivered" || s.status === "cancelled") && !s.user_closed_at && <FinishCard s={s} onClosed={() => (onGone ?? onChanged)()} />}
+      {!controls && owner && (s.status === "delivered" || s.status === "cancelled") && !s.user_closed_at && <FinishCard s={s} asAdmin={!!(controls || canArchive)} onClosed={() => (onGone ?? onChanged)()} />}
       {owner && s.user_closed_at && s.status !== "archived" && (
         <p className="rounded-xl border px-4 py-3 text-sm flex items-center gap-2" style={{ borderColor: "var(--border)", background: "var(--surface)", color: "var(--text-muted)" }}>
           <Check size={15} style={{ color: NS }} />You archived this from your list on {new Date(s.user_closed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}.

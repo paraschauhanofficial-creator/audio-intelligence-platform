@@ -89,7 +89,7 @@ function Inner() {
                       <p className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>{s.artist?.name} · {s.files.filter(f => f.path && !f.archived).length} files · {fmtSize(s.files.filter(f => f.path && !f.archived).reduce((n, f) => n + (f.size ?? 0), 0)) || "0 KB"} in storage</p>
                       <div className="flex flex-wrap gap-1 mt-1.5"><ArchivedBy s={s} /><PaymentPill s={s} /></div>
                     </div>
-                    <button onClick={() => setArchiving(s)} className="h-9 px-3 rounded-md text-[12.5px] font-bold flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><ArchiveIcon size={14} />Archive</button>
+                    <button onClick={() => setArchiving(s)} className="h-9 px-3 rounded-md text-[12.5px] font-bold flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><ArchiveIcon size={14} />Archive &amp; back up</button>
                   </div>
                 ))}
               </div>

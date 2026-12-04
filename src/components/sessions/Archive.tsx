@@ -82,7 +82,7 @@ export function ArchiveDialog({ s, onClose, onArchived }: { s: Session; onClose:
     catch (e) { setErr((e as Error).message); setStep("saved"); }
   };
   return (
-    <Modal title={`Archive ${s.title}`} onClose={onClose}>
+    <Modal title={`Archive & back up ${s.title}`} onClose={onClose}>
       <p className="text-sm mt-2" style={{ color: "var(--text-muted)" }}>
         First download the backup — every file on the platform for this session ({stored.length} file{stored.length === 1 ? "" : "s"}, about {fmtSize(total) || "0 KB"}) plus
         a “Session info.txt” with the brief, {links.length} link{links.length === 1 ? "" : "s"} and all notes. Then archive: the files are removed from storage to free space,
@@ -102,7 +102,7 @@ export function ArchiveDialog({ s, onClose, onArchived }: { s: Session; onClose:
           <span className="w-7 h-7 rounded-full grid place-items-center text-xs font-bold shrink-0" style={{ background: "var(--card)" }}>2</span>
           <div className="min-w-0 flex-1"><p className="text-sm font-semibold">Archive the session</p><p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Check the ZIP saved in your Downloads first.</p></div>
           <button onClick={archive} disabled={!backup || step === "archiving"} className="h-9 px-3 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-50 shrink-0" style={primary}>
-            {step === "archiving" ? <Loader2 size={14} className="animate-spin" /> : <ArchiveIcon size={14} />}Archive
+            {step === "archiving" ? <Loader2 size={14} className="animate-spin" /> : <ArchiveIcon size={14} />}Archive &amp; remove files
           </button>
         </li>
       </ol>
@@ -113,7 +113,10 @@ export function ArchiveDialog({ s, onClose, onArchived }: { s: Session; onClose:
 
 /** Artist: the track is delivered — download everything (ZIP or file by file), then archive it from their list.
  *  This only clears the artist's list (user_closed_at). The studio still sees it until the admin archives it. */
-export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }) {
+export function FinishCard({ s, onClosed, asAdmin = false }: { s: Session; onClosed: () => void; asAdmin?: boolean }) {
+  // when the admin booked the session themselves, this only takes it off their own list — say so plainly,
+  // so it can't be mixed up with "Archive & back up" (which removes the files from storage)
+  const act = asAdmin ? "Remove from my list" : "Archive project";
   const [busy, setBusy] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState(""), [got, setGot] = useState<Set<string>>(new Set()), [ask, setAsk] = useState(false);
   const stored = s.files.filter(f => f.path && !f.archived), links = s.files.filter(f => f.url);
   const mark = (k: string) => setGot(g => new Set(g).add(k));
@@ -141,17 +144,21 @@ export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }
   return (
     <section className="rounded-2xl border p-4 sm:p-5" style={{ background: "linear-gradient(180deg, var(--ns-soft), var(--surface))", borderColor: `color-mix(in srgb, ${NS} 45%, transparent)` }}>
       <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] flex items-center gap-1.5" style={{ color: NS }}><PartyPopper size={13} />{s.status === "cancelled" ? "This session was cancelled" : "Your track is complete"}</p>
-      <p className="text-[15px] font-bold mt-1.5">Save your files, then archive the project</p>
+      <p className="text-[15px] font-bold mt-1.5">{asAdmin ? "Your own booking — save your files, then remove it from your list" : "Save your files, then archive the project"}</p>
       <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
-        Archiving clears it from your Studio Session. You&apos;ll be asked to download your files first — all in one ZIP or one by one.
+        {asAdmin
+          ? <>This is the artist-side step: it only takes it off your own list. Files stay in storage — use <b style={{ color: "var(--text)" }}>Archive &amp; back up</b> above for the studio backup.</>
+          : <>Archiving clears it from your Studio Session. You&apos;ll be asked to download your files first — all in one ZIP or one by one.</>}
       </p>
       <div className="flex flex-wrap gap-2 mt-3">
-        <button onClick={() => setAsk(true)} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5" style={primary}><ArchiveIcon size={14} />Archive project</button>
+        <button onClick={() => setAsk(true)} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5" style={primary}><ArchiveIcon size={14} />{act}</button>
       </div>
       {ask && (
-        <Modal title={`Archive ${s.title}?`} onClose={() => { if (busy !== "archive") setAsk(false); }}>
+        <Modal title={asAdmin ? `Remove ${s.title} from your list?` : `Archive ${s.title}?`} onClose={() => { if (busy !== "archive") setAsk(false); }}>
           <p className="text-sm mt-2" style={{ color: "var(--text-muted)" }}>
-            Download what you want to keep first. After archiving, <b style={{ color: "var(--text)" }}>{s.title}</b> leaves your Studio Session and its files are no longer available to you here.
+            {asAdmin
+              ? <>This only marks <b style={{ color: "var(--text)" }}>{s.title}</b> as archived on the artist side (yours). It stays in your admin lists with its files until you use <b style={{ color: "var(--text)" }}>Archive &amp; back up</b>.</>
+              : <>Download what you want to keep first. After archiving, <b style={{ color: "var(--text)" }}>{s.title}</b> leaves your Studio Session and its files are no longer available to you here.</>}
           </p>
 
           <div className="rounded-xl border p-3 mt-4 flex items-center gap-3" style={{ borderColor: got.has("zip") ? NS : "var(--border)" }}>
@@ -187,7 +194,7 @@ export function FinishCard({ s, onClosed }: { s: Session; onClosed: () => void }
             {!saved && <p className="text-[11.5px] mr-auto" style={{ color: "#F0A500" }}>You haven&apos;t downloaded anything yet.</p>}
             <button onClick={() => setAsk(false)} disabled={busy === "archive"} className="h-9 px-4 rounded-md border text-sm font-semibold" style={{ borderColor: "var(--border)" }}>Not yet</button>
             <button onClick={archive} disabled={!!busy} className="h-9 px-4 rounded-md text-sm font-bold flex items-center gap-1.5 disabled:opacity-60" style={primary}>
-              {busy === "archive" ? <Loader2 size={14} className="animate-spin" /> : <ArchiveIcon size={14} />}{saved ? "Archive" : "Archive anyway"}
+              {busy === "archive" ? <Loader2 size={14} className="animate-spin" /> : <ArchiveIcon size={14} />}{asAdmin ? (saved ? "Remove from my list" : "Remove anyway") : saved ? "Archive" : "Archive anyway"}
             </button>
           </div>
         </Modal>
