@@ -82,9 +82,11 @@ export default function SessionWatch() {
   // the beat, visibility, sign-in / out, leaving
   useEffect(() => {
     const tick = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      const every = getWatch().isAdmin ? ADMIN_MS : USER_MS;
-      if (Date.now() - lastSent.current >= every - 500) void send.current();
+      // a tab in the background still says "I'm here, away" once a minute (browsers allow that),
+      // so people with the app open in another tab stay listed as Away instead of vanishing
+      const hidden = document.visibilityState !== "visible";
+      const every = hidden ? USER_MS : getWatch().isAdmin ? ADMIN_MS : USER_MS;
+      if (Date.now() - lastSent.current >= every - 500) void send.current(hidden ? "away" : "active");
     }, 5_000);
     const onVis = () => void send.current(document.visibilityState === "hidden" ? "away" : "active");
     const onHide = () => void send.current("offline", true);

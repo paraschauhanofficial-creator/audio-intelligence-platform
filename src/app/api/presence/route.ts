@@ -5,7 +5,7 @@
 //   • a non-admin on /admin                         → "admin_probe"      (high)
 //   • a project id that isn't theirs                → "foreign_project"  (high)
 //   • developer tools opened (browser hint)         → "devtools"         (low)
-// A return after 5+ minutes away counts as a login ("login", info).
+// A return after 5+ minutes away counts as a login ("login", info) — a page refresh or a quick app switch does not.
 //
 // Admins get the online list and every new event since their last heartbeat in the
 // response, so their navbar and pop-ups stay current without any extra requests.
@@ -17,7 +17,7 @@ import { requireUser } from "@/lib/social/server";
 import { logEvent, clientIp, KIND_LABEL, type EventKind } from "@/lib/security-log";
 
 const ONLINE_MS = 150_000;           // seen in the last 2.5 min
-const RECENT_MS = 60 * 60_000;       // "recently active": seen in the last hour but not now
+const RECENT_MS = 7 * 24 * 3600_000; // "last seen": everyone seen in the past 7 days who isn't online now
 const RETURN_MS = 5 * 60_000;        // away longer than this → a new session ("logged in")
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -84,7 +84,8 @@ export async function POST(req: Request) {
 
   // ── presence ──
   const { data: prev } = await admin.from("user_presence").select("last_seen, status, started_at").eq("user_id", u.id).maybeSingle();
-  const returning = !prev || prev.status === "offline" || now.getTime() - Date.parse(prev.last_seen) > RETURN_MS;
+  // a refresh / quick app switch sends "offline" then comes straight back — that is not a new login
+  const returning = !prev || now.getTime() - Date.parse(prev.last_seen) > RETURN_MS;
   const mine = {
     user_id: u.id, name, email, role: prof.role, path, module: moduleOf(path), project_id: projectId, status,
     device: deviceOf(req.headers.get("user-agent")), ip: clientIp(req),
@@ -111,7 +112,7 @@ export async function POST(req: Request) {
   if (!isAdmin) return NextResponse.json({ ok: true });
 
   // ── admins: who is online + new events ──
-  // everyone seen in the last hour: "online" (seen in 2.5 min) + "recent" (left, phone locked, tab closed)
+  // everyone seen in the past 7 days: "online" (seen in 2.5 min) + "recent" (left, phone locked, tab closed)
   const cutoff = now.getTime() - ONLINE_MS, hourAgo = new Date(now.getTime() - RECENT_MS).toISOString();
   const [{ data: seen }, { data: events }] = await Promise.all([
     admin.from("user_presence").select("user_id, name, email, role, path, module, project_id, status, device, started_at, last_seen")

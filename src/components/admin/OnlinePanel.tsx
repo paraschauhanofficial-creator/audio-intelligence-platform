@@ -172,7 +172,7 @@ export default function OnlinePanel() {
           : others.map(u => <UserRow key={u.user_id} u={u} now={now} me={w.me} />))}
         {w.tab === "online" && recentOthers.length > 0 && (
           <>
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] px-1 pt-2" style={{ color: "var(--text-muted)" }}>Earlier · last hour</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] px-1 pt-2" style={{ color: "var(--text-muted)" }}>Last seen · past 7 days</p>
             {recentOthers.map(u => <UserRow key={u.user_id} u={u} now={now} me={w.me} left />)}
           </>
         )}
