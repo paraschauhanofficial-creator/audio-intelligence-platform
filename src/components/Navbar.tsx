@@ -4,7 +4,7 @@ import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, type LucideIcon } from "lucide-react";
 import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 import OnlineButton from "@/components/admin/OnlineButton";
@@ -205,6 +205,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       { href: "/projects/sessions", label: "Studio Session", desc: "Get your song made in our studio — track, mix & master in 15 days", Icon: Headphones, color: "#A3E635",
         match: p => p === "/projects/sessions" },
       ...(isAdmin ? [{ href: "/projects/sessions/admin", label: "Studio Session Admin", desc: "All bookings, stages, files & availability", Icon: ClipboardCheck, color: "#A3E635" }] : []),
+      ...(isAdmin ? [{ href: "/projects/sessions/clients", label: "Clients", desc: "Every client's journey, tracks, contracts & bills", Icon: Contact, color: "#A3E635" }] : []),
     ] },
     { title: "Grow", items: [
       { href: "/projects/grow", label: "Artist Home", desc: "Your numbers, plan, posting, releases & trends", Icon: TrendingUp, color: "#2DD4BF",

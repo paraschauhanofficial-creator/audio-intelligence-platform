@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
 import AudioBackground from "@/components/AudioBackground";
+import Journey from "@/components/sessions/Journey";
 import { Shield, Crown, User as UserIcon, Music2, Mic2, Sparkles, HardDrive, Waves, Trash2, AudioLines } from "lucide-react";
 
 interface Profile {
@@ -78,6 +79,16 @@ export default function ProfilePage() {
   const [profile, setProfile]               = useState<Profile | null>(null);
   const [stats, setStats]                   = useState<ProjectStats>({ total: 0, mixProjects: 0, stemsProjects: 0, decoderProjects: 0, completed: 0 });
   const [recentProjects, setRecentProjects] = useState<any[]>([]);
+  const [firstProjectAt, setFirstProjectAt] = useState<string | null>(null);
+  // ?tab=journey opens the Studio journey tab directly (shareable, survives refresh)
+  const [tab, setTab] = useState<"overview" | "journey">("overview");
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("tab") === "journey") setTab("journey"); }, []);
+  const switchTab = (k: "overview" | "journey") => {
+    setTab(k);
+    const u = new URL(window.location.href);
+    if (k === "journey") u.searchParams.set("tab", "journey"); else u.searchParams.delete("tab");
+    window.history.replaceState(null, "", u.toString());
+  };
   const [loading, setLoading]               = useState(true);
   const [editingName, setEditingName]       = useState(false);
   const avatar = useArtistAvatar();                        // artist photo from Artist Home, if set
@@ -134,6 +145,7 @@ export default function ProfilePage() {
       const completed       = projects.filter(p => p.status === "completed").length;
       setStats({ total: projects.length, mixProjects, stemsProjects, decoderProjects, completed });
       setRecentProjects(projects.slice(0, 5));
+      setFirstProjectAt(projects.length ? projects[projects.length - 1].created_at : null);
     }
 
     // Decoder songs live in the same two tables, so they're already inside the
@@ -283,6 +295,24 @@ export default function ProfilePage() {
           </div>
         </div>
 
+        {/* Tabs: your account overview, and your journey with the studio */}
+        <div role="tablist" aria-label="Profile" className="inline-flex rounded-xl border p-1 gap-1 mb-6" style={{ borderColor: "var(--border)", backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)" }}>
+          {([["overview", "Overview"], ["journey", "Studio journey"]] as const).map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => switchTab(k)}
+              className="h-9 px-4 rounded-lg text-sm font-semibold transition-colors"
+              style={tab === k
+                ? { backgroundColor: k === "journey" ? (isDarkMode ? "rgba(163,230,53,0.14)" : "rgba(77,124,15,0.1)") : `${accentColor}1f`, color: k === "journey" ? (isDarkMode ? "#A3E635" : "#4d7c0f") : accentColor }
+                : { color: "var(--text-muted)" }}>
+              {l}
+            </button>
+          ))}
+        </div>
+
+        {tab === "journey" && (
+          <Journey memberSince={profile.created_at} firstProjectAt={firstProjectAt} platformProjects={stats.total} dark={isDarkMode} />
+        )}
+
+        {tab === "overview" && (<>
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.4fr] gap-6 mb-6">
 
           {/* Plan card */}
@@ -468,6 +498,7 @@ export default function ProfilePage() {
             </button>
           </div>
         </div>
+        </>)}
       </div>
 
       {/* Delete account modal */}

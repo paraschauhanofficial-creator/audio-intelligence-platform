@@ -70,10 +70,11 @@ function dueFor(start: string, blocked: Map<string, string>) {
   return d;
 }
 
-async function loadSessions(db: Db, q: { userId?: string; all?: boolean; archived?: boolean }): Promise<Session[]> {
-  if (!q.all && q.archived) return loadMyArchived(db, String(q.userId));
+async function loadSessions(db: Db, q: { userId?: string; all?: boolean; archived?: boolean; everything?: boolean }): Promise<Session[]> {
+  if (!q.all && q.archived && !q.everything) return loadMyArchived(db, String(q.userId));
   let sq = db.from("studio_sessions").select(SESSION_COLS).order(q.archived ? "archived_at" : "created_at", { ascending: false }).limit(q.all ? 300 : 50);
-  if (!q.all) sq = sq.eq("user_id", q.userId).is("user_closed_at", null).neq("status", "archived");   // artists: closed / archived ones disappear
+  if (q.everything) sq = sq.eq("user_id", q.userId);   // admin → one client: every session, archived or not
+  else if (!q.all) sq = sq.eq("user_id", q.userId).is("user_closed_at", null).neq("status", "archived");   // artists: closed / archived ones disappear
   else sq = q.archived ? sq.eq("status", "archived") : sq.neq("status", "archived");
   const { data: sessions, error } = await sq;
   if (error) throw new Error(error.message);
@@ -110,6 +111,54 @@ async function loadMyArchived(db: Db, userId: string): Promise<Session[]> {
     file_count: (files ?? []).filter((f: { session_id: string }) => f.session_id === s.id).length }));
 }
 
+/** Admin → Clients: every account, with its relationship with the studio in numbers. */
+type ClientRow = {
+  id: string; name: string; email: string | null; role: string | null; plan: string | null; joined: string | null;
+  lastSeen: string | null; projects: number; tracksDone: number; inStudio: number; sessions: number; paymentPending: number; lastTrackAt: string | null;
+};
+async function loadClients(db: Db): Promise<ClientRow[]> {
+  const [{ data: ps }, { data: ss }, { data: pr }, { data: pres }] = await Promise.all([
+    db.from("profiles").select("id, full_name, email, role, plan, created_at").limit(2000),
+    db.from("studio_sessions").select("user_id, status, archived_status, delivered_at, created_at, payment").limit(5000),
+    db.from("projects").select("user_id").limit(20000),
+    db.from("user_presence").select("user_id, last_seen").limit(2000),
+  ]);
+  const seen = new Map((pres ?? []).map((r: { user_id: string; last_seen: string }) => [r.user_id, r.last_seen]));
+  const projects = new Map<string, number>();
+  for (const r of (pr ?? []) as { user_id: string }[]) projects.set(r.user_id, (projects.get(r.user_id) ?? 0) + 1);
+  type S = { user_id: string; status: string; archived_status: string | null; delivered_at: string | null; created_at: string; payment: string | null };
+  const by = new Map<string, S[]>();
+  for (const r of (ss ?? []) as S[]) by.set(r.user_id, [...(by.get(r.user_id) ?? []), r]);
+  return ((ps ?? []) as { id: string; full_name: string | null; email: string | null; role: string | null; plan: string | null; created_at: string | null }[]).map(p => {
+    const list = by.get(p.id) ?? [];
+    const done = list.filter(x => x.delivered_at && (x.status === "delivered" || (x.status === "archived" && x.archived_status !== "cancelled")));
+    return {
+      id: p.id, name: p.full_name || (p.email ? p.email.split("@")[0] : "Artist"), email: p.email, role: p.role, plan: p.plan, joined: p.created_at,
+      lastSeen: (seen.get(p.id) as string | undefined) ?? null, projects: projects.get(p.id) ?? 0,
+      tracksDone: done.length, inStudio: list.filter(x => x.status === "active").length, sessions: list.length,
+      paymentPending: list.filter(x => x.payment === "pending" && x.status !== "cancelled").length,
+      lastTrackAt: list.map(x => x.delivered_at ?? x.created_at).sort().reverse()[0] ?? null,
+    };
+  });
+}
+
+/** Admin → one client: their profile, platform numbers and every Studio Session (with files and notes). */
+async function loadClient(db: Db, userId: string) {
+  const [{ data: p }, { data: pr }, { data: pres }, sessions] = await Promise.all([
+    db.from("profiles").select("id, full_name, email, role, plan, created_at").eq("id", userId).maybeSingle(),
+    db.from("projects").select("created_at").eq("user_id", userId).order("created_at", { ascending: true }).limit(5000),
+    db.from("user_presence").select("last_seen, device").eq("user_id", userId).maybeSingle(),
+    loadSessions(db, { userId, archived: true, everything: true }),
+  ]);
+  if (!p) return null;
+  const projects = (pr ?? []) as { created_at: string }[];
+  return {
+    profile: { id: p.id, name: p.full_name || (p.email ? p.email.split("@")[0] : "Artist"), email: p.email, role: p.role, plan: p.plan, joined: p.created_at,
+      lastSeen: pres?.last_seen ?? null, device: pres?.device ?? null },
+    platformProjects: projects.length, firstProjectAt: projects[0]?.created_at ?? null, sessions,
+  };
+}
+
 const setupError = (e: unknown) => /relation|does not exist|schema cache/i.test(String((e as Error)?.message ?? e));
 
 export async function GET(req: Request) {
@@ -119,10 +168,17 @@ export async function GET(req: Request) {
   const me = await roleOf(db, u.id);
   const scope = new URL(req.url).searchParams.get("scope");
   const wantAll = scope === "all" || scope === "archived";
+  const clientScope = scope === "clients" || scope === "client";
   const mineArchived = scope === "mine-archived";   // any signed-in user: their own archived projects
   const admin = me.role === "admin";
-  if (wantAll && !admin) { void logAdminProbe(req, `/api/sessions?scope=${scope}`); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+  if ((wantAll || clientScope) && !admin) { void logAdminProbe(req, `/api/sessions?scope=${scope}`); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
   try {
+    if (scope === "clients") return NextResponse.json({ me: { id: u.id, role: me.role, admin }, clients: await loadClients(db) });
+    if (scope === "client") {
+      const id = new URL(req.url).searchParams.get("userId") ?? "";
+      const c = id ? await loadClient(db, id) : null;
+      return c ? NextResponse.json({ me: { id: u.id, role: me.role, admin }, ...c }) : NextResponse.json({ error: "Client not found" }, { status: 404 });
+    }
     const [sessions, avail, blocks] = await Promise.all([
       loadSessions(db, wantAll ? { all: true, archived: scope === "archived" } : { userId: u.id, archived: mineArchived }),
       mineArchived ? Promise.resolve(null) : availability(db, wantAll),
