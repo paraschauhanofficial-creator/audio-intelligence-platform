@@ -20,13 +20,16 @@ function load(url: string, force = false) {
   return p;
 }
 
+/** a payment or bill changed: the next render fetches fresh documents */
+export function refreshDocs() { memo.clear(); }
+
 export default function SessionDocs({ s, admin }: { s: Session; admin: boolean }) {
   const [docs, setDocs] = useState<StudioDoc[] | null>(null);
   useEffect(() => {
     let on = true;
     load(admin ? `/api/docs?userId=${encodeURIComponent(s.user_id)}` : "/api/docs").then(d => { if (on) setDocs(d); });
     return () => { on = false; };
-  }, [s.user_id, admin]);
+  }, [s.user_id, admin, s.payment, s.updated_at]);   // payment changed → status here follows
 
   const mine = (docs ?? []).filter(d => d.status !== "void" && d.data.sessionIds.includes(s.id)).sort((a, b) => b.created_at.localeCompare(a.created_at));
   const rows = [

@@ -147,13 +147,14 @@ export default function AdminPage() {
 
   const updateUserPlan = async (userId: string, plan: string) => {
     const headers = await getAuthHeader();
-    await fetch("/api/admin/update-role", {
+    const res = await fetch("/api/admin/update-role", {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ userId, plan }),
     });
+    const out = await res.json().catch(() => ({}));
     setUsers(prev => prev.map(u => u.id === userId ? { ...u, plan: plan as any } : u));
-    showToast("Plan updated ✓");
+    showToast(out?.draftInvoice ? "Plan updated ✓ — a draft subscription invoice is ready in Clients" : "Plan updated ✓");
   };
 
   const sendPasswordReset = async (email: string) => {

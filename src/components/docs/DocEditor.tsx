@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { X, Loader2, Save, Send, Plus, Trash2, FileDown, CheckCircle2, ChevronDown, RotateCcw, BadgeIndianRupee } from "lucide-react";
 import { api } from "@/lib/music/client";
 import DocView from "./DocView";
+import { askPaid } from "./askPaid";
 import {
   DEFAULTS, newDoc, itemsFor, inr, invoiceTotals, contractValue, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, PLATFORM_PLANS,
   type DocData, type DocKind, type StudioDoc, type Defaults, type Pkg, type Party, type DocCategory,
@@ -64,8 +65,8 @@ function Lines({ list, set, add }: { list: string[]; set: (l: string[]) => void;
   );
 }
 
-export default function DocEditor({ kind, client, tracks, existing, onClose, onSaved }: {
-  kind: DocKind; client: ClientRef; tracks: TrackRef[]; existing?: StudioDoc | null; onClose: () => void; onSaved: (d: StudioDoc) => void;
+export default function DocEditor({ kind, client, tracks, existing, pick, onClose, onSaved }: {
+  kind: DocKind; client: ClientRef; tracks: TrackRef[]; existing?: StudioDoc | null; pick?: string; onClose: () => void; onSaved: (d: StudioDoc) => void;
 }) {
   const [defs, setDefs] = useState<Defaults | null>(existing ? null : null);
   const [d, setD] = useState<DocData | null>(existing?.data ?? null);
@@ -80,7 +81,8 @@ export default function DocEditor({ kind, client, tracks, existing, onClose, onS
       const defaults = normalizeDefaults(r.defaults);
       setDefs(defaults);
       if (!existing) {
-        const picked = tracks.filter(t => t.status !== "cancelled").slice(0, 1);   // start with their latest track; tick more below
+        // the track it was opened for (Studio Session → "Generate invoice"), else their latest track; tick more below
+        const picked = (pick && tracks.some(t => t.id === pick) ? tracks.filter(t => t.id === pick) : tracks.filter(t => t.status !== "cancelled")).slice(0, 1);
         setD(newDoc(kind, defaults, { name: client.name, email: client.email ?? "" }, picked.map(t => ({ id: t.id, title: t.title }))));
       }
     }).catch(() => { setDefs(DEFAULTS); if (!existing) setD(newDoc(kind, DEFAULTS, { name: client.name, email: client.email ?? "" }, [])); });
@@ -110,11 +112,13 @@ export default function DocEditor({ kind, client, tracks, existing, onClose, onS
   };
 
   const save = async (then?: "issue" | "paid") => {
+    let pay = {};
+    if (then === "paid") { const p = await askPaid(`${doc?.number ?? "Invoice"} — payment received`, `${client.name} · ${inr(total)}`); if (!p) return null; pay = p; }
     setBusy(then ?? "save"); setErr(""); setMsg("");
     try {
       const r = await api<{ doc: StudioDoc; error?: string }>("/api/docs", { method: "POST", body: JSON.stringify({ action: "save", id: doc?.id, userId: client.id, kind, data: d }) });
       let saved = r.doc;
-      if (then) saved = (await api<{ doc: StudioDoc }>("/api/docs", { method: "POST", body: JSON.stringify({ action: then, id: saved.id }) })).doc;
+      if (then) saved = (await api<{ doc: StudioDoc }>("/api/docs", { method: "POST", body: JSON.stringify({ action: then, id: saved.id, ...(then === "paid" ? pay : {}) }) })).doc;
       setDoc(saved); onSaved(saved);
       setMsg(then === "issue" ? `Issued as ${saved.number} — ${client.name} can now see it on their profile.` : then === "paid" ? `Marked paid · ${saved.number}` : "Saved");
       return saved;

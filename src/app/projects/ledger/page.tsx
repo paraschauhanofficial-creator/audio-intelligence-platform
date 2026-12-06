@@ -2,6 +2,7 @@
 // Ledger (admins only) — the Nokashi Studios account book, financial year April → March.
 // Income from paid invoices arrives by itself; add expenses (and any other income) by hand.
 // Year end: Download Excel (Ledger · Monthly · By category) and the printable PDF ledger book.
+import { askPaid } from "@/components/docs/askPaid";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { BookOpen, Plus, Loader2, Search, ArrowDownLeft, ArrowUpRight, Scale, ListOrdered, FileSpreadsheet, FileDown, Pencil, Trash2, X, ReceiptText } from "lucide-react";
@@ -58,9 +59,10 @@ function Inner() {
     return reg.filter(r => r.status === "Pending" && (type === "all" || type === "pending" || type === "income") && !cat && (!t || `${r.number} ${r.client} ${r.what} ${r.for}`.toLowerCase().includes(t))).reverse();
   }, [reg, type, cat, q]);
   const markPaid = async (id: string, number: string, amount: number, client: string) => {
-    if (!window.confirm(`Mark ${number} (${client}, ${inr(amount)}) as paid? It goes into the account book as income received today.`)) return;
+    const p = await askPaid(`${number} — payment received`, `${client} · ${inr(amount)}`);
+    if (!p) return;
     setPaying(id);
-    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action: "paid", id }) }); load(fy ?? undefined); }
+    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action: "paid", id, ...p }) }); load(fy ?? undefined); }
     catch (x) { window.alert((x as Error).message); } finally { setPaying(""); }
   };
   const regList = useMemo(() => {

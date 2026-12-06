@@ -5,7 +5,9 @@
 import { useRef, useState } from "react";
 import { Check, Star, Upload, Link2, Download, Play, Pause, Loader2, Send, BellRing, CheckCircle2, X, Music2, FileText, CalendarDays, Archive as ArchiveIcon } from "lucide-react";
 import { ArchiveDialog, FinishCard } from "./Archive";
-import SessionDocs from "@/components/docs/SessionDocs";
+import SessionDocs, { refreshDocs } from "@/components/docs/SessionDocs";
+import { askPaid, askChoice } from "@/components/docs/askPaid";
+import { inr } from "@/lib/studioDocs";
 import { supabase } from "@/lib/supabase";
 import { api } from "@/lib/music/client";
 import {
@@ -170,6 +172,44 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
     try { await api("/api/sessions", { method: "POST", body: JSON.stringify({ sessionId: s.id, asStudio: controls, ...body }) }); onChanged(); return true; }
     catch (e) { setErr((e as Error).message); return false; } finally { setBusy(""); }
   };
+  // one payment move here → the bill, the client's Billing, Clients and the Ledger all follow (server keeps them in step)
+  const setPayment = async (v: "pending" | "paid" | "waived") => {
+    if (v === (s.payment ?? "pending") || busy) return;
+    setBusy("pay"); setErr("");
+    try {
+      const { invoices: bills } = await api<{ invoices: { id: string; number: string; status: string; total: number }[] }>("/api/sessions", { method: "POST", body: JSON.stringify({ sessionId: s.id, action: "payment", value: v, dryRun: true }) });
+      const open = bills.filter(x => x.status === "issued"), paid = bills.filter(x => x.status === "paid");
+      const list = (xs: typeof bills) => xs.map(x => `${x.number} (${inr(x.total)})`).join(", ");
+      let extra: Record<string, unknown> = {};
+      if (v === "paid") {
+        if (!bills.length) {
+          const c = await askChoice("No invoice for this track yet", `${s.code} · ${s.title} has no bill. Generate the invoice with the actual amount first — once it's marked paid, this track, the client's Billing and the Ledger all update together.`,
+            [{ key: "without", label: "Mark paid without a bill" }, { key: "gen", label: "Generate invoice", primary: true }]);
+          if (c === "gen") { window.location.assign(`/projects/sessions/clients?user=${encodeURIComponent(s.user_id)}&new=invoice&session=${encodeURIComponent(s.id)}`); return; }
+          if (c !== "without") return;
+          extra = { withoutInvoice: true };
+        } else if (open.length) {
+          const p = await askPaid(`${s.code} · ${s.title} — payment received`, `Bill ${list(open)}`);
+          if (!p) return;
+          extra = p;
+        }
+      }
+      if (v === "waived") {
+        if (paid.length) { setErr(`${list(paid)} is already paid — undo paid on the bill first.`); return; }
+        if (open.length) {
+          const c = await askChoice("Waive this track?", `A waived track has no bill. ${list(open)} will be voided — it stays on record marked VOID and the client no longer owes it.`, [{ key: "void", label: "Waive & void the bill", danger: true }]);
+          if (c !== "void") return;
+          extra = { voidInvoices: true };
+        }
+      }
+      if (v === "pending" && paid.length) {
+        const c = await askChoice("Set back to pending?", `${list(paid)} goes back to pending and its income is removed from the Ledger.`, [{ key: "ok", label: "Set pending", danger: true }]);
+        if (c !== "ok") return;
+      }
+      await api("/api/sessions", { method: "POST", body: JSON.stringify({ sessionId: s.id, action: "payment", value: v, ...extra }) });
+      refreshDocs(); onChanged();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
   const play = async (f: SessionFile) => {
     if (playing === f.id) { audioRef.current?.pause(); setPlaying(null); return; }
     try {
@@ -282,7 +322,7 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
               <div className="flex items-center gap-2 mt-3 text-[12px]">
                 <span style={{ color: "var(--text-muted)" }}>Payment</span>
                 {(["pending", "paid", "waived"] as const).map(v => (
-                  <button key={v} onClick={() => post({ action: "payment", value: v }, "pay")} disabled={!!busy} aria-pressed={(s.payment ?? "pending") === v}
+                  <button key={v} onClick={() => void setPayment(v)} disabled={!!busy} aria-pressed={(s.payment ?? "pending") === v}
                     className="h-7 px-2.5 rounded-md border text-[11.5px] font-semibold" style={(s.payment ?? "pending") === v ? { borderColor: NS, color: NS, background: NS_SOFT } : { borderColor: "var(--border)", color: "var(--text-muted)" }}>
                     {PAYMENT_LABEL[v]}
                   </button>

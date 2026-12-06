@@ -2,6 +2,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { logAdminProbe } from "@/lib/security-log";
+import { adminClient } from "@/lib/delete-user";
+import { draftPlanInvoice } from "@/lib/invoiceSync";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -73,5 +75,9 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  return NextResponse.json({ success: true });
+  // moved to a paid plan → a draft subscription invoice waits in Clients (issue it to give it the next running number)
+  let draftInvoice: string | null = null;
+  if (plan && plan !== before?.plan && plan !== "free") draftInvoice = await draftPlanInvoice(adminClient(), userId, plan, admin.id);
+
+  return NextResponse.json({ success: true, draftInvoice });
 }

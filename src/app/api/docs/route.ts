@@ -11,9 +11,9 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
-import { docTotal, normalize, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
+import { docTotal, normalize, normalizeDefaults, inr, KIND_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 import { fyOf, istToday } from "@/lib/ledger";
-import { syncLedger, reconcileInvoices } from "@/lib/invoiceSync";
+import { syncLedger, reconcileInvoices, readPay, paidAtFor, type PayInfo } from "@/lib/invoiceSync";
 
 type Db = ReturnType<typeof adminClient>;
 const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
@@ -136,14 +136,14 @@ export async function POST(req: Request) {
     const { data: cur } = await db.from("studio_documents").select(COLS).eq("id", id).maybeSingle();
     const doc = cur as StudioDoc | null;
     if (!doc) return fail("Not found", 404);
-    const set = async (patch: Record<string, unknown>) => {
+    const set = async (patch: Record<string, unknown>, pay?: PayInfo) => {
       let { data: d, error } = await db.from("studio_documents").update({ ...patch, updated_at: now }).eq("id", id).select(COLS).single();
       // two documents issued at the same moment can pick the same number: take the next free one (unique index)
       for (let tries = 0; error && /duplicate|unique/i.test(error.message) && !doc.number && "number" in patch && tries < 6; tries++) {
         ({ data: d, error } = await db.from("studio_documents").update({ ...patch, number: await nextNumber(db, doc.kind), updated_at: now }).eq("id", id).select(COLS).single());
       }
       if (error) throw new Error(error.message);
-      await syncLedger(db, d as StudioDoc);
+      await syncLedger(db, d as StudioDoc, pay);
       return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
     };
 
@@ -160,11 +160,14 @@ export async function POST(req: Request) {
     };
     if (action === "paid") {
       if (doc.kind !== "invoice") return fail("Only invoices can be paid");
+      const pay = readPay(body), wasPaid = doc.status === "paid";
       await syncSessions("paid");
-      return set({ status: "paid", number: doc.number ?? await nextNumber(db, doc.kind), issued_at: doc.issued_at ?? now, paid_at: now });
+      const res = await set({ status: "paid", number: doc.number ?? await nextNumber(db, doc.kind), issued_at: doc.issued_at ?? now, paid_at: paidAtFor(pay.paidOn) }, pay);
+      if (!wasPaid) await notify(db, doc.user_id, "Payment received — thank you", `${doc.number ?? "Your invoice"} (${inr(Number(doc.total))}) is marked paid. The receipt is in Profile → Billing.`);
+      return res;
     }
     if (action === "unpaid") { await syncSessions("pending"); return set({ status: doc.number ? "issued" : "draft", paid_at: null }); }
-    if (action === "void") return set({ status: "void" });
+    if (action === "void") { if (doc.status === "paid") await syncSessions("pending"); return set({ status: "void", paid_at: null }); }
     if (action === "delete") {
       if (doc.status !== "draft") return fail("Issued documents can't be deleted — void them instead");
       const { error } = await db.from("studio_documents").delete().eq("id", id);

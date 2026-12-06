@@ -13,6 +13,7 @@ import { SessionsTabs } from "@/components/sessions/Filters";
 import { api } from "@/lib/music/client";
 import { SESSION_COLOR, type Session } from "@/lib/studioSessions";
 import DocEditor from "@/components/docs/DocEditor";
+import { askPaid } from "@/components/docs/askPaid";
 import { KIND_LABEL, STATUS_LABEL, inr, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 
 /** What actually exists for a client — shown as status chips, never confused with the "+ New" buttons. */
@@ -117,7 +118,7 @@ function Inner() {
         {err && <p className="mt-6 text-sm" style={{ color: "#EF4444" }}>{err}</p>}
         {!clients && !err && <p className="mt-16 text-center text-sm flex items-center justify-center gap-2" style={{ color: "var(--text-muted)" }}><Loader2 size={15} className="animate-spin" />Loading clients…</p>}
 
-        {clients && (openId ? <ClientView id={openId} dark={dark} make={(params.get("new") as DocKind | null) ?? null} onBack={() => open(null)} /> : <>
+        {clients && (openId ? <ClientView id={openId} dark={dark} make={(params.get("new") as DocKind | null) ?? null} pick={params.get("session")} onBack={() => open(null)} /> : <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-6">
             {[{ l: "Clients with the studio", v: totals.withStudio, I: Users }, { l: "Tracks delivered", v: totals.tracks, I: Disc3 }, { l: "In the studio now", v: totals.live, I: Clock3 }, { l: "Payments pending", v: totals.unpaid, I: Wallet }].map(k => (
               <div key={k.l} className="rounded-2xl border p-4 flex items-center gap-3" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
@@ -179,11 +180,11 @@ function Inner() {
   );
 }
 
-function ClientView({ id, dark, make, onBack }: { id: string; dark: boolean; make: DocKind | null; onBack: () => void }) {
+function ClientView({ id, dark, make, pick, onBack }: { id: string; dark: boolean; make: DocKind | null; pick: string | null; onBack: () => void }) {
   const router = useRouter();
   const [d, setD] = useState<ClientDetail | null>(null), [err, setErr] = useState("");
   const [docs, setDocs] = useState<StudioDoc[]>([]), [docsSetup, setDocsSetup] = useState(false);
-  const [editor, setEditor] = useState<{ kind: DocKind; doc: StudioDoc | null } | null>(null);
+  const [editor, setEditor] = useState<{ kind: DocKind; doc: StudioDoc | null; pick?: string } | null>(null);
   const [busy, setBusy] = useState("");
   const loadDocs = () => api<{ docs?: StudioDoc[]; setupRequired?: boolean }>(`/api/docs?userId=${encodeURIComponent(id)}`)
     .then(r => { setDocs(r.docs ?? []); setDocsSetup(!!r.setupRequired); }).catch(() => setDocs([]));
@@ -194,13 +195,16 @@ function ClientView({ id, dark, make, onBack }: { id: string; dark: boolean; mak
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Clients list → "Contract" / "Invoice" opens the generator straight away
   useEffect(() => {
-    if (d && make && !editor) { setEditor({ kind: make, doc: null }); router.replace(`/projects/sessions/clients?user=${id}`, { scroll: false }); }
+    if (d && make && !editor) { setEditor({ kind: make, doc: null, pick: pick ?? undefined }); router.replace(`/projects/sessions/clients?user=${id}`, { scroll: false }); }
   }, [d, make]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (doc: StudioDoc, action: "issue" | "paid" | "unpaid" | "void" | "delete") => {
     if (action === "delete" && !window.confirm(`Delete this draft ${KIND_LABEL[doc.kind].toLowerCase()}?`)) return;
     if (action === "void" && !window.confirm(`Void ${doc.number}? It stays on record, marked VOID.`)) return;
+    let extra = {};
+    if (action === "paid") { const p = await askPaid(`${doc.number} — payment received`, `${doc.data.client.name} · ${inr(Number(doc.total))}`); if (!p) return; extra = p; }
+    if (action === "unpaid" && !window.confirm(`Undo paid on ${doc.number}? Its tracks go back to payment pending and the income leaves the Ledger.`)) return;
     setBusy(doc.id + action);
-    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action, id: doc.id }) }); await loadDocs(); }
+    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action, id: doc.id, ...extra }) }); await loadDocs(); }
     catch (e) { window.alert((e as Error).message); } finally { setBusy(""); }
   };
   if (err) return <div className="mt-6"><BackBtn onBack={onBack} /><p className="mt-4 text-sm" style={{ color: "#EF4444" }}>{err}</p></div>;
@@ -274,7 +278,7 @@ function ClientView({ id, dark, make, onBack }: { id: string; dark: boolean; mak
         sessions={d.sessions} clientName={p.name.split(/\s+/)[0]} docs={docs} />
 
       {editor && (
-        <DocEditor kind={editor.kind} existing={editor.doc} client={{ id: p.id, name: p.name, email: p.email }}
+        <DocEditor kind={editor.kind} existing={editor.doc} pick={editor.pick} client={{ id: p.id, name: p.name, email: p.email }}
           tracks={[...d.sessions].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(s => ({ id: s.id, title: s.title, code: s.code, status: s.status === "archived" ? (s.archived_status ?? "archived") : s.status }))}
           onClose={() => setEditor(null)} onSaved={() => void loadDocs()} />
       )}
