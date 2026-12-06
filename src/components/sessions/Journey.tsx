@@ -10,20 +10,23 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/music/client";
 import { STAGES, SESSION_COLOR, type Session } from "@/lib/studioSessions";
+import { KIND_LABEL, STATUS_LABEL, inr, type StudioDoc } from "@/lib/studioDocs";
 import { Headphones, Sparkles, Disc3, Clock3, Flag, Music2, CheckCircle2, CalendarHeart, ArrowRight, FileSignature, ReceiptText, Download, Archive as ArchiveIcon, Ban } from "lucide-react";
 
 type Props = {
   memberSince: string; firstProjectAt?: string | null; platformProjects: number; dark: boolean;
   /** admin → Clients: the client's sessions are passed in (no fetch), with their first name for the header */
   sessions?: Session[]; clientName?: string;
+  /** admin → Clients: the client's documents (drafts included); artists: fetched (issued ones only) */
+  docs?: StudioDoc[];
 };
 type Milestone = { at: string; title: string; sub?: string; kind: "join" | "project" | "booked" | "delivered" | "now" };
 
-/** The documents every track can have. `url` is filled once the contract / bill formats exist. */
-type Doc = { key: "contract" | "bill"; label: string; Icon: typeof FileSignature; url: (s: Session) => string | null };
+/** The documents every track can have: its contract and its bill (invoice), made in Clients → generator. */
+type Doc = { key: "contract" | "invoice"; label: string; Icon: typeof FileSignature };
 const DOCS: Doc[] = [
-  { key: "contract", label: "Contract", Icon: FileSignature, url: () => null },
-  { key: "bill", label: "Bill", Icon: ReceiptText, url: () => null },
+  { key: "contract", label: "Contract", Icon: FileSignature },
+  { key: "invoice", label: "Bill", Icon: ReceiptText },
 ];
 
 const fmt = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -39,9 +42,18 @@ function since(iso: string) {
 const wasDelivered = (s: Session) => !!s.delivered_at && (s.status === "delivered" || (s.status === "archived" && s.archived_status !== "cancelled"));
 const wasCancelled = (s: Session) => s.status === "cancelled" || (s.status === "archived" && s.archived_status === "cancelled");
 
-export default function Journey({ memberSince, firstProjectAt, platformProjects, dark, sessions: given, clientName }: Props) {
+export default function Journey({ memberSince, firstProjectAt, platformProjects, dark, sessions: given, clientName, docs: givenDocs }: Props) {
   const router = useRouter();
   const [fetched, setFetched] = useState<Session[] | null>(null);
+  const [myDocs, setMyDocs] = useState<StudioDoc[]>([]);
+  const docs = givenDocs ?? myDocs;
+  useEffect(() => {
+    if (givenDocs) return;
+    api<{ docs?: StudioDoc[] }>("/api/docs").then(r => setMyDocs(r.docs ?? [])).catch(() => setMyDocs([]));
+  }, [givenDocs]);
+  /** the newest document of a kind that covers this track (void ones don't count) */
+  const docFor = (s: Session, kind: "contract" | "invoice") =>
+    docs.filter(d => d.kind === kind && d.status !== "void" && d.data.sessionIds.includes(s.id)).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
   const sessions = given ?? fetched;
   const admin = !!given;
   const [all, setAll] = useState(false);
@@ -176,6 +188,21 @@ export default function Journey({ memberSince, firstProjectAt, platformProjects,
                 <p className="text-[12px] mt-1" style={{ color: "var(--text-muted)" }}>{admin ? "This client hasn't booked a Studio Session yet." : "When you book a Studio Session, it shows up here with its contract and bill."}</p>
               </div>
             )}
+            {docs.length > 0 && (
+              <details className="rounded-xl p-3" style={{ backgroundColor: "var(--background)" }} open={admin}>
+                <summary className="text-[12.5px] font-semibold cursor-pointer" style={{ color: "var(--text)" }}>All documents ({docs.length})</summary>
+                <div className="flex flex-col gap-1 mt-2">
+                  {docs.map(d => (
+                    <a key={d.id} href={`/projects/docs/${d.id}`} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-[color:var(--surface)]">
+                      {d.kind === "contract" ? <FileSignature size={14} style={{ color: NS }} /> : <ReceiptText size={14} style={{ color: NS }} />}
+                      <span className="font-semibold truncate">{d.number ?? `${KIND_LABEL[d.kind]} (draft)`}</span>
+                      <span className="truncate" style={{ color: "var(--text-muted)" }}>{d.data.pkg?.name}</span>
+                      <span className="ml-auto whitespace-nowrap" style={{ color: d.status === "paid" ? "#16a34a" : "var(--text-muted)" }}>{inr(Number(d.total))} · {STATUS_LABEL[d.status]}</span>
+                    </a>
+                  ))}
+                </div>
+              </details>
+            )}
             {j.tracks.map(s => {
               const delivered = wasDelivered(s), cancelled = wasCancelled(s), live = s.status === "active";
               const archived = s.status === "archived" || !!s.user_closed_at;
@@ -205,12 +232,15 @@ export default function Journey({ memberSince, firstProjectAt, platformProjects,
                   {/* documents */}
                   <div className="grid grid-cols-2 gap-2 mt-3">
                     {DOCS.map(d => {
-                      const url = d.url(s);
-                      return url ? (
-                        <a key={d.key} href={url} target="_blank" rel="noopener" download
-                          className="h-10 px-3 rounded-lg border flex items-center gap-2 text-[12px] font-semibold"
-                          style={{ borderColor: `color-mix(in srgb, ${NS} 45%, transparent)`, color: "var(--text)" }}>
-                          <d.Icon size={15} style={{ color: NS }} /><span className="flex-1 truncate">{d.label}</span><Download size={14} style={{ color: NS }} />
+                      const doc = docFor(s, d.key);
+                      const url = doc ? `/projects/docs/${doc.id}` : null;
+                      return url && doc ? (
+                        <a key={d.key} href={url}
+                          className="h-10 px-2.5 sm:px-3 rounded-lg border flex items-center gap-1.5 sm:gap-2 text-[12px] font-semibold min-w-0"
+                          style={{ borderColor: `color-mix(in srgb, ${doc.status === "draft" ? "#9ab3ae" : NS} 45%, transparent)`, color: "var(--text)" }}
+                          title={`${KIND_LABEL[doc.kind]} ${doc.number ?? "(draft)"} · ${STATUS_LABEL[doc.status]}`}>
+                          <d.Icon size={15} className="shrink-0" style={{ color: NS }} /><span className="truncate">{d.label}</span>
+                          <span className="ml-auto text-[10.5px] whitespace-nowrap" style={{ color: doc.status === "paid" ? "#16a34a" : "var(--text-muted)" }}>{doc.status === "draft" ? "Draft" : doc.status === "paid" ? "Paid" : <Download size={14} style={{ color: NS }} />}</span>
                         </a>
                       ) : (
                         <div key={d.key} className="h-10 px-2.5 sm:px-3 rounded-lg border border-dashed flex items-center gap-1.5 sm:gap-2 text-[12px] min-w-0" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}

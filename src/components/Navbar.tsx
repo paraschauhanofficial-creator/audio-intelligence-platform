@@ -210,12 +210,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     { title: "Create", items: [
       { href: "/projects/create/ai", label: "You handle it", desc: "AI mixes and masters for you", Icon: Sparkles, color: "#00B7FF" },
       { href: "/projects/create/producer", label: "Take control", desc: "AI mix, then finish it in the DAW", Icon: SlidersHorizontal, color: "#14D8C4", locked, pro: true },
-      { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500" }, // free for everyone
-      { href: "/projects/compare", label: "Mix Doctor", desc: "Rate and fix your mix against a reference", Icon: Stethoscope, color: "#FF6B4A" },
-      { href: "/projects/vocal-surgeon", label: "Vocal Surgeon", desc: "Fix vocal timing and pitch", Icon: MicVocal, color: "#F43F5E", locked, pro: true },
       { href: "/projects/generate", label: "Generate instruments", desc: "AI melodies for your track", Icon: Piano, color: "#A78BFA", locked, pro: true },
     ] },
     { title: "Workspace", items: [
+      { href: "/projects/decoder", label: "DeMix a track", desc: "DeMixer · split a song into stems", Icon: AudioWaveform, color: "#F0A500" }, // free for everyone
+      { href: "/projects/compare", label: "Mix Doctor", desc: "Rate and fix your mix against a reference", Icon: Stethoscope, color: "#FF6B4A" },
+      { href: "/projects/vocal-surgeon", label: "Vocal Surgeon", desc: "Fix vocal timing and pitch", Icon: MicVocal, color: "#F43F5E", locked, pro: true },
       { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#E879F9", locked, pro: true,
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#9ab3ae" },

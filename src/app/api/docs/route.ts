@@ -1,0 +1,144 @@
+// src/app/api/docs/route.ts
+// Contracts and invoices for Studio Session clients (table studio_documents, defaults in studio_doc_settings).
+//   GET                    → your own issued documents (artists: never drafts)
+//   GET ?id=…              → one document: the admin, or its client once issued
+//   GET ?userId=…          → admin: every document of that client, drafts included
+//   GET ?scope=defaults    → admin: studio details, price list and terms used to start new documents
+//   POST (admin only)      → save · issue · paid · unpaid · void · delete (drafts) · saveDefaults
+// Everything stays editable after issuing ("prices and other things can be changed any time").
+
+import { NextResponse } from "next/server";
+import { requireUser } from "@/lib/social/server";
+import { adminClient } from "@/lib/delete-user";
+import { logAdminProbe } from "@/lib/security-log";
+import { docTotal, normalize, normalizeDefaults, KIND_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
+
+type Db = ReturnType<typeof adminClient>;
+const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
+const KINDS: DocKind[] = ["contract", "invoice"];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const setupError = (e: unknown) => /studio_doc|relation .* does not exist|schema cache|Could not find the table/i.test(String((e as Error)?.message ?? e));
+const isAdmin = async (db: Db, id: string) => (await db.from("profiles").select("role").eq("id", id).maybeSingle()).data?.role === "admin";
+
+async function nextNumber(db: Db, kind: DocKind) {
+  const prefix = `NOK-${kind === "invoice" ? "INV" : "AG"}-${new Date().getFullYear()}-`;
+  const { data } = await db.from("studio_documents").select("number").eq("kind", kind).like("number", `${prefix}%`).limit(5000);
+  const max = (data ?? []).reduce((m: number, r: { number: string | null }) => Math.max(m, parseInt(String(r.number ?? "").slice(prefix.length), 10) || 0), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+
+async function notify(db: Db, userId: string, title: string, message: string) {
+  try { await db.from("notifications").insert({ user_id: userId, type: "studio_session", title: title.slice(0, 120), message: message.slice(0, 400), read: false }); }
+  catch { /* never block the action */ }
+}
+
+const clean = (d: StudioDoc) => ({ ...d, data: normalize(d.data) });
+
+export async function GET(req: Request) {
+  const u = await requireUser(req);
+  if (u instanceof Response) return u;
+  const db = adminClient();
+  const q = new URL(req.url).searchParams;
+  try {
+    const admin = await isAdmin(db, u.id);
+    if (q.get("scope") === "defaults") {
+      if (!admin) { void logAdminProbe(req, "/api/docs?scope=defaults"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+      const { data } = await db.from("studio_doc_settings").select("data").eq("id", "default").maybeSingle();
+      return NextResponse.json({ defaults: normalizeDefaults(data?.data) });
+    }
+    const id = q.get("id");
+    if (id) {
+      if (!UUID.test(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
+      const { data, error } = await db.from("studio_documents").select(COLS).eq("id", id).maybeSingle();
+      if (error) throw new Error(error.message);
+      const doc = data as StudioDoc | null;
+      if (!doc || (!admin && (doc.user_id !== u.id || doc.status === "draft"))) {
+        if (doc && !admin) void logAdminProbe(req, `/api/docs?id=${id}:foreign`);
+        return NextResponse.json({ error: "Not found" }, { status: 404 });
+      }
+      return NextResponse.json({ admin, doc: clean(doc) });
+    }
+    const userId = q.get("userId");
+    if (userId && userId !== u.id && !admin) { void logAdminProbe(req, "/api/docs?userId"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+    let sq = db.from("studio_documents").select(COLS).eq("user_id", userId ?? u.id).order("created_at", { ascending: false }).limit(300);
+    if (!admin || !userId) sq = sq.neq("status", "draft");          // your own list: issued / paid / void only
+    const { data, error } = await sq;
+    if (error) throw new Error(error.message);
+    return NextResponse.json({ admin, docs: ((data ?? []) as StudioDoc[]).map(clean) });
+  } catch (e) {
+    if (setupError(e)) return NextResponse.json({ setupRequired: true, docs: [] });
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
+
+export async function POST(req: Request) {
+  const u = await requireUser(req);
+  if (u instanceof Response) return u;
+  const db = adminClient();
+  const body = await req.json().catch(() => ({}));
+  const action = String(body.action ?? "");
+  const fail = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
+  try {
+    if (!(await isAdmin(db, u.id))) { void logAdminProbe(req, `/api/docs:${action}`); return fail("Admins only", 403); }
+    const now = new Date().toISOString();
+
+    if (action === "saveDefaults") {
+      const defs = normalizeDefaults(body.defaults);
+      const { error } = await db.from("studio_doc_settings").upsert({ id: "default", data: defs, updated_at: now });
+      if (error) throw new Error(error.message);
+      return NextResponse.json({ ok: true, defaults: defs });
+    }
+
+    if (action === "save") {
+      const kind = body.kind as DocKind;
+      if (!KINDS.includes(kind)) return fail("Unknown document type");
+      const data = normalize(body.data);
+      if (!data.client.name.trim()) return fail("Add the client's name");
+      const title = String(body.title || `${KIND_LABEL[kind]} — ${data.client.name}`).slice(0, 160);
+      const row = { kind, data, title, total: docTotal(kind, data), updated_at: now };
+      if (body.id) {
+        if (!UUID.test(String(body.id))) return fail("Not found", 404);
+        const { data: d, error } = await db.from("studio_documents").update(row).eq("id", body.id).select(COLS).single();
+        if (error) throw new Error(error.message);
+        return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
+      }
+      const userId = String(body.userId ?? "");
+      if (!userId) return fail("Pick a client");
+      const { data: d, error } = await db.from("studio_documents").insert({ ...row, user_id: userId, status: "draft", created_by: u.id }).select(COLS).single();
+      if (error) throw new Error(error.message);
+      return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
+    }
+
+    const id = String(body.id ?? "");
+    if (!UUID.test(id)) return fail("Not found", 404);
+    const { data: cur } = await db.from("studio_documents").select(COLS).eq("id", id).maybeSingle();
+    const doc = cur as StudioDoc | null;
+    if (!doc) return fail("Not found", 404);
+    const set = async (patch: Record<string, unknown>) => {
+      const { data: d, error } = await db.from("studio_documents").update({ ...patch, updated_at: now }).eq("id", id).select(COLS).single();
+      if (error) throw new Error(error.message);
+      return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
+    };
+
+    if (action === "issue") {
+      const number = doc.number ?? await nextNumber(db, doc.kind);
+      const label = KIND_LABEL[doc.kind].toLowerCase();
+      void notify(db, doc.user_id, `Your ${label} is ready`, `${number} from Nokashi Studios is ready — open Profile → Studio journey to view and download it.`);
+      return set({ status: doc.status === "paid" ? "paid" : "issued", number, issued_at: doc.issued_at ?? now });
+    }
+    if (action === "paid") { if (doc.kind !== "invoice") return fail("Only invoices can be paid"); return set({ status: "paid", number: doc.number ?? await nextNumber(db, doc.kind), issued_at: doc.issued_at ?? now, paid_at: now }); }
+    if (action === "unpaid") return set({ status: doc.number ? "issued" : "draft", paid_at: null });
+    if (action === "void") return set({ status: "void" });
+    if (action === "delete") {
+      if (doc.status !== "draft") return fail("Issued documents can't be deleted — void them instead");
+      const { error } = await db.from("studio_documents").delete().eq("id", id);
+      if (error) throw new Error(error.message);
+      return NextResponse.json({ ok: true });
+    }
+    return fail("Unknown action");
+  } catch (e) {
+    if (setupError(e)) return NextResponse.json({ setupRequired: true, error: "Run supabase/studio-docs.sql once in Supabase → SQL Editor" }, { status: 503 });
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}

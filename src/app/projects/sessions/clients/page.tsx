@@ -5,13 +5,15 @@
 // the same track list the artist sees on their own profile (Profile → Studio journey).
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Loader2, Search, Users, Disc3, Clock3, Wallet, Mail, CalendarDays, Activity, Music2, ChevronRight, Monitor } from "lucide-react";
+import { ArrowLeft, Loader2, Search, Users, Disc3, Clock3, Wallet, Mail, CalendarDays, Activity, Music2, ChevronRight, Monitor, FileSignature, ReceiptText, FileDown, Pencil, Send, BadgeIndianRupee, Ban, Trash2 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Journey from "@/components/sessions/Journey";
 import { sessionsCss, NS, Pill } from "@/components/sessions/SessionView";
 import { SessionsTabs } from "@/components/sessions/Filters";
 import { api } from "@/lib/music/client";
 import { SESSION_COLOR, type Session } from "@/lib/studioSessions";
+import DocEditor from "@/components/docs/DocEditor";
+import { KIND_LABEL, STATUS_LABEL, inr, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 
 type Client = {
   id: string; name: string; email: string | null; role: string | null; plan: string | null; joined: string | null;
@@ -73,7 +75,7 @@ function Inner() {
       .sort((a, b) => b.inStudio - a.inStudio || b.tracksDone - a.tracksDone || (b.lastTrackAt ?? b.lastSeen ?? "").localeCompare(a.lastTrackAt ?? a.lastSeen ?? ""));
   }, [clients, q, show]);
 
-  const open = (id: string | null) => router.push(id ? `/projects/sessions/clients?user=${id}` : "/projects/sessions/clients", { scroll: true });
+  const open = (id: string | null, make?: DocKind) => router.push(id ? `/projects/sessions/clients?user=${id}${make ? `&new=${make}` : ""}` : "/projects/sessions/clients", { scroll: true });
   const totals = useMemo(() => {
     const c = clients ?? [];
     return { withStudio: c.filter(x => x.sessions > 0).length, tracks: c.reduce((n, x) => n + x.tracksDone, 0), live: c.reduce((n, x) => n + x.inStudio, 0), unpaid: c.reduce((n, x) => n + x.paymentPending, 0) };
@@ -96,7 +98,7 @@ function Inner() {
         {err && <p className="mt-6 text-sm" style={{ color: "#EF4444" }}>{err}</p>}
         {!clients && !err && <p className="mt-16 text-center text-sm flex items-center justify-center gap-2" style={{ color: "var(--text-muted)" }}><Loader2 size={15} className="animate-spin" />Loading clients…</p>}
 
-        {clients && (openId ? <ClientView id={openId} dark={dark} onBack={() => open(null)} /> : <>
+        {clients && (openId ? <ClientView id={openId} dark={dark} make={(params.get("new") as DocKind | null) ?? null} onBack={() => open(null)} /> : <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-6">
             {[{ l: "Clients with the studio", v: totals.withStudio, I: Users }, { l: "Tracks delivered", v: totals.tracks, I: Disc3 }, { l: "In the studio now", v: totals.live, I: Clock3 }, { l: "Payments pending", v: totals.unpaid, I: Wallet }].map(k => (
               <div key={k.l} className="rounded-2xl border p-4 flex items-center gap-3" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
@@ -124,8 +126,8 @@ function Inner() {
             {list.map(c => {
               const role = c.role ? ROLE[c.role] : undefined;
               return (
-                <button key={c.id} onClick={() => open(c.id)} className="text-left rounded-2xl border p-3.5 sm:p-4 flex items-center gap-3 sm:gap-4 transition-colors hover:border-[color:var(--ns)]"
-                  style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+                <div key={c.id} className="rounded-2xl border flex flex-col sm:flex-row sm:items-center transition-colors hover:border-[color:var(--ns)]" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+                <button onClick={() => open(c.id)} className="flex-1 min-w-0 text-left p-3.5 sm:p-4 flex items-center gap-3 sm:gap-4">
                   <span className="w-11 h-11 rounded-full grid place-items-center shrink-0 text-sm font-bold" style={{ background: "var(--ns-soft)", color: NS }}>{initials(c.name)}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 min-w-0">
@@ -143,6 +145,11 @@ function Inner() {
                   <span className="sm:hidden text-[12px] font-semibold shrink-0" style={{ color: NS }}>{c.tracksDone} done</span>
                   <ChevronRight size={17} className="shrink-0" style={{ color: "var(--text-muted)" }} />
                 </button>
+                <div className="flex gap-1.5 px-3.5 pb-3.5 sm:p-0 sm:pr-4 shrink-0">
+                  <button onClick={() => open(c.id, "contract")} className="flex-1 sm:flex-none h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5" style={{ borderColor: "var(--border)" }}><FileSignature size={14} style={{ color: NS }} />Contract</button>
+                  <button onClick={() => open(c.id, "invoice")} className="flex-1 sm:flex-none h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5" style={{ borderColor: "var(--border)" }}><ReceiptText size={14} style={{ color: NS }} />Invoice</button>
+                </div>
+                </div>
               );
             })}
           </div>
@@ -152,12 +159,30 @@ function Inner() {
   );
 }
 
-function ClientView({ id, dark, onBack }: { id: string; dark: boolean; onBack: () => void }) {
+function ClientView({ id, dark, make, onBack }: { id: string; dark: boolean; make: DocKind | null; onBack: () => void }) {
+  const router = useRouter();
   const [d, setD] = useState<ClientDetail | null>(null), [err, setErr] = useState("");
+  const [docs, setDocs] = useState<StudioDoc[]>([]), [docsSetup, setDocsSetup] = useState(false);
+  const [editor, setEditor] = useState<{ kind: DocKind; doc: StudioDoc | null } | null>(null);
+  const [busy, setBusy] = useState("");
+  const loadDocs = () => api<{ docs?: StudioDoc[]; setupRequired?: boolean }>(`/api/docs?userId=${encodeURIComponent(id)}`)
+    .then(r => { setDocs(r.docs ?? []); setDocsSetup(!!r.setupRequired); }).catch(() => setDocs([]));
   useEffect(() => {
     setD(null); setErr("");
     api<ClientDetail>(`/api/sessions?scope=client&userId=${encodeURIComponent(id)}`).then(setD).catch(e => setErr((e as Error).message));
-  }, [id]);
+    void loadDocs();
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Clients list → "Contract" / "Invoice" opens the generator straight away
+  useEffect(() => {
+    if (d && make && !editor) { setEditor({ kind: make, doc: null }); router.replace(`/projects/sessions/clients?user=${id}`, { scroll: false }); }
+  }, [d, make]); // eslint-disable-line react-hooks/exhaustive-deps
+  const act = async (doc: StudioDoc, action: "issue" | "paid" | "unpaid" | "void" | "delete") => {
+    if (action === "delete" && !window.confirm(`Delete this draft ${KIND_LABEL[doc.kind].toLowerCase()}?`)) return;
+    if (action === "void" && !window.confirm(`Void ${doc.number}? It stays on record, marked VOID.`)) return;
+    setBusy(doc.id + action);
+    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action, id: doc.id }) }); await loadDocs(); }
+    catch (e) { window.alert((e as Error).message); } finally { setBusy(""); }
+  };
   if (err) return <div className="mt-6"><BackBtn onBack={onBack} /><p className="mt-4 text-sm" style={{ color: "#EF4444" }}>{err}</p></div>;
   if (!d) return <p className="mt-16 text-center text-sm flex items-center justify-center gap-2" style={{ color: "var(--text-muted)" }}><Loader2 size={15} className="animate-spin" />Opening client…</p>;
   const p = d.profile, role = p.role ? ROLE[p.role] : undefined;
@@ -182,8 +207,57 @@ function ClientView({ id, dark, onBack }: { id: string; dark: boolean; onBack: (
           </div>
         </div>
       </section>
+      {/* contracts & invoices */}
+      <section className="rounded-2xl border p-4 sm:p-6 mb-6" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Contracts and invoices">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="mr-auto">
+            <h3 className="text-[15px] font-semibold">Contracts &amp; invoices</h3>
+            <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Drafts stay with you. Issued ones appear on {p.name.split(/\s+/)[0]}&apos;s profile to view and download.</p>
+          </div>
+          <button onClick={() => setEditor({ kind: "contract", doc: null })} className="h-9 px-3 rounded-lg text-[12.5px] font-bold inline-flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><FileSignature size={14} />New contract</button>
+          <button onClick={() => setEditor({ kind: "invoice", doc: null })} className="h-9 px-3 rounded-lg text-[12.5px] font-bold inline-flex items-center gap-1.5" style={{ background: NS, color: "var(--ns-ink)" }}><ReceiptText size={14} />New invoice</button>
+        </div>
+        {docsSetup && <p className="mt-3 rounded-lg border p-3 text-[12.5px]" style={{ borderColor: "#F0A50066", background: "#F0A50012" }}>Run <b>supabase/studio-docs.sql</b> once in Supabase → SQL Editor to start saving documents.</p>}
+        <div className="flex flex-col gap-2 mt-4">
+          {docs.length === 0 && !docsSetup && <p className="text-[12.5px] rounded-xl p-4 text-center" style={{ background: "var(--background)", color: "var(--text-muted)" }}>No documents yet — make a contract or an invoice for {p.name.split(/\s+/)[0]}.</p>}
+          {docs.map(doc => {
+            const c = doc.status === "paid" ? "#16a34a" : doc.status === "void" ? "#9ab3ae" : doc.status === "draft" ? "#F0A500" : NS;
+            const Icon = doc.kind === "contract" ? FileSignature : ReceiptText;
+            const b = (k: string) => busy === doc.id + k;
+            const btn = "h-8 px-2.5 rounded-md border text-[11.5px] font-semibold inline-flex items-center gap-1 disabled:opacity-50";
+            return (
+              <div key={doc.id} className="rounded-xl p-3 flex flex-wrap items-center gap-x-3 gap-y-2" style={{ background: "var(--background)" }}>
+                <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0" style={{ background: "var(--ns-soft)", color: NS }}><Icon size={16} /></span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-semibold truncate">{doc.number ?? `${KIND_LABEL[doc.kind]} · draft`} <span className="font-normal" style={{ color: "var(--text-muted)" }}>· {doc.data.pkg?.name}</span></p>
+                  <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    <span className="font-bold" style={{ color: c }}>{STATUS_LABEL[doc.status]}</span> · {inr(Number(doc.total))} · {day(doc.issued_at ?? doc.created_at)}{doc.data.tracks.length ? ` · ${doc.data.tracks.length} track${doc.data.tracks.length === 1 ? "" : "s"}` : ""}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button onClick={() => setEditor({ kind: doc.kind, doc })} className={btn} style={{ borderColor: "var(--border)" }}><Pencil size={12} />Edit</button>
+                  <a href={`/projects/docs/${doc.id}`} className={btn} style={{ borderColor: "var(--border)" }}><FileDown size={12} />PDF</a>
+                  {doc.status === "draft" && <button disabled={!!busy} onClick={() => act(doc, "issue")} className={btn} style={{ borderColor: NS, color: NS }}>{b("issue") ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}Issue</button>}
+                  {doc.kind === "invoice" && doc.status === "issued" && <button disabled={!!busy} onClick={() => act(doc, "paid")} className={btn} style={{ borderColor: "#16a34a", color: "#16a34a" }}>{b("paid") ? <Loader2 size={12} className="animate-spin" /> : <BadgeIndianRupee size={12} />}Mark paid</button>}
+                  {doc.status === "paid" && <button disabled={!!busy} onClick={() => act(doc, "unpaid")} className={btn} style={{ borderColor: "var(--border)" }}>Undo paid</button>}
+                  {doc.status === "draft"
+                    ? <button disabled={!!busy} onClick={() => act(doc, "delete")} className={btn} style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Trash2 size={12} />Delete</button>
+                    : doc.status !== "void" && <button disabled={!!busy} onClick={() => act(doc, "void")} className={btn} style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Ban size={12} />Void</button>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <Journey memberSince={p.joined ?? new Date().toISOString()} firstProjectAt={d.firstProjectAt} platformProjects={d.platformProjects} dark={dark}
-        sessions={d.sessions} clientName={p.name.split(/\s+/)[0]} />
+        sessions={d.sessions} clientName={p.name.split(/\s+/)[0]} docs={docs} />
+
+      {editor && (
+        <DocEditor kind={editor.kind} existing={editor.doc} client={{ id: p.id, name: p.name, email: p.email }}
+          tracks={[...d.sessions].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(s => ({ id: s.id, title: s.title, code: s.code, status: s.status === "archived" ? (s.archived_status ?? "archived") : s.status }))}
+          onClose={() => setEditor(null)} onSaved={() => void loadDocs()} />
+      )}
     </div>
   );
 }
