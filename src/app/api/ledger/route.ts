@@ -8,6 +8,7 @@ import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
 import { fyOf, fyRange, istToday, type LedgerEntry } from "@/lib/ledger";
+import { reconcileInvoices } from "@/lib/invoiceSync";
 
 const COLS = "id, entry_date, type, category, description, party, client_id, doc_id, doc_number, amount, method, reference, notes, created_at, updated_at";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,6 +31,7 @@ export async function GET(req: Request) {
   const fy = Number(new URL(req.url).searchParams.get("fy")) || fyOf(istToday());
   const { from, to } = fyRange(fy);
   try {
+    await reconcileInvoices(g.db);   // sessions already marked paid → their invoices paid → income entries
     const [{ data, error }, { data: span }] = await Promise.all([
       g.db.from("ledger_entries").select(COLS).gte("entry_date", from).lte("entry_date", to).order("entry_date", { ascending: false }).limit(20000),
       g.db.from("ledger_entries").select("entry_date").order("entry_date", { ascending: true }).limit(1),

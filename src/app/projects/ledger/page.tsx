@@ -22,7 +22,8 @@ function Inner() {
   const router = useRouter();
   const [fy, setFy] = useState<number | null>(null);
   const [d, setD] = useState<Resp | null>(null), [err, setErr] = useState("");
-  const [type, setType] = useState<"all" | LedgerType>("all"), [cat, setCat] = useState(""), [q, setQ] = useState("");
+  const [type, setType] = useState<"all" | LedgerType | "pending">("all"), [cat, setCat] = useState(""), [q, setQ] = useState("");
+  const [paying, setPaying] = useState("");
   const [edit, setEdit] = useState<Partial<LedgerEntry> | null>(null);
   // Invoice register: every numbered invoice of the year (Studio Session, platform subscription, other) — paid, pending or void
   const [view, setView] = useState<"book" | "register">("book");
@@ -51,6 +52,17 @@ function Inner() {
   const excel = () => { if (fy == null) return; saveBlob(ledgerWorkbook(entries, fy, invoices), `Nokashi Studios - Ledger ${fyLabel(fy)}.xlsx`); };
   const reg = useMemo(() => registerRows(invoices), [invoices]);
   const rt = useMemo(() => registerTotals(reg), [reg]);
+  // bills issued but not yet paid — shown in the account book too (not counted as income until paid)
+  const pendingBills = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return reg.filter(r => r.status === "Pending" && (type === "all" || type === "pending" || type === "income") && !cat && (!t || `${r.number} ${r.client} ${r.what} ${r.for}`.toLowerCase().includes(t))).reverse();
+  }, [reg, type, cat, q]);
+  const markPaid = async (id: string, number: string, amount: number, client: string) => {
+    if (!window.confirm(`Mark ${number} (${client}, ${inr(amount)}) as paid? It goes into the account book as income received today.`)) return;
+    setPaying(id);
+    try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action: "paid", id }) }); load(fy ?? undefined); }
+    catch (x) { window.alert((x as Error).message); } finally { setPaying(""); }
+  };
   const regList = useMemo(() => {
     const t = q.trim().toLowerCase();
     return [...reg].reverse().filter(r => (rStatus === "all" || r.status === rStatus) && (!t || `${r.number} ${r.client} ${r.what} ${r.for}`.toLowerCase().includes(t)));
@@ -95,10 +107,10 @@ function Inner() {
             ))}
           </div>
           <p className="text-[12px] mt-3" style={{ color: "var(--text-muted)" }}>{fyLabel(fy)} · {new Date(fyRange(fy).from).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} – {new Date(fyRange(fy).to).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>
-          {view === "register" && <Register rows={regList} totals={rt} status={rStatus} setStatus={setRStatus} q={q} setQ={setQ} />}
+          {view === "register" && <Register rows={regList} totals={rt} status={rStatus} setStatus={setRStatus} q={q} setQ={setQ} onPaid={markPaid} paying={paying} />}
           {view === "book" && <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
-            {[{ l: "Income", v: inr(sum.income), I: ArrowDownLeft, c: IN }, { l: "Expenses", v: inr(sum.expense), I: ArrowUpRight, c: OUT }, { l: sum.net >= 0 ? "Net profit" : "Net loss", v: inr(Math.abs(sum.net)), I: Scale, c: sum.net >= 0 ? AMBER : OUT }, { l: "Entries", v: String(entries.length), I: ListOrdered, c: "#9ab3ae" }].map(k => (
+            {[{ l: "Income", v: inr(sum.income), I: ArrowDownLeft, c: IN }, { l: "Expenses", v: inr(sum.expense), I: ArrowUpRight, c: OUT }, { l: sum.net >= 0 ? "Net profit" : "Net loss", v: inr(Math.abs(sum.net)), I: Scale, c: sum.net >= 0 ? AMBER : OUT }, { l: `Pending bills · ${rt.pendingCount}`, v: inr(rt.pending), I: ListOrdered, c: AMBER }].map(k => (
               <div key={k.l} className="rounded-2xl border p-3 sm:p-4 flex items-center gap-2.5 sm:gap-3 min-w-0" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
                 <span className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg grid place-items-center shrink-0" style={{ background: `${k.c}1f`, color: k.c }}><k.I size={17} /></span>
                 <div className="min-w-0"><p className="text-[17px] sm:text-2xl font-extrabold leading-none whitespace-nowrap">{k.v}</p><p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>{k.l}</p></div>
@@ -146,7 +158,7 @@ function Inner() {
           <section className="rounded-2xl border mt-4" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Entries">
             <div className="flex flex-wrap gap-2 p-3 sm:p-4 border-b" style={{ borderColor: "var(--border)" }}>
               <div className="inline-flex rounded-lg border p-1 gap-1" style={{ borderColor: "var(--border)" }}>
-                {(["all", "income", "expense"] as const).map(k => <button key={k} onClick={() => setType(k)} className="h-8 px-3 rounded-md text-[12px] font-semibold capitalize" style={type === k ? { background: `${AMBER}22`, color: AMBER } : { color: "var(--text-muted)" }}>{k}</button>)}
+                {(["all", "income", "expense", "pending"] as const).map(k => <button key={k} onClick={() => setType(k)} className="h-8 px-3 rounded-md text-[12px] font-semibold capitalize" style={type === k ? { background: `${AMBER}22`, color: AMBER } : { color: "var(--text-muted)" }}>{k}</button>)}
               </div>
               <select value={cat} onChange={e => setCat(e.target.value)} className="h-10 rounded-lg border px-2.5 text-[13px]" style={{ borderColor: "var(--border)", background: "var(--background)", color: "var(--text)" }} aria-label="Category">
                 <option value="">All categories</option>{cats.map(c => <option key={c} value={c}>{c}</option>)}
@@ -155,9 +167,26 @@ function Inner() {
                 <Search size={15} style={{ color: "var(--text-muted)" }} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search party, invoice, note…" className="flex-1 bg-transparent outline-none text-sm min-w-0" />
               </div>
             </div>
-            {list.length === 0 && <p className="p-8 text-center text-sm" style={{ color: "var(--text-muted)" }}>{entries.length ? "No entries match." : `No entries in ${fyLabel(fy)} yet. Paid invoices appear here by themselves; add expenses with “Add entry”.`}</p>}
+            {pendingBills.length > 0 && (
+              <div className="divide-y" style={{ borderColor: "var(--border)" }}>
+                {pendingBills.map(r => (
+                  <div key={r.id} className="px-3 sm:px-4 py-3 flex items-center gap-3" style={{ borderColor: "var(--border)", background: `${AMBER}0d` }}>
+                    <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0" style={{ background: `${AMBER}1f`, color: AMBER }}><ReceiptText size={16} /></span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-semibold truncate"><a href={`/projects/docs/${r.id}`} className="font-mono hover:underline">{r.number}</a><span className="font-normal" style={{ color: "var(--text-muted)" }}> · {r.client}</span></p>
+                      <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>Billed {new Date(r.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} · {r.for} · <b style={{ color: AMBER }}>pending — not yet received</b></p>
+                    </div>
+                    <p className="text-[14px] font-bold whitespace-nowrap" style={{ color: AMBER }}>{inr(r.due || r.amount)}</p>
+                    <button onClick={() => markPaid(r.id, r.number, r.due || r.amount, r.client)} disabled={!!paying} className="h-8 px-2.5 rounded-md text-[11.5px] font-bold shrink-0 inline-flex items-center gap-1 disabled:opacity-60" style={{ background: IN, color: "#04210f" }}>
+                      {paying === r.id ? <Loader2 size={12} className="animate-spin" /> : null}Mark paid
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {type !== "pending" && list.length === 0 && pendingBills.length === 0 && <p className="p-8 text-center text-sm" style={{ color: "var(--text-muted)" }}>{entries.length ? "No entries match." : `No entries in ${fyLabel(fy)} yet. Paid invoices appear here by themselves; add expenses with “Add entry”.`}</p>}
             <div className="divide-y" style={{ borderColor: "var(--border)" }}>
-              {list.map(e => (
+              {type !== "pending" && list.map(e => (
                 <div key={e.id} className="px-3 sm:px-4 py-3 flex items-center gap-3" style={{ borderColor: "var(--border)" }}>
                   <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0" style={{ background: `${e.type === "income" ? IN : OUT}1f`, color: e.type === "income" ? IN : OUT }}>{e.type === "income" ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span>
                   <div className="min-w-0 flex-1">
@@ -231,7 +260,7 @@ function EntryDialog({ e: start, onClose, onSaved }: { e: Partial<LedgerEntry>; 
 }
 
 type RegRow = ReturnType<typeof registerRows>[number];
-function Register({ rows, totals, status, setStatus, q, setQ }: { rows: RegRow[]; totals: ReturnType<typeof registerTotals>; status: "all" | "Pending" | "Paid" | "Void"; setStatus: (s: "all" | "Pending" | "Paid" | "Void") => void; q: string; setQ: (s: string) => void }) {
+function Register({ rows, totals, status, setStatus, q, setQ, onPaid, paying }: { rows: RegRow[]; totals: ReturnType<typeof registerTotals>; status: "all" | "Pending" | "Paid" | "Void"; setStatus: (s: "all" | "Pending" | "Paid" | "Void") => void; q: string; setQ: (s: string) => void; onPaid: (id: string, number: string, amount: number, client: string) => void; paying: string }) {
   const tone = (s: string) => s === "Paid" ? IN : s === "Pending" ? AMBER : "#9ab3ae";
   return (
     <>
@@ -255,17 +284,22 @@ function Register({ rows, totals, status, setStatus, q, setQ }: { rows: RegRow[]
         {rows.length === 0 && <p className="p-8 text-center text-sm" style={{ color: "var(--text-muted)" }}>No invoices here. Invoices get their number when you issue them from Clients.</p>}
         <div className="divide-y" style={{ borderColor: "var(--border)" }}>
           {rows.map(r => (
-            <a key={r.id} href={`/projects/docs/${r.id}`} className="px-3 sm:px-4 py-3 flex items-center gap-3 hover:bg-[color:var(--background)]" style={{ borderColor: "var(--border)" }}>
+            <div key={r.id} className="px-3 sm:px-4 py-3 flex items-center gap-3" style={{ borderColor: "var(--border)" }}>
               <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0" style={{ background: `${tone(r.status)}1f`, color: tone(r.status) }}><ReceiptText size={16} /></span>
               <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-semibold truncate"><span className="font-mono">{r.number}</span> <span className="font-normal" style={{ color: "var(--text-muted)" }}>· {r.client}</span></p>
+                <p className="text-[13px] font-semibold truncate"><a href={`/projects/docs/${r.id}`} className="font-mono hover:underline">{r.number}</a> <span className="font-normal" style={{ color: "var(--text-muted)" }}>· {r.client}</span></p>
                 <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>{new Date(r.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} · {r.for} · {r.what}</p>
               </div>
               <div className="text-right shrink-0">
                 <p className="text-[14px] font-bold" style={{ textDecoration: r.status === "Void" ? "line-through" : "none" }}>{inr(r.amount)}</p>
                 <p className="text-[11px] font-bold" style={{ color: tone(r.status) }}>{r.status === "Pending" ? `Pending ${inr(r.due)}` : r.status === "Paid" ? `Paid${r.paidOn ? ` · ${new Date(r.paidOn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}` : "Void"}</p>
               </div>
-            </a>
+              {r.status === "Pending" && (
+                <button onClick={() => onPaid(r.id, r.number, r.due || r.amount, r.client)} disabled={!!paying} className="h-8 px-2.5 rounded-md text-[11.5px] font-bold shrink-0 inline-flex items-center gap-1 disabled:opacity-60" style={{ background: IN, color: "#04210f" }}>
+                  {paying === r.id ? <Loader2 size={12} className="animate-spin" /> : null}Mark paid
+                </button>
+              )}
+            </div>
           ))}
         </div>
       </section>

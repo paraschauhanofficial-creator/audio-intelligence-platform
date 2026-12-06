@@ -12,6 +12,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
+import { syncInvoicesFromSession } from "@/lib/invoiceSync";
 import {
   SESSION_DAYS, STUDIO_CAPACITY, FREE_REVISIONS, stageOf, today, addDays, fmtDay,
   type Session, type Availability,
@@ -313,6 +314,7 @@ export async function POST(req: Request) {
     if (!["pending", "paid", "waived"].includes(v)) return fail("Pick pending, paid or waived");
     const { error } = await db.from("studio_sessions").update({ payment: v, updated_at: new Date().toISOString() }).eq("id", id);
     if (error) return fail(error.message, 500);
+    await syncInvoicesFromSession(db, id, s.user_id, v);   // the invoice covering this track follows → ledger
     if (v === "paid") await notify(db, [s.user_id], `${s.title}: payment received`, `Thank you — ${s.code} is confirmed.`);
     return NextResponse.json({ ok: true });
   }

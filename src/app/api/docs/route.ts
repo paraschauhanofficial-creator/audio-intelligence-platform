@@ -13,6 +13,7 @@ import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
 import { docTotal, normalize, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 import { fyOf, istToday } from "@/lib/ledger";
+import { syncLedger, reconcileInvoices } from "@/lib/invoiceSync";
 
 type Db = ReturnType<typeof adminClient>;
 const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
@@ -28,8 +29,12 @@ const isAdmin = async (db: Db, id: string) => (await db.from("profiles").select(
 async function nextNumber(db: Db, kind: DocKind) {
   const fy = fyOf(istToday());
   const prefix = `NOK-${kind === "invoice" ? "INV" : "AG"}-${fy}-${String((fy + 1) % 100).padStart(2, "0")}-`;
-  const { data } = await db.from("studio_documents").select("number").eq("kind", kind).like("number", `${prefix}%`).limit(5000);
-  const max = (data ?? []).reduce((m: number, r: { number: string | null }) => Math.max(m, parseInt(String(r.number ?? "").slice(prefix.length), 10) || 0), 0);
+  // continue from every number already given this financial year — whatever its style (earlier bills were
+  // numbered NOK-INV-2026-001…), so the sequence never restarts: …-002 is followed by NOK-INV-2026-27-003
+  const { data } = await db.from("studio_documents").select("number, issued_at, created_at").eq("kind", kind).neq("status", "draft").limit(10000);
+  const max = ((data ?? []) as { number: string | null; issued_at: string | null; created_at: string }[])
+    .filter(r => r.number && fyOf(new Date(Date.parse(r.issued_at ?? r.created_at) + 5.5 * 3600_000).toISOString().slice(0, 10)) === fy)
+    .reduce((m, r) => Math.max(m, parseInt(String(r.number).match(/(\d+)$/)?.[1] ?? "0", 10) || 0), 0);
   return prefix + String(max + 1).padStart(3, "0");
 }
 
@@ -39,23 +44,6 @@ async function notify(db: Db, userId: string, title: string, message: string) {
 }
 
 const clean = (d: StudioDoc) => ({ ...d, data: normalize(d.data) });
-
-/** Keep the admin ledger in step with an invoice: paid → one income entry (doc_id = invoice), anything else → none.
- *  Never blocks the document action (the ledger table may not exist yet). */
-async function syncLedger(db: Db, doc: StudioDoc) {
-  try {
-    if (doc.kind !== "invoice") return;
-    const { data: cur } = await db.from("ledger_entries").select("id").eq("doc_id", doc.id).maybeSingle();
-    if (doc.status !== "paid") { if (cur) await db.from("ledger_entries").delete().eq("doc_id", doc.id); return; }
-    const d = normalize(doc.data);
-    const income = d.category === "platform" ? "Platform subscription" : d.category === "other" ? "Other income" : CATEGORY_LABEL.studio_session;
-    const row = { type: "income", category: income, amount: Number(doc.total), party: d.client.name.slice(0, 120), client_id: doc.user_id, doc_number: doc.number,
-      description: `${doc.number ?? "Invoice"} · ${d.items.map(i => i.desc).filter(Boolean)[0] ?? d.pkg.name}`.slice(0, 200), updated_at: new Date().toISOString() };
-    if (!(Number(doc.total) > 0)) { if (cur) await db.from("ledger_entries").delete().eq("doc_id", doc.id); return; }
-    if (cur) await db.from("ledger_entries").update(row).eq("doc_id", doc.id);
-    else await db.from("ledger_entries").insert({ ...row, doc_id: doc.id, entry_date: istToday() });
-  } catch { /* ledger not set up yet */ }
-}
 
 export async function GET(req: Request) {
   const u = await requireUser(req);
@@ -73,6 +61,7 @@ export async function GET(req: Request) {
     if (q.get("scope") === "register") {
       if (!admin) { void logAdminProbe(req, "/api/docs?scope=register"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
       const fy = Number(q.get("fy")) || fyOf(istToday());
+      await reconcileInvoices(db);   // sessions already marked paid → their invoices paid (and in the book)
       const { data, error } = await db.from("studio_documents").select(COLS).eq("kind", "invoice").neq("status", "draft").order("issued_at", { ascending: false }).limit(10000);
       if (error) throw new Error(error.message);
       const inYear = ((data ?? []) as StudioDoc[]).filter(d => d.number && fyOf(new Date(Date.parse(d.issued_at ?? d.created_at) + 5.5 * 3600_000).toISOString().slice(0, 10)) === fy);
