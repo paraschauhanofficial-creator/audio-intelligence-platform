@@ -11,7 +11,8 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
-import { docTotal, normalize, normalizeDefaults, KIND_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
+import { docTotal, normalize, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
+import { istToday } from "@/lib/ledger";
 
 type Db = ReturnType<typeof adminClient>;
 const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
@@ -34,6 +35,23 @@ async function notify(db: Db, userId: string, title: string, message: string) {
 }
 
 const clean = (d: StudioDoc) => ({ ...d, data: normalize(d.data) });
+
+/** Keep the admin ledger in step with an invoice: paid → one income entry (doc_id = invoice), anything else → none.
+ *  Never blocks the document action (the ledger table may not exist yet). */
+async function syncLedger(db: Db, doc: StudioDoc) {
+  try {
+    if (doc.kind !== "invoice") return;
+    const { data: cur } = await db.from("ledger_entries").select("id").eq("doc_id", doc.id).maybeSingle();
+    if (doc.status !== "paid") { if (cur) await db.from("ledger_entries").delete().eq("doc_id", doc.id); return; }
+    const d = normalize(doc.data);
+    const income = d.category === "platform" ? "Platform subscription" : d.category === "other" ? "Other income" : CATEGORY_LABEL.studio_session;
+    const row = { type: "income", category: income, amount: Number(doc.total), party: d.client.name.slice(0, 120), client_id: doc.user_id, doc_number: doc.number,
+      description: `${doc.number ?? "Invoice"} · ${d.items.map(i => i.desc).filter(Boolean)[0] ?? d.pkg.name}`.slice(0, 200), updated_at: new Date().toISOString() };
+    if (!(Number(doc.total) > 0)) { if (cur) await db.from("ledger_entries").delete().eq("doc_id", doc.id); return; }
+    if (cur) await db.from("ledger_entries").update(row).eq("doc_id", doc.id);
+    else await db.from("ledger_entries").insert({ ...row, doc_id: doc.id, entry_date: istToday() });
+  } catch { /* ledger not set up yet */ }
+}
 
 export async function GET(req: Request) {
   const u = await requireUser(req);
@@ -101,6 +119,7 @@ export async function POST(req: Request) {
         if (!UUID.test(String(body.id))) return fail("Not found", 404);
         const { data: d, error } = await db.from("studio_documents").update(row).eq("id", body.id).select(COLS).single();
         if (error) throw new Error(error.message);
+        await syncLedger(db, d as StudioDoc);   // a paid invoice edited later: the ledger amount follows
         return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
       }
       const userId = String(body.userId ?? "");
@@ -118,17 +137,27 @@ export async function POST(req: Request) {
     const set = async (patch: Record<string, unknown>) => {
       const { data: d, error } = await db.from("studio_documents").update({ ...patch, updated_at: now }).eq("id", id).select(COLS).single();
       if (error) throw new Error(error.message);
+      await syncLedger(db, d as StudioDoc);
       return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });
     };
 
     if (action === "issue") {
       const number = doc.number ?? await nextNumber(db, doc.kind);
       const label = KIND_LABEL[doc.kind].toLowerCase();
-      void notify(db, doc.user_id, `Your ${label} is ready`, `${number} from Nokashi Studios is ready — open Profile → Studio journey to view and download it.`);
+      void notify(db, doc.user_id, `Your ${label} is ready`, `${number} from Nokashi Studios is ready — open Profile → Billing (or the track in Studio Session) to view and download it.`);
       return set({ status: doc.status === "paid" ? "paid" : "issued", number, issued_at: doc.issued_at ?? now });
     }
-    if (action === "paid") { if (doc.kind !== "invoice") return fail("Only invoices can be paid"); return set({ status: "paid", number: doc.number ?? await nextNumber(db, doc.kind), issued_at: doc.issued_at ?? now, paid_at: now }); }
-    if (action === "unpaid") return set({ status: doc.number ? "issued" : "draft", paid_at: null });
+    // an invoice paid / unpaid also sets the payment badge on the Studio Sessions (tracks) it covers
+    const syncSessions = async (payment: "paid" | "pending") => {
+      const ids = (normalize(doc.data).sessionIds ?? []).filter(x => UUID.test(x));
+      if (doc.kind === "invoice" && ids.length) { try { await db.from("studio_sessions").update({ payment, updated_at: now }).in("id", ids).eq("user_id", doc.user_id); } catch { /* never block */ } }
+    };
+    if (action === "paid") {
+      if (doc.kind !== "invoice") return fail("Only invoices can be paid");
+      await syncSessions("paid");
+      return set({ status: "paid", number: doc.number ?? await nextNumber(db, doc.kind), issued_at: doc.issued_at ?? now, paid_at: now });
+    }
+    if (action === "unpaid") { await syncSessions("pending"); return set({ status: doc.number ? "issued" : "draft", paid_at: null }); }
     if (action === "void") return set({ status: "void" });
     if (action === "delete") {
       if (doc.status !== "draft") return fail("Issued documents can't be deleted — void them instead");

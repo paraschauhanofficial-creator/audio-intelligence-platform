@@ -10,7 +10,11 @@ export type Party = { name: string; email: string; phone: string; address: strin
 export type Pkg = { id: string; name: string; price: number; unit: "per track" | "per month"; tracks: number; note: string };
 export type Item = { desc: string; qty: number; rate: number };
 
+export type DocCategory = "studio_session" | "platform" | "other";
+export const CATEGORY_LABEL: Record<DocCategory, string> = { studio_session: "Studio Session", platform: "Platform subscription", other: "Other" };
+
 export type DocData = {
+  category: DocCategory;        // what it's for: a Studio Session track, a NOKASHI platform plan, or anything else (billing & ledger group by this)
   studio: Party;
   client: Party;
   date: string;                 // YYYY-MM-DD
@@ -77,7 +81,11 @@ export const emptyParty = (): Party => ({ name: "", email: "", phone: "", addres
 export const todayISO = () => new Date().toISOString().slice(0, 10);
 export const plusDays = (iso: string, n: number) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 
-export const inr = (n: number) => "₹" + (Number.isFinite(n) ? n : 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+export const inr = (n: number) => {
+  const v = Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  const s = Math.abs(v).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 });
+  return (v < 0 ? "−₹" : "₹") + s;   // ₹1,15,848.50 · −₹42,000
+};
 export const fmtDate = (iso: string) => iso ? new Date(iso + (iso.length === 10 ? "T00:00:00" : "")).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : "—";
 
 /** contract value: per-track packages × tracks, monthly packages × months */
@@ -106,6 +114,7 @@ export function newDoc(kind: DocKind, defs: Defaults, client: Partial<Party>, tr
   const date = todayISO();
   const titles = tracks.map(t => t.title);
   return {
+    category: "studio_session",
     studio: { ...defs.studio }, client: { ...emptyParty(), ...client }, date,
     pkg, months: 1, startDate: date, sessionIds: tracks.map(t => t.id), tracks: titles,
     turnaround: defs.turnaround, revisionPolicy: [...defs.revisionPolicy], paymentTerms: [...defs.paymentTerms], extraTerms: "",
@@ -117,7 +126,7 @@ export function newDoc(kind: DocKind, defs: Defaults, client: Partial<Party>, tr
 /** keep a stored document readable even if fields were added later */
 export function normalize(d: Partial<DocData> | null | undefined, defs: Defaults = DEFAULTS): DocData {
   const base = newDoc("contract", defs, {}, []);
-  return { ...base, ...(d ?? {}), studio: { ...base.studio, ...(d?.studio ?? {}) }, client: { ...base.client, ...(d?.client ?? {}) }, pkg: { ...base.pkg, ...(d?.pkg ?? {}) },
+  return { ...base, ...(d ?? {}), category: (["studio_session", "platform", "other"] as const).includes(d?.category as DocCategory) ? d!.category as DocCategory : "studio_session", studio: { ...base.studio, ...(d?.studio ?? {}) }, client: { ...base.client, ...(d?.client ?? {}) }, pkg: { ...base.pkg, ...(d?.pkg ?? {}) },
     items: Array.isArray(d?.items) ? d!.items : [], revisionPolicy: Array.isArray(d?.revisionPolicy) ? d!.revisionPolicy : base.revisionPolicy,
     paymentTerms: Array.isArray(d?.paymentTerms) ? d!.paymentTerms : base.paymentTerms, sessionIds: Array.isArray(d?.sessionIds) ? d!.sessionIds : [], tracks: Array.isArray(d?.tracks) ? d!.tracks : [] };
 }
@@ -130,3 +139,8 @@ export function normalizeDefaults(x: Partial<Defaults> | null | undefined): Defa
 
 export const KIND_LABEL: Record<DocKind, string> = { contract: "Contract", invoice: "Invoice" };
 export const STATUS_LABEL: Record<DocStatus, string> = { draft: "Draft", issued: "Issued", paid: "Paid", void: "Void" };
+
+/** NOKASHI platform plans as sold on the Upgrade page (per month) — used for platform-subscription invoices and Billing */
+export const PLATFORM_PLANS: Record<string, { name: string; price: number }> = {
+  free: { name: "Free", price: 0 }, pro: { name: "Pro", price: 1799 }, studio: { name: "Studio", price: 4599 },
+};

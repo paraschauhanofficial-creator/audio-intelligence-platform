@@ -10,8 +10,8 @@ import { X, Loader2, Save, Send, Plus, Trash2, FileDown, CheckCircle2, ChevronDo
 import { api } from "@/lib/music/client";
 import DocView from "./DocView";
 import {
-  DEFAULTS, newDoc, itemsFor, inr, invoiceTotals, contractValue, normalizeDefaults, KIND_LABEL,
-  type DocData, type DocKind, type StudioDoc, type Defaults, type Pkg, type Party,
+  DEFAULTS, newDoc, itemsFor, inr, invoiceTotals, contractValue, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, PLATFORM_PLANS,
+  type DocData, type DocKind, type StudioDoc, type Defaults, type Pkg, type Party, type DocCategory,
 } from "@/lib/studioDocs";
 
 const NS = "var(--ns, #A3E635)";
@@ -160,6 +160,28 @@ export default function DocEditor({ kind, client, tracks, existing, onClose, onS
       <div className="flex-1 min-h-0 grid lg:grid-cols-[minmax(360px,460px)_minmax(0,1fr)]">
         {/* form */}
         <div className={`${pane === "edit" ? "flex" : "hidden"} lg:flex flex-col gap-3 overflow-y-auto p-3 sm:p-4 border-r`} style={{ borderColor: "var(--border)" }}>
+          <Section title="What is this for?">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(Object.keys(CATEGORY_LABEL) as DocCategory[]).map(k => (
+                <button key={k} type="button" onClick={() => {
+                  const patch: Partial<DocData> = { category: k };
+                  // a platform plan invoice: start from the client's plan price, one month
+                  if (k === "platform" && kind === "invoice") { const p = PLATFORM_PLANS.pro; patch.items = [{ desc: `NOKASHI ${p.name} plan — 1 month`, qty: 1, rate: p.price }]; patch.sessionIds = []; patch.tracks = []; }
+                  up(patch);
+                }} className="rounded-lg border px-2 py-2 text-[11.5px] font-semibold leading-tight"
+                  style={{ borderColor: d.category === k ? NS : "var(--border)", background: d.category === k ? "var(--ns-soft, rgba(163,230,53,.1))" : "transparent" }}>{CATEGORY_LABEL[k]}</button>
+              ))}
+            </div>
+            {d.category === "platform" && kind === "invoice" && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.values(PLATFORM_PLANS).filter(p => p.price > 0).map(p => (
+                  <button key={p.name} type="button" onClick={() => up({ items: [{ desc: `NOKASHI ${p.name} plan — 1 month`, qty: 1, rate: p.price }] })} className="h-8 px-2.5 rounded-md border text-[12px] font-semibold" style={{ borderColor: "var(--border)" }}>{p.name} · {inr(p.price)}/month</button>
+                ))}
+                <span className="text-[11px] self-center" style={{ color: "var(--text-muted)" }}>change quantity for more months</span>
+              </div>
+            )}
+          </Section>
+
           <Section title="Dates">
             <div className="grid grid-cols-2 gap-2.5">
               <Field label={kind === "invoice" ? "Invoice date" : "Agreement date"}><input type="date" className={inputCls} style={inputStyle} value={d.date} onChange={e => up({ date: e.target.value })} /></Field>

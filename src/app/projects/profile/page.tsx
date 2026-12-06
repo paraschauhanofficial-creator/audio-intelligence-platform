@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
 import AudioBackground from "@/components/AudioBackground";
 import Journey from "@/components/sessions/Journey";
+import Billing from "@/components/docs/Billing";
 import { Shield, Crown, User as UserIcon, Music2, Mic2, Sparkles, HardDrive, Waves, Trash2, AudioLines } from "lucide-react";
 
 interface Profile {
@@ -81,12 +82,12 @@ export default function ProfilePage() {
   const [recentProjects, setRecentProjects] = useState<any[]>([]);
   const [firstProjectAt, setFirstProjectAt] = useState<string | null>(null);
   // ?tab=journey opens the Studio journey tab directly (shareable, survives refresh)
-  const [tab, setTab] = useState<"overview" | "journey">("overview");
-  useEffect(() => { if (new URLSearchParams(window.location.search).get("tab") === "journey") setTab("journey"); }, []);
-  const switchTab = (k: "overview" | "journey") => {
+  const [tab, setTab] = useState<"overview" | "journey" | "billing">("overview");
+  useEffect(() => { const t = new URLSearchParams(window.location.search).get("tab"); if (t === "journey" || t === "billing") setTab(t); }, []);
+  const switchTab = (k: "overview" | "journey" | "billing") => {
     setTab(k);
     const u = new URL(window.location.href);
-    if (k === "journey") u.searchParams.set("tab", "journey"); else u.searchParams.delete("tab");
+    if (k !== "overview") u.searchParams.set("tab", k); else u.searchParams.delete("tab");
     window.history.replaceState(null, "", u.toString());
   };
   const [loading, setLoading]               = useState(true);
@@ -297,7 +298,7 @@ export default function ProfilePage() {
 
         {/* Tabs: your account overview, and your journey with the studio */}
         <div role="tablist" aria-label="Profile" className="inline-flex rounded-xl border p-1 gap-1 mb-6" style={{ borderColor: "var(--border)", backgroundColor: isDarkMode ? "rgba(14,39,43,0.8)" : "rgba(248,251,252,0.85)" }}>
-          {([["overview", "Overview"], ["journey", "Studio journey"]] as const).map(([k, l]) => (
+          {([["overview", "Overview"], ["journey", "Studio journey"], ["billing", "Billing"]] as const).map(([k, l]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => switchTab(k)}
               className="h-9 px-4 rounded-lg text-sm font-semibold transition-colors"
               style={tab === k
@@ -307,6 +308,8 @@ export default function ProfilePage() {
             </button>
           ))}
         </div>
+
+        {tab === "billing" && <Billing plan={profile.plan ?? null} role={profile.role ?? null} dark={isDarkMode} />}
 
         {tab === "journey" && (
           <Journey memberSince={profile.created_at} firstProjectAt={firstProjectAt} platformProjects={stats.total} dark={isDarkMode} />

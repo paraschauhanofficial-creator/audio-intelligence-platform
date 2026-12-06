@@ -226,6 +226,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         match: p => p === "/projects/sessions" },
       ...(isAdmin ? [{ href: "/projects/sessions/admin", label: "Studio Session Admin", desc: "All bookings, stages, files & availability", Icon: ClipboardCheck, color: "#A3E635" }] : []),
       ...(isAdmin ? [{ href: "/projects/sessions/clients", label: "Clients", desc: "Every client's journey, tracks, contracts & bills", Icon: Contact, color: "#A3E635" }] : []),
+      ...(isAdmin ? [{ href: "/projects/ledger", label: "Ledger", desc: "Income, expenses & the yearly ledger book", Icon: BookOpen, color: "#F0A500" }] : []),
     ] },
     { title: "Grow", items: [
       { href: "/projects/grow", label: "Artist Home", desc: "Your numbers, plan, posting, releases & trends", Icon: TrendingUp, color: "#2DD4BF",

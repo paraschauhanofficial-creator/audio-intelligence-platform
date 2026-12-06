@@ -5,6 +5,7 @@
 import { useRef, useState } from "react";
 import { Check, Star, Upload, Link2, Download, Play, Pause, Loader2, Send, BellRing, CheckCircle2, X, Music2, FileText, CalendarDays, Archive as ArchiveIcon } from "lucide-react";
 import { ArchiveDialog, FinishCard } from "./Archive";
+import SessionDocs from "@/components/docs/SessionDocs";
 import { supabase } from "@/lib/supabase";
 import { api } from "@/lib/music/client";
 import {
@@ -293,6 +294,9 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
             {s.status === "active" && STAGES[s.stage] && <p className="text-[11.5px] mt-3 pt-3 border-t" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>Next: <b style={{ color: "var(--text)" }}>{STAGES[s.stage].title}</b> · by {fmtDay(stageDates(s, STAGES[s.stage]).to)}</p>}
             {err && <p className="text-xs mt-2" style={{ color: "#EF4444" }}>{err}</p>}
           </section>
+
+          {/* this track's agreement and invoice, to download (the admin also sees drafts) */}
+          <SessionDocs s={s} admin={!!(controls || canArchive)} />
 
           {/* revisions */}
           <section className="rounded-2xl border p-4 sm:p-5" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
