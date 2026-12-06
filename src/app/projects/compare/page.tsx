@@ -8,6 +8,7 @@
  * new version of your mix any time for a fresh analysis against the same
  * reference. Everything runs in the browser — no uploads, zero egress.
  */
+import VersionTag from "@/components/VersionTag";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GitCompareArrows, Stethoscope, BadgeCheck, History, Upload, Loader2, RefreshCw, Music2, Disc3, ArrowUpRight, ArrowDownRight, Minus, Trash2, Lightbulb } from "lucide-react";
@@ -250,7 +251,7 @@ export default function ComparePage() {
         <div className="mb-6 md:mb-8">
           <div className="flex flex-wrap items-center gap-2 mb-2">
             <Stethoscope size={22} style={{ color: isLive ? LIVE : ACCENT }} />
-            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold mr-auto">Mix Doctor{isLive && <span style={{ color: LIVE }}> Live</span>}</h1>
+            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold mr-auto">Mix Doctor{isLive && <span style={{ color: LIVE }}> Live</span>} <VersionTag id={isLive ? "live" : "compare"} className="ml-1" /></h1>
             <div role="tablist" aria-label="Mode" className="flex rounded-xl overflow-hidden border text-xs sm:text-sm font-semibold" style={{ borderColor: "var(--border)" }}>
               <button role="tab" aria-selected={!isLive} onClick={() => pickMode("files")} className="px-3 sm:px-4 py-2 flex items-center gap-1.5"
                 style={!isLive ? { backgroundColor: `${ACCENT}22`, color: ACCENT } : { color: "var(--text-muted)" }}><FileAudio size={15} />Analyse files</button>

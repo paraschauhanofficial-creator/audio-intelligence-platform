@@ -1,5 +1,6 @@
 "use client";
 
+import VersionTag from "@/components/VersionTag";
 import { useEffect, useState } from "react";
 import { useCssParallax } from "@/lib/parallax";
 import { GENRE_OPTIONS } from "@/intelligence/genre/profiles";
@@ -176,7 +177,7 @@ export default function ProducerProjectPage() {
       </div>
 
       <div className="relative z-10 max-w-3xl xl:max-w-4xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
-        <h2 className="text-4xl font-bold mb-3" style={{ color: "var(--text)" }}>Create Producer Project</h2>
+        <h2 className="text-4xl font-bold mb-3" style={{ color: "var(--text)" }}>Create Producer Project <VersionTag id="producer" className="ml-1" /></h2>
         <p className="mb-10" style={{ color: "var(--text-muted)" }}>Start with an AI-generated mix and take full control of every aspect of the production process.</p>
 
         <div className="space-y-6">

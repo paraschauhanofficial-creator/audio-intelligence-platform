@@ -12,7 +12,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Radio, Plug, Unplug, Pause, Play, RotateCcw, Camera, Mic, Settings2, CheckCircle2, AlertTriangle, ChevronDown, Loader2, History, Trash2, Info, Plus } from "lucide-react";
 import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLiveCache, clearLiveCache, WINDOW_LABEL, type LiveState, type LiveSnapshot, type LiveWindow, type CycleReading } from "@/intelligence/compare/live";
 import { BANDS } from "@/intelligence/compare/analyze";
-import { inPlugin } from "@/intelligence/compare/link";
+import { inPlugin, probeLink, LINK_USED_KEY } from "@/intelligence/compare/link";
 import { ENVIRONMENTS } from "@/intelligence/compare/environments";
 import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2, TrendingUp, BarChart3, Headphones, Activity } from "lucide-react";
 import { INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory } from "@/intelligence/compare/industry";
@@ -63,6 +63,13 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
     const off = a.subscribe(setSt);
     void a.loadSong();
     if (inPlugin()) void a.connectLink(); // inside the NOKASHI Link plugin window: connect straight away
+    else {
+      // a browser tab: if NOKASHI Link has been used here before (or the page was opened with ?link=1)
+      // and the plugin is running in the DAW now, connect by itself — quietly skip if it isn't
+      let used = false; try { used = localStorage.getItem(LINK_USED_KEY) === "1"; } catch { /* */ }
+      if (used || new URLSearchParams(window.location.search).has("link"))
+        void probeLink().then(ok => { if (ok && a.state.source !== "link" && a.state.status !== "listening") void a.connectLink(); });
+    }
     return () => { off(); void a.saveSong(); void a.disconnect(false); };
   }, []);
   useEffect(() => { an?.setGenre(genre); }, [an, genre]);
@@ -74,6 +81,8 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
     return () => clearInterval(id);
   }, [an, snaps]);
   const live = st?.status === "listening" || st?.status === "silent";
+  // remember that NOKASHI Link works in this browser, so next time Live connects by itself
+  useEffect(() => { if (st?.source === "link" && st.status === "listening") { try { localStorage.setItem(LINK_USED_KEY, "1"); } catch { /* */ } } }, [st?.source, st?.status]);
   useEffect(() => { if (!live) return; const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, [live]);
 
   const saveMeta = (m: Meta) => { setMeta(m); try { localStorage.setItem(META_STORE, JSON.stringify(m)); } catch { /* quota */ } };

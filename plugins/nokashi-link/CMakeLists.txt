@@ -22,7 +22,8 @@ FetchContent_Declare(JUCE
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-set(NOKASHI_SITE_URL "" CACHE STRING "Address of your NOKASHI site, e.g. https://nokashi.example.com (can also be set inside the plugin)")
+set(NOKASHI_SITE_URL "https://audio-intelligence-platform.vercel.app" CACHE STRING "Address of the NOKASHI site the plugin window opens (can be changed inside the plugin)")
+option(NK_CLAP "Also build the CLAP format (Bitwig, REAPER, FL Studio 2024+, Studio One 7)" OFF)
 set(AAX_SDK_PATH "" CACHE PATH "Folder of the Avid AAX SDK (download it from your Avid developer account)")
 
 set(NK_FORMATS VST3)
@@ -50,6 +51,7 @@ juce_add_plugin(NokashiLink
   EDITOR_WANTS_KEYBOARD_FOCUS TRUE
   COPY_PLUGIN_AFTER_BUILD FALSE
   NEEDS_WEBVIEW2 TRUE
+  AU_SANDBOX_SAFE TRUE
   VST3_CATEGORIES Fx Analyzer
   AU_MAIN_TYPE kAudioUnitType_Effect
   AAX_CATEGORY AAX_ePlugInCategory_SoundField)
@@ -80,6 +82,18 @@ target_link_libraries(NokashiLink
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+# CLAP (free-audio/clap-juce-extensions): the same plugin in one more format
+if(NK_CLAP)
+  FetchContent_Declare(clap-juce-extensions
+    GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+    GIT_TAG main
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(clap-juce-extensions)
+  clap_juce_extensions_plugin(TARGET NokashiLink
+    CLAP_ID "studio.nokashi.link"
+    CLAP_FEATURES audio-effect analyzer stereo surround)
+endif()
 
 if(UNIX AND NOT APPLE)
   # Linux build (used to compile-check the code): the web view needs GTK + WebKit

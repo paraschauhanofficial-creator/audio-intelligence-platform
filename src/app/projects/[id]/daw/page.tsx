@@ -11,6 +11,7 @@
  * (budget-checked + logged). Exported masters are cached on upload.
  */
 
+import VersionTag from "@/components/VersionTag";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Download, Pause, Play, RotateCcw, SkipBack, Square, Upload, Sparkles, Check, CloudOff, Loader2, Wand2, Dices, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
@@ -846,6 +847,7 @@ export default function DAWPage() {
         </button>
         {project && <DawProjectSwitcher currentId={projectId} currentName={project.name} accent={DAW.accent} />}
         {isStems && <span className="hidden md:inline text-[10px] font-bold uppercase px-2 py-0.5 rounded border" style={{ borderColor: `${DAW.accent}66`, color: DAW.accent }}>Stems</span>}
+        <VersionTag id="daw" className="hidden sm:inline-flex" />
         {state && (
           <label className="flex items-center gap-1 text-[11px] font-semibold pl-2 pr-1 py-1 rounded-lg border min-w-0" style={{ borderColor: `${DAW.ai}88`, color: DAW.ai }}
             title={`${genreById(state.genre).blurb} Change it to re-mix and re-master in that style.`}>

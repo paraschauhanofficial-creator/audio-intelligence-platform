@@ -5,10 +5,12 @@ import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, ReceiptText, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, ReceiptText, Cable, type LucideIcon } from "lucide-react";
 import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 import OnlineButton from "@/components/admin/OnlineButton";
+import { api } from "@/lib/music/client";
+import { UPDATES_SEEN_KEY, UPDATES_EVENT } from "@/lib/updatesSeen";
 
 interface NotificationRow {
   id: string;
@@ -28,6 +30,8 @@ interface NavbarProps {
 // for the tab: role/plan for 2 minutes, notifications for 20 seconds.
 let navMemo: { at: number; uid: string; email: string | null; isAdmin: boolean; daw: boolean } | null = null;
 let notifMemo: { at: number; uid: string; rows: NotificationRow[] } | null = null;
+// "What's new": one sync per 30 min per tab — the server adds a notification for each release this user hasn't had
+let updatesMemo: { at: number; latest: string | null } | null = null;
 
 export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const router = useRouter();
@@ -100,6 +104,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       setPlanLoaded(true);
     });
     loadNotifications();
+    void syncUpdates();
     if (!sessionStorage.getItem("nokashi-login-notified")) {
       notifyLoginSummary();
       sessionStorage.setItem("nokashi-login-notified", "true");
@@ -110,6 +115,23 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       document.documentElement.classList.add("theme-light");
       setIsDarkMode(false);
     }
+  }, []);
+
+  const [newUpdate, setNewUpdate] = useState(false);
+  const checkSeen = (latest: string | null) => { try { setNewUpdate(!!latest && localStorage.getItem(UPDATES_SEEN_KEY) !== latest); } catch { /* */ } };
+  const syncUpdates = async () => {
+    if (updatesMemo && Date.now() - updatesMemo.at < 30 * 60_000) { checkSeen(updatesMemo.latest); return; }
+    try {
+      const r = await api<{ added: number; latest: string | null }>("/api/updates", { method: "POST", body: JSON.stringify({ action: "sync" }) });
+      updatesMemo = { at: Date.now(), latest: r.latest };
+      checkSeen(r.latest);
+      if (r.added > 0) { notifMemo = null; void loadNotifications(); }
+    } catch { /* signed out or offline */ }
+  };
+  useEffect(() => {
+    const seen = () => setNewUpdate(false);
+    window.addEventListener(UPDATES_EVENT, seen);
+    return () => window.removeEventListener(UPDATES_EVENT, seen);
   }, []);
 
   const loadNotifications = async () => {
@@ -182,7 +204,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   };
 
   const handleLogout = async () => {
-    navMemo = null; notifMemo = null;
+    navMemo = null; notifMemo = null; updatesMemo = null;
     await supabase.auth.signOut();
     clearUserData();   // the next person on this browser starts fresh
     router.push("/");
@@ -221,6 +243,11 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
       { href: "/projects/daw", label: "DAW", desc: "Open your latest DAW project", Icon: SlidersVertical, color: "#E879F9", locked, pro: true,
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#9ab3ae" },
+    ] },
+    // every user: NOKASHI plugins for the DAW (NOKASHI Link is free)
+    { title: "Plugins", items: [
+      { href: "/projects/plugins", label: "NOKASHI Link", desc: "Free plugin · connects your DAW to Mix Doctor Live", Icon: Cable, color: "#2DD4BF",
+        match: (p: string) => p.startsWith("/projects/plugins") },
     ] },
     { title: "Studio", items: [
       // NOKASHI Sessions: open to every plan (charged separately). Admins also get the admin desk.
@@ -352,7 +379,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                       onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--card)"}
                       onMouseLeave={e => e.currentTarget.style.backgroundColor = n.read ? "transparent" : "#00B7FF08"}
                     >
-                      <button onClick={() => markAsRead(n.id)} className="flex items-start gap-2 flex-1 min-w-0 text-left">
+                      <button onClick={() => { markAsRead(n.id); if (n.type === "platform_update") { setNotifOpen(false); router.push("/projects/help/whats-new"); } }} className="flex items-start gap-2 flex-1 min-w-0 text-left">
                         {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#00B7FF] mt-1.5 flex-shrink-0" />}
                         <div className="min-w-0">
                           <p className="text-xs font-semibold" style={{ color: "var(--text)" }}>{n.title}</p>
@@ -456,6 +483,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                   onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
                   <HelpCircle size={15} style={{ color: "var(--text-muted)" }} />
                   <span className="flex-1 text-left">Help &amp; support</span>
+                  {newUpdate && !helpOpen && <span className="w-2 h-2 rounded-full" style={{ background: "#22C55E" }} aria-label="New updates" />}
                   <ChevronDown size={14} style={{ color: "var(--text-muted)", transform: helpOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
                 </button>
                 {helpOpen && (
@@ -469,6 +497,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                         onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
                         <Icon size={14} style={{ color: "var(--text-muted)" }} />
                         {label}
+                        {newUpdate && href === "/projects/help/whats-new" && <span className="ml-auto text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full" style={{ color: "#22C55E", background: "#22C55E18" }}>New</span>}
                       </button>
                     ))}
                   </div>

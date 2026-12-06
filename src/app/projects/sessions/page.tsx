@@ -1,6 +1,7 @@
 "use client";
 // Studio Session (NOKASHI Sessions) — artists and super users see only their own booked
 // tracks; the admin sees every artist's sessions here, with filters.
+import VersionTag from "@/components/VersionTag";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, Headphones, Loader2, Archive as ArchiveIcon } from "lucide-react";
@@ -43,7 +44,7 @@ function Inner() {
         <div className="flex flex-wrap items-end gap-4">
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: NS }}>NOKASHI Sessions</p>
-            <h1 className="text-3xl font-extrabold tracking-tight mt-1">Studio Session</h1>
+            <h1 className="text-3xl font-extrabold tracking-tight mt-1">Studio Session <VersionTag id="studio" className="ml-1" /></h1>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>
               {admin ? "Every artist's booked tracks — stages, files and revisions. Open Studio Session Admin to mark stages done." : "Your songs, made in the NOKASHI studio — every stage, file and revision in one place."}
             </p>

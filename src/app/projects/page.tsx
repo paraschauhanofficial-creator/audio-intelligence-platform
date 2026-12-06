@@ -1,5 +1,7 @@
 "use client";
 
+import VersionTag from "@/components/VersionTag";
+import type { EngineId } from "@/lib/versions";
 import { useRouter } from "next/navigation";
 import { useCssParallax } from "@/lib/parallax";
 import { useEffect, useState, useRef } from "react";
@@ -416,7 +418,16 @@ export default function ProjectsPage() {
                     {/* top accent line */}
                     <div className="absolute top-0 left-8 right-8 h-[2px] rounded-full" style={{ background: `linear-gradient(90deg, transparent, ${c.color}, transparent)`, opacity: isActive ? 1 : 0.4 }} />
 
-                    <div className="flex flex-col h-full transition-opacity duration-300" style={{ opacity: isActive ? 1 : 0.55 }}>
+                    {/* locked Pro card: faded, with "Unlock with Pro" across it */}
+                    {lockedCard && (
+                      <div className="absolute inset-0 z-10 grid place-items-center pointer-events-none">
+                        <span className="flex items-center gap-2 text-[13px] font-bold uppercase tracking-[0.16em] px-4 py-2 rounded-full shadow-lg"
+                          style={{ backgroundColor: PRO_GOLD, color: "#111", opacity: isActive ? 1 : 0.8 }}>
+                          <Lock size={14} /> Unlock with Pro
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex flex-col h-full transition-opacity duration-300" style={{ opacity: lockedCard ? (isActive ? 0.42 : 0.3) : isActive ? 1 : 0.55, filter: lockedCard ? "grayscale(0.7)" : undefined }}>
                     <div className="flex items-start justify-between gap-3 mb-6">
                       <div className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0"
                         style={{ backgroundColor: c.color + "1f", border: `1px solid ${c.color}40`, color: c.color }}>
@@ -436,8 +447,8 @@ export default function ProjectsPage() {
                       )}
                     </div>
 
-                    <p className="text-[11px] font-bold uppercase tracking-[0.22em] mb-2" style={{ color: c.color }}>
-                      {c.subtitle}
+                    <p className="text-[11px] font-bold uppercase tracking-[0.22em] mb-2 flex items-center gap-2" style={{ color: c.color }}>
+                      {c.subtitle}<VersionTag id={c.id as EngineId} color={c.color} />
                     </p>
                     <h3 className="text-3xl sm:text-[2rem] font-bold mb-3 tracking-tight leading-tight"
                       style={{ color: isActive ? c.color : textColor }}>
@@ -460,11 +471,7 @@ export default function ProjectsPage() {
                         <div className="flex items-center gap-3 flex-wrap">
                           {lockedCard ? (
                             <>
-                              <span className="flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-xl"
-                                style={{ backgroundColor: PRO_GOLD, color: "#111" }}>
-                                <Crown size={15} /> Upgrade to unlock <ArrowRight size={15} />
-                              </span>
-                              <span className="text-xs" style={{ color: mutedColor }}>Included in Pro and Studio</span>
+                              <span className="text-xs" style={{ color: mutedColor }}>Included in Pro and Studio · tap to see plans</span>
                             </>
                           ) : (
                             <>

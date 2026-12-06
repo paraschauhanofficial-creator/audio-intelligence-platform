@@ -90,3 +90,21 @@ export class LinkClient {
     this.ws?.close(); this.ws = null;
   }
 }
+
+/** Remembered once NOKASHI Link has streamed into this browser — later visits to Live connect by themselves. */
+export const LINK_USED_KEY = "nokashi-link-used";
+
+/** Quietly checks whether the plugin is running on this computer (no error shown if it isn't). */
+export function probeLink(ms = 1500): Promise<boolean> {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = (ok: boolean, ws?: WebSocket) => { if (done) return; done = true; try { ws?.close(); } catch { /* closed */ } resolve(ok); };
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${LINK_PORT}/link`);
+      ws.onopen = () => finish(true, ws);
+      ws.onerror = () => finish(false, ws);
+      ws.onclose = () => finish(false);
+      setTimeout(() => finish(false, ws), ms);
+    } catch { finish(false); }
+  });
+}

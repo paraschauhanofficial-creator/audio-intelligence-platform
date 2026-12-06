@@ -34,13 +34,18 @@ LinkProcessor::~LinkProcessor()
 
 bool LinkProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
+    // Every DAW's master: mono, stereo or surround (Pro Tools / Nuendo 5.1, 7.1, Atmos beds…), in = out.
+    // Logic / GarageBand also ask for mono → stereo. The first two channels (L/R) are what Mix Doctor hears.
     const auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();
-    return in == out && (out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono());
+    if (out.isDisabled() || out.size() > 16) return false;
+    if (in == out) return true;
+    return in == juce::AudioChannelSet::mono() && out == juce::AudioChannelSet::stereo();
 }
 
 void LinkProcessor::prepareToPlay (double sampleRate, int)
 {
-    sr = sampleRate;
+    sr = sampleRate;   // any rate the DAW runs at (44.1 – 192 kHz); the page resamples
+    setLatencySamples (0);
 }
 
 void LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -57,9 +62,11 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (auto pos = ph->getPosition())
         {
             bi.play = pos->getIsPlaying() || pos->getIsRecording();
+            if (auto b = pos->getBpm()) bi.bpm = *b;
+            // hosts report the playhead differently: seconds, samples or only quarter notes (some VST3 / CLAP hosts)
             if (auto t = pos->getTimeInSeconds()) { bi.ht = *t; bi.hasTime = true; }
             else if (auto s = pos->getTimeInSamples()) { bi.ht = (double) *s / sr.load(); bi.hasTime = true; }
-            if (auto b = pos->getBpm()) bi.bpm = *b;
+            else if (auto q0 = pos->getPpqPosition(); q0 && bi.bpm > 0) { bi.ht = *q0 * 60.0 / bi.bpm; bi.hasTime = true; }
             if (auto ts = pos->getTimeSignature()) { bi.num = ts->numerator; bi.den = ts->denominator; }
             if (auto q = pos->getPpqPosition()) bi.ppq = *q;
             bi.looping = pos->getIsLooping();
@@ -71,9 +78,11 @@ void LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (w.blockSize1 > 0) infos[(size_t) w.startIndex1] = bi;
     }
 
-    // copy of the master (the buffer itself is left untouched)
+    // copy of the master (the buffer itself is left untouched); mono → both sides, surround → L/R
+    const int inCh = getTotalNumInputChannels();
+    if (inCh == 1 && buffer.getNumChannels() > 1) buffer.copyFrom (1, 0, buffer, 0, 0, n); // mono in, stereo out: keep it audible on both sides
     const float* L = buffer.getReadPointer (0);
-    const float* R = buffer.getNumChannels() > 1 ? buffer.getReadPointer (1) : L;
+    const float* R = (inCh > 1 && buffer.getNumChannels() > 1) ? buffer.getReadPointer (1) : L;
     const auto w = fifo.write (n); // if nobody drains (shouldn't happen) the newest audio is dropped
     if (w.blockSize1 > 0) { ring.copyFrom (0, w.startIndex1, L, w.blockSize1); ring.copyFrom (1, w.startIndex1, R, w.blockSize1); }
     if (w.blockSize2 > 0) { ring.copyFrom (0, w.startIndex2, L + w.blockSize1, w.blockSize2); ring.copyFrom (1, w.startIndex2, R + w.blockSize1, w.blockSize2); }

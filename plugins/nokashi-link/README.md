@@ -17,6 +17,40 @@ Audio passes through untouched. Nothing is uploaded: the analysis runs in the pa
 | Browser link | WebSocket on `127.0.0.1:47811`, accepts only pages from your NOKASHI site or `localhost` |
 | Settings | `%APPDATA%\NOKASHI\link-settings.json` (Windows) · `~/Library/Application Support/NOKASHI/link-settings.json` (macOS) |
 
+## Works in every DAW
+
+| DAW | Format the installer adds |
+|---|---|
+| Pro Tools | AAX (needs the Avid SDK at build time + PACE signing for retail Pro Tools) |
+| Logic Pro, GarageBand | AU (macOS) |
+| Ableton Live, FL Studio, Cubase, Nuendo, Studio One, Reason, Cakewalk, Digital Performer, Luna | VST3 (and AU on macOS where the DAW uses it) |
+| Bitwig, REAPER, FL Studio 2024+, Studio One 7 | VST3, plus CLAP when built with `-DNK_CLAP=ON` |
+
+- Any master: mono, stereo or surround (5.1, 7.1, Atmos beds); Logic's mono → stereo too. Mix Doctor hears L/R.
+- Any sample rate (44.1–192 kHz) and buffer size; zero latency; audio untouched.
+- The playhead works whether the host reports it in seconds, samples or only quarter notes.
+- The session name is read from the DAW's window title: Pro Tools, Logic, GarageBand, Ableton, FL Studio, Cubase, Nuendo,
+  Studio One, REAPER, Bitwig, Reason, Cakewalk, Digital Performer, Luna, Waveform, Mixbus, Ardour, Audition, Samplitude.
+
+## Installers for users (free download on /projects/plugins)
+
+| | |
+|---|---|
+| Windows | `build-installer-windows.bat` (one click, uses free Inno Setup) → `dist\NOKASHI-Link-Windows.exe`, also copied to `public\downloads\` so the website serves it after a push. Script: `installer/windows/NokashiLink.iss` |
+| macOS | `installer/mac/build-pkg.sh <artefacts/Release> <version>` → `NOKASHI-Link-macOS.pkg` (needs a Mac, or use GitHub Actions) |
+| Both, automatically | GitHub Actions workflow `.github/workflows/nokashi-link.yml` on free Windows + macOS runners: Actions → Run workflow, or push a tag `link-v1.0` to publish a Release |
+
+The installers put each format in the standard folder (VST3 / CLAP / AAX on Windows; AU / VST3 / CLAP / AAX on macOS),
+add the WebView2 runtime on Windows if it's missing, and clear the download quarantine + refresh Audio Units on macOS.
+The plugin is built with the live site address, so it connects with no setup.
+
+**Unsigned builds:** Windows SmartScreen shows "More info → Run anyway"; macOS asks to allow the installer once
+(right-click → Open). Signing removes these: a Windows code-signing certificate, and an Apple Developer ID ($99/year)
+for signing + notarising (the macOS script and workflow already support it through secrets).
+
+**Version:** `project(NOKASHI_LINK VERSION 1.0.0 …)` in CMakeLists.txt — minor update +0.1, major +1.0 — and keep
+`link` in `src/lib/versions.ts` the same.
+
 ## Build on Windows
 
 1. Install **Visual Studio 2022** (workload "Desktop development with C++"), **CMake 3.22+** and **Git**.

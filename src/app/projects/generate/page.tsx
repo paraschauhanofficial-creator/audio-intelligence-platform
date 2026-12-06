@@ -1,4 +1,5 @@
 "use client";
+import VersionTag from "@/components/VersionTag";
 import { saveBlobAs } from "@/intelligence/decoder/client";
 
 import { useState, useEffect } from "react";
@@ -265,7 +266,7 @@ export default function GenerateInstrumentsPage() {
               <button onClick={() => router.back()} className="text-xs border px-3 py-1.5 rounded-lg transition"
                 style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}>← DAW</button>
             )}
-            <h1 className="text-3xl md:text-4xl font-bold" style={{ color: "var(--text)" }}>Generate Instrument</h1>
+            <h1 className="text-3xl md:text-4xl font-bold" style={{ color: "var(--text)" }}>Generate Instrument <VersionTag id="instruments" className="ml-1" /></h1>
           </div>
           <p style={{ color: "var(--text-muted)" }}>Build a rhythm or melody pattern from scratch — Western or Indian classical.</p>
         </div>

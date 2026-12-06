@@ -12,6 +12,7 @@
 // Uploaded files go straight into the browser cache, so play and download
 // come from memory/cache; Supabase is hit only on a cache miss (then cached).
 
+import VersionTag from "@/components/VersionTag";
 import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Upload, Play, Pause, Download, Loader2, AudioLines, Trash2, ArrowLeft, Plus, KeyboardMusic, FileMusic, Archive, FolderDown } from "lucide-react";
@@ -706,7 +707,7 @@ function DecoderInner() {
         <div className="mb-6 md:mb-8">
           <div className="flex items-center gap-2 mb-2">
             <AudioLines size={22} style={{ color: ACCENT }} />
-            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">DeMixer</h1>
+            <h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">DeMixer <VersionTag id="decoder" className="ml-1" /></h1>
           </div>
           <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>
             Drop in a finished track and get every part back on its own: vocals, drums, bass, guitar, piano and the rest.

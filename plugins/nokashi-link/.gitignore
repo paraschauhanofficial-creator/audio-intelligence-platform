@@ -1,3 +1,5 @@
 build/
 setup-log.txt
 export-log.txt
+installer-log.txt
+dist/

@@ -15,8 +15,8 @@ const FAQ_GROUPS: FaqGroup[] = [
     category: "Getting started",
     items: [
       {
-        q: "What are the two ways to create a project?",
-        a: "Take Control gives you the full producer experience — upload your stems and shape the mix yourself in the DAW. You Handle It (AI mode) does the heavy lifting: upload your audio and the Aura engine analyzes, mixes, and masters it for you automatically.",
+        q: "What are the ways to work in NOKASHI?",
+        a: "Three. You Handle It: upload your audio and the Aura engine analyzes, mixes and masters it for you. Take Control (Pro / Studio): upload your stems and shape the mix yourself in the DAW. Studio Session: book a track and our producer and mixing engineer make the song in our studio. Tools like Mix Doctor, DeMix a Track, Vocal Surgeon and Generate Instruments work on their own too.",
       },
       {
         q: "What's the difference between a Mix project and a Stems project?",
@@ -24,7 +24,7 @@ const FAQ_GROUPS: FaqGroup[] = [
       },
       {
         q: "Do I need any plugins or software installed?",
-        a: "No. Everything — analysis, mixing, mastering, the DAW's EQ, compressor, reverb and delay, Vocal Surgeon and DeMix — runs directly in your browser with our own engines. There's nothing to download or install, and no external processing service involved.",
+        a: "No. Everything — analysis, mixing, mastering, the DAW's EQ, compressor, reverb and delay, Vocal Surgeon, DeMix and Mix Doctor — runs in your browser with our own engines. The one optional extra is the free NOKASHI Link plugin, if you want Mix Doctor Live to follow the master of your own DAW (Pro Tools, Logic, Ableton, FL Studio and others).",
       },
       {
         q: "What audio formats can I upload?",
@@ -41,11 +41,19 @@ const FAQ_GROUPS: FaqGroup[] = [
       },
       {
         q: "Which features need Pro or Studio?",
-        a: "Stems projects — uploading multi-track stems, stem analysis, auto-mixing, and the DAW workflow — require a Pro or Studio plan. Mix projects are available on every plan, including Free.",
+        a: "Take Control (stems projects and the DAW), Vocal Surgeon and Generate Instruments. They're marked “Unlock with Pro” on your home screen and carry a Pro badge in the menu. You Handle It, Mix Doctor (including Live), DeMix a Track, Grow and the NOKASHI Link plugin are open on every plan, including Free. Studio Sessions are booked on any plan and charged per track.",
       },
       {
         q: "How do I upgrade my plan?",
         a: "Open the avatar menu in the top right and choose Upgrade plan, or head to the Upgrade page from your dashboard. Your existing projects carry over instantly.",
+      },
+      {
+        q: "Where do I see my bills and subscription?",
+        a: "Open your account menu (your picture, top right) → Billing & subscription, or Profile → Billing. You'll see your plan and every bill — Studio Sessions and platform subscriptions — marked Paid or Due, with the totals. Each Studio Session also shows its contract and bill, ready to download as PDFs.",
+      },
+      {
+        q: "How do I pay for a Studio Session, and how do I know it's received?",
+        a: "The payment details are on your invoice. Once the studio receives the payment, the bill turns Paid everywhere — on the session, in Billing and on the PDF — and you get a “payment received” notification.",
       },
       {
         q: "What is the monthly data allowance?",
@@ -125,6 +133,44 @@ const FAQ_GROUPS: FaqGroup[] = [
     ],
   },
   {
+    category: "Studio Session",
+    items: [
+      {
+        q: "What is a Studio Session?",
+        a: "Our studio makes your song: you send a scratch vocal and a brief, our producer makes the guide track, you record your final vocals, and we programme, mix and master it — with 2 free revisions — in 15 days. You follow every stage on the Studio Session page.",
+      },
+      {
+        q: "How do I know when it's my turn?",
+        a: "Each stage shows whose turn it is and its dates, and you get a notification whenever the studio needs something from you — files, notes or your revision feedback.",
+      },
+      {
+        q: "What happens when my song is finished?",
+        a: "Download the final master and every file as one ZIP, then Archive the project to clear it from your list — it moves to your Archived tab. Keep the ZIP safe — once the studio closes the project, its files are cleared from storage.",
+      },
+    ],
+  },
+  {
+    category: "Plugins and NOKASHI Link",
+    items: [
+      {
+        q: "What is NOKASHI Link and does it cost anything?",
+        a: "A free plugin for your DAW's master. It sends your mix to Mix Doctor Live together with your session name, tempo, playhead and loop, so the scores follow exactly where you are in the song. Audio passes through untouched and nothing is uploaded.",
+      },
+      {
+        q: "Which DAWs does it work in?",
+        a: "Pro Tools (AAX), Logic Pro and GarageBand (AU), Ableton Live, FL Studio, Cubase, Nuendo, Studio One, REAPER, Bitwig, Reason, Cakewalk, Digital Performer and Luna (VST3 / AU), plus CLAP hosts. It works on mono, stereo and surround masters at any sample rate.",
+      },
+      {
+        q: "How do I install it?",
+        a: "Open Plugins in the menu and download the installer for Windows or macOS. Run it, open your DAW, rescan plug-ins if it asks, and put NOKASHI Link last on your master. Windows may show “Windows protected your PC” — click More info → Run anyway; on a Mac, right-click the installer and choose Open.",
+      },
+      {
+        q: "The plugin is installed — how do I connect it?",
+        a: "Open the plugin window and sign in once; press play and Mix Doctor Live connects by itself. To use a browser tab instead, open Mix Doctor → Live from your DAW → Connect NOKASHI Link; after the first time, the tab connects by itself whenever the plugin is running. If Chrome asks to allow access to your local network, allow it — that's the plugin on your own computer.",
+      },
+    ],
+  },
+  {
     category: "Account and privacy",
     items: [
       {
@@ -134,6 +180,14 @@ const FAQ_GROUPS: FaqGroup[] = [
       {
         q: "How do I check my storage and data usage?",
         a: "Your Profile page shows live meters for both storage and monthly data usage, along with your current plan.",
+      },
+      {
+        q: "Someone else used NOKASHI on my computer — can they see my work?",
+        a: "No. When a different account signs in on the same browser, or anyone signs out, everything the previous account kept in the browser is cleared, so each account starts fresh. Your saved projects stay in your own account.",
+      },
+      {
+        q: "How do I find out about new features?",
+        a: "Whenever we ship something, you get a “What's new” notification in the bell, and Help & support → What's new shows a New marker until you've read it.",
       },
       {
         q: "How do I delete my account?",

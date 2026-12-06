@@ -1,0 +1,125 @@
+# NOKASHI Link — builds the Windows installer (.exe) and the macOS installer (.pkg) on GitHub's free runners.
+#
+# Run it: Actions → "NOKASHI Link installers" → Run workflow   (installers appear as downloadable artifacts)
+#   or push a tag:  git tag link-v1.0 && git push origin link-v1.0   (also publishes a GitHub Release)
+#
+# The website's download buttons use the latest release:
+#   …/releases/latest/download/NOKASHI-Link-Windows.exe   and   …/NOKASHI-Link-macOS.pkg
+# If this repository is private, visitors can't download from it: create a PUBLIC repo for releases
+# (e.g. nokashi-plugins), set the repository variable RELEASES_REPO=owner/nokashi-plugins and the secret
+# RELEASES_TOKEN (a token with "contents: write" on that repo). Vercel env NOKASHI_RELEASES_REPO = the same.
+#
+# Optional secrets:
+#   AAX_SDK_URL                    direct link to your Avid AAX SDK zip → adds the Pro Tools (AAX) format
+#   MAC_APP_IDENTITY, MAC_INSTALLER_IDENTITY, MAC_CERTS_P12 (base64), MAC_CERTS_PASSWORD   Apple Developer ID signing
+#   NOTARY_APPLE_ID, NOTARY_PASSWORD, NOTARY_TEAM_ID                                       notarisation
+name: NOKASHI Link installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["link-v*"]
+
+permissions:
+  contents: write
+
+env:
+  SITE: https://audio-intelligence-platform.vercel.app
+  SRC: plugins/nokashi-link
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: echo "VER=$(grep -oP 'project\(NOKASHI_LINK VERSION \K[0-9]+\.[0-9]+' $SRC/CMakeLists.txt)" >> $GITHUB_ENV
+      - name: WebView2 SDK (plugin window)
+        shell: pwsh
+        run: |
+          Register-PackageSource -ProviderName NuGet -Name nugetRepository -Location https://www.nuget.org/api/v2 -Force | Out-Null
+          Install-Package Microsoft.Web.WebView2 -Scope CurrentUser -RequiredVersion 1.0.1901.177 -Source nugetRepository -Force | Out-Null
+      - name: AAX SDK (optional)
+        env: { AAX_SDK_URL: "${{ secrets.AAX_SDK_URL }}" }
+        shell: pwsh
+        run: |
+          if (-not $env:AAX_SDK_URL) { "no AAX SDK secret - building VST3/CLAP only"; exit 0 }
+          Invoke-WebRequest $env:AAX_SDK_URL -OutFile aax.zip; Expand-Archive aax.zip C:\aax -Force
+          $iface = Get-ChildItem C:\aax -Recurse -Directory -Filter Interfaces | Select-Object -First 1
+          "AAX_DIR=$($iface.Parent.FullName -replace '\\','/')" >> $env:GITHUB_ENV
+      - name: Build (VST3 + CLAP, + AAX with the SDK)
+        shell: bash
+        run: |
+          ARGS=(-S "$SRC" -B build -G "Visual Studio 17 2022" -A x64 -DNOKASHI_SITE_URL="$SITE")
+          [ -n "${AAX_DIR:-}" ] && ARGS+=(-DAAX_SDK_PATH="$AAX_DIR")
+          if cmake "${ARGS[@]}" -DNK_CLAP=ON && cmake --build build --config Release; then echo "built with CLAP"
+          else echo "::warning::CLAP build failed — building without CLAP"; rm -rf build
+               cmake "${ARGS[@]}" -DNK_CLAP=OFF && cmake --build build --config Release; fi
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress; $env:PATH += ";C:\Program Files (x86)\Inno Setup 6" }
+          iscc "/DAppVersion=$env:VER" "/DArt=$pwd\build\NokashiLink_artefacts\Release" "/DOutDir=$pwd\dist" "/DWebView2=$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe" "$env:SRC\installer\windows\NokashiLink.iss"
+      - uses: actions/upload-artifact@v4
+        with: { name: NOKASHI-Link-Windows, path: dist/NOKASHI-Link-Windows.exe }
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: echo "VER=$(sed -nE 's/.*project\(NOKASHI_LINK VERSION ([0-9]+\.[0-9]+).*/\1/p' $SRC/CMakeLists.txt)" >> $GITHUB_ENV
+      - name: AAX SDK (optional)
+        env: { AAX_SDK_URL: "${{ secrets.AAX_SDK_URL }}" }
+        run: |
+          if [ -n "$AAX_SDK_URL" ]; then curl -L "$AAX_SDK_URL" -o aax.zip && unzip -q aax.zip -d "$HOME/aax"
+            echo "AAX_DIR=$(dirname "$(find "$HOME/aax" -type d -name Interfaces | head -1)")" >> $GITHUB_ENV; fi
+      - name: Signing certificates (optional)
+        env: { P12: "${{ secrets.MAC_CERTS_P12 }}", PW: "${{ secrets.MAC_CERTS_PASSWORD }}" }
+        run: |
+          if [ -n "$P12" ]; then echo "$P12" | base64 --decode > certs.p12
+            security create-keychain -p ci build.keychain && security default-keychain -s build.keychain && security unlock-keychain -p ci build.keychain
+            security import certs.p12 -k build.keychain -P "$PW" -T /usr/bin/codesign -T /usr/bin/productbuild
+            security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain; fi
+      - name: Build universal (AU + VST3 + CLAP, + AAX with the SDK)
+        run: |
+          ARGS=(-S "$SRC" -B build -G Xcode -DNOKASHI_SITE_URL="$SITE" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64")
+          [ -n "${AAX_DIR:-}" ] && ARGS+=(-DAAX_SDK_PATH="$AAX_DIR")
+          if cmake "${ARGS[@]}" -DNK_CLAP=ON && cmake --build build --config Release; then echo "built with CLAP"
+          else echo "::warning::CLAP build failed — building without CLAP"; rm -rf build
+               cmake "${ARGS[@]}" -DNK_CLAP=OFF && cmake --build build --config Release; fi
+      - name: Check the Audio Unit (auval)
+        continue-on-error: true
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components && cp -R "build/NokashiLink_artefacts/Release/AU/NOKASHI Link.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true; sleep 2; auval -v aufx NkLk Nksh
+      - name: Installer (.pkg)
+        env:
+          MAC_APP_IDENTITY: ${{ secrets.MAC_APP_IDENTITY }}
+          MAC_INSTALLER_IDENTITY: ${{ secrets.MAC_INSTALLER_IDENTITY }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+        run: bash "$SRC/installer/mac/build-pkg.sh" "build/NokashiLink_artefacts/Release" "$VER" "$PWD/dist"
+      - uses: actions/upload-artifact@v4
+        with: { name: NOKASHI-Link-macOS, path: dist/NOKASHI-Link-macOS.pkg }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/link-v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ vars.RELEASES_REPO || github.repository }}
+          token: ${{ secrets.RELEASES_TOKEN || github.token }}
+          tag_name: ${{ github.ref_name }}
+          name: NOKASHI Link ${{ github.ref_name }}
+          make_latest: true
+          files: |
+            out/NOKASHI-Link-Windows.exe
+            out/NOKASHI-Link-macOS.pkg

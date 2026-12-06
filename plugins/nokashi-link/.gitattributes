@@ -1,0 +1,2 @@
+*.sh text eol=lf
+installer/mac/scripts/* text eol=lf

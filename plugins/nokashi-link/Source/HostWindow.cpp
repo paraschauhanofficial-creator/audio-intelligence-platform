@@ -8,20 +8,43 @@ namespace nk
 {
 juce::String sessionFromTitle (const juce::String& raw)
 {
+    auto clean = [] (juce::String name)
+    {
+        name = name.replace ("[modified]", "").replace ("(modified)", "").trim().trimCharactersAtEnd ("*").trimCharactersAtStart ("*").trim();
+        const auto ext = name.fromLastOccurrenceOf (".", false, false).toLowerCase();
+        for (auto* e : { "ptx", "logicx", "band", "als", "flp", "cpr", "npr", "song", "rpp", "bwproject", "reason", "cwp", "dpdoc", "aup3", "ardour" })
+            if (ext == e) { name = name.upToLastOccurrenceOf (".", false, false); break; }   // "Song.cpr" → "Song"
+        return name.trim();
+    };
     auto t = raw.trim();
+    if (t.isEmpty()) return {};
     // Pro Tools: "Edit: Song", "Mix: Song"
     for (auto* p : { "Edit:", "Mix:" })
         if (t.startsWithIgnoreCase (p))
-            return t.fromFirstOccurrenceOf (":", false, false).trim().trimCharactersAtEnd ("*").trim();
-    // Logic / Cubase / Studio One / Reaper style: "Song - Logic Pro", "Song.cpr - Cubase", "Song [modified] - REAPER"
-    for (auto* app : { " - Logic Pro", " - Cubase", " - Nuendo", " - Studio One", " - REAPER", " - Ableton Live" })
-        if (t.containsIgnoreCase (app))
+            return clean (t.fromFirstOccurrenceOf (":", false, false));
+    // every other DAW puts its name before or after the song: "Song - Logic Pro", "Song.flp - FL Studio 2024",
+    // "Studio One - Song", "Bitwig Studio 5 - Song", "REAPER v7 - Song" …
+    static const char* apps[] = { "Logic Pro", "GarageBand", "Cubase", "Nuendo", "Studio One", "REAPER", "Ableton Live", "FL Studio",
+                                  "Bitwig Studio", "Reason", "Cakewalk", "SONAR", "Digital Performer", "Luna", "Waveform", "Mixbus",
+                                  "Ardour", "Audition", "Samplitude", "Sequoia", "Pro Tools" };
+    for (auto* app : apps)
+    {
+        const juce::String a (app);
+        const auto i = t.indexOfIgnoreCase (a);
+        if (i < 0) continue;
+        if (i > 0)   // "Song - App…"
         {
-            auto name = t.upToFirstOccurrenceOf (app, false, true).replace ("[modified]", "").trimCharactersAtEnd ("*").trim();
-            const auto ext = name.fromLastOccurrenceOf (".", false, false);
-            if (name.containsChar ('.') && ext.length() <= 4) name = name.upToLastOccurrenceOf (".", false, false); // "Song.cpr" → "Song"
-            return name;
+            auto left = t.substring (0, i).trim();
+            for (auto* sep : { " - ", " — ", " | " })
+                if (left.endsWith (juce::String (sep).trimEnd())) left = left.dropLastCharacters (juce::String (sep).trimEnd().length()).trim();
+            if (left.isNotEmpty()) return clean (left);
         }
+        else         // "App … - Song"
+        {
+            for (auto* sep : { " - ", " — ", " | " })
+                if (t.contains (sep)) { auto right = t.fromFirstOccurrenceOf (sep, false, false); if (right.isNotEmpty()) return clean (right); }
+        }
+    }
     return {};
 }
 

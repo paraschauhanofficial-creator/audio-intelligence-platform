@@ -4,6 +4,7 @@
 // latest releases in a chosen genre → trending → growth → artists you follow.
 // Dark petrol-teal theme; data comes from public pages first (see claude/grow-module.md).
 
+import VersionTag from "@/components/VersionTag";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Play, Upload, Link2, RefreshCw, Check, ExternalLink, Sparkles, CalendarClock, Music2, SquarePlay, Camera, Disc3, ChevronDown } from "lucide-react";
@@ -74,7 +75,7 @@ function Onboarding({ uid, tableMissing, onMe }: { uid: string; tableMissing: bo
   return (
     <div className="max-w-4xl mx-auto px-6 py-14">
       <p className="text-[11px] font-bold uppercase tracking-[0.25em]" style={{ color: P.accent }}>Artist Home</p>
-      <h1 className="text-5xl font-black tracking-tight mt-2">Let&apos;s find you.</h1>
+      <h1 className="text-5xl font-black tracking-tight mt-2">Let&apos;s find you.</h1><VersionTag id="grow" className="mt-2" />
       <p className="mt-3 mb-8" style={{ color: P.muted }}>
         Search your artist name and press <b style={{ color: P.text }}>This is me</b>. Your Spotify listeners, YouTube, Instagram, releases,
         growth and a weekly plan will all live here — plus posting to YouTube and Instagram.

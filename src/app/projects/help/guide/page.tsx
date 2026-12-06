@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { LayoutGrid, AudioLines, Layers, SlidersHorizontal, Gauge, Lightbulb, ArrowRight, MicVocal, Stethoscope, Split } from "lucide-react";
+import { LayoutGrid, AudioLines, Layers, SlidersHorizontal, Gauge, Lightbulb, ArrowRight, MicVocal, Stethoscope, Split, Cable, Headphones, ReceiptText, ShieldCheck } from "lucide-react";
 
 const ACCENT = "#00B7FF";
 
@@ -22,7 +22,8 @@ const SECTIONS: GuideSection[] = [
     title: "Your dashboard",
     Icon: LayoutGrid,
     paragraphs: [
-      "Your dashboard is home base. Pick how you want to work — You Handle It (Aura mixes and masters for you) or Take Control (you produce the mix in the DAW) — or open one of the tools: Vocal Surgeon, Mix Doctor, DeMix a Track and Generate Instruments.",
+      "Your dashboard is home base. Pick how you want to work — You Handle It (Aura mixes and masters for you), Take Control (you produce the mix in the DAW) or Studio Session (our studio makes your song) — or open one of the tools: Mix Doctor, DeMix a Track, Vocal Surgeon and Generate Instruments. Each card shows the tool's version (v1.0); Pro features you haven't unlocked are faded and marked “Unlock with Pro”.",
+      "The ☰ button at the top left opens the menu: Create, Workspace, Plugins, Studio and Grow. Your account menu (your picture, top right) has your Profile, Billing & subscription, Help & support and Sign out; the bell shows your notifications, including “What's new” whenever we ship something.",
       "My Projects lists everything you've made in rows: AI projects, producer projects, DeMixed tracks and saved Vocal Surgeon sessions. Each card opens straight into the right place.",
     ],
     link: { label: "Open My Projects", href: "/projects/list" },
@@ -87,17 +88,54 @@ const SECTIONS: GuideSection[] = [
     title: "Mix Doctor",
     Icon: Stethoscope,
     paragraphs: [
-      "Upload your mix and a reference. Mix Doctor scores how close you are to the reference and to the industry standard for your genre, shows where each frequency band and the loudness sit against both, and tells you what to change.",
-      "The timeline under it follows the whole song: a heat strip of the busiest and lightest moments, plus muddy, dull and harsh spots and places where the kick gets masked by the bass — each with a tip.",
+      "Analyse files: add your mix and a reference. Mix Doctor scores how close you are to the reference and to the industry standard for your genre, shows where each frequency band and the loudness sit against both, how your song plays on six real systems (home theatre, 2.1, with a subwoofer, car, car with a subwoofer, phone), and tells you what to change. Upload a new version of your mix to see the score move.",
+      "The timeline follows the whole song: a heat strip of the busiest and lightest moments, plus muddy, dull and harsh spots and places where the kick gets masked by the bass — each with a tip. Both files are analysed in your browser; nothing is uploaded.",
+      "Live from your DAW: Mix Doctor Live scores your master while you work, keeps a map of the whole song so you can replay only the part you fixed, and has loop focus, step-by-step fixes and an instrument check. Connect it with the free NOKASHI Link plugin (best) or through your interface's loopback.",
     ],
     link: { label: "Open Mix Doctor", href: "/projects/compare" },
+  },
+  {
+    id: "plugins",
+    title: "Plugins and NOKASHI Link",
+    Icon: Cable,
+    paragraphs: [
+      "Plugins (in the menu) lists every NOKASHI plugin, free and paid. NOKASHI Link is free: download the installer for Windows or macOS and run it — it puts the plugin where your DAW looks: AAX for Pro Tools, AU for Logic and GarageBand, VST3 for Ableton Live, FL Studio, Cubase, Nuendo, Studio One, REAPER, Bitwig, Reason and Cakewalk, and CLAP where supported.",
+      "Open your DAW, rescan plug-ins if it asks, and put NOKASHI Link as the last insert on your master. Open the plugin window and sign in once; press play and Mix Doctor Live connects by itself, with your session name, tempo, playhead and loop. A browser tab on the same computer connects by itself too once you've used it there.",
+    ],
+    bullets: [
+      "Audio passes through untouched, with zero latency — mono, stereo or surround masters, any sample rate",
+      "Windows SmartScreen: More info → Run anyway. macOS: right-click the installer → Open",
+      "Only one copy can feed browser tabs at a time; every copy's own window always works",
+    ],
+    link: { label: "Open Plugins", href: "/projects/plugins" },
+  },
+  {
+    id: "studio-session",
+    title: "Studio Session",
+    Icon: Headphones,
+    paragraphs: [
+      "Have your song made in the NOKASHI studio. Press Studio Session in the top bar and book a track with its name, genre, tempo, key, a reference link and a brief — it starts on the studio's next free day and takes 15 days.",
+      "Each session moves through its stages: your scratch vocal and brief, the guide track, your final vocals, programming, mix & master v1, your revision 1 notes, master v2, your revision 2 notes (both revisions free) and the final master. Every stage shows its dates and whose turn it is; you get a notification when the studio needs you. Upload files, leave notes and play each version on the session page.",
+      "When the final master is delivered, download everything as one ZIP, then Archive to clear it from your list (it moves to your Archived tab). Sessions are charged separately from your plan.",
+    ],
+    link: { label: "Open Studio Session", href: "/projects/sessions" },
+  },
+  {
+    id: "billing",
+    title: "Billing, documents and your journey",
+    Icon: ReceiptText,
+    paragraphs: [
+      "Every Studio Session has a Contract & bill card: open the agreement and the invoice, or download them as PDFs. Bills say Due or Paid, and you're notified when a payment is received.",
+      "Profile → Billing & subscription (also in your account menu) shows your plan and every bill grouped by what it's for — Studio Sessions and platform subscriptions — with the totals billed, paid and due. Profile → Studio journey shows your story with NOKASHI: since when, tracks done, and a timeline next to your tracks and their documents.",
+    ],
+    link: { label: "Open Billing", href: "/projects/profile?tab=billing" },
   },
   {
     id: "demix",
     title: "DeMix and Generate",
     Icon: Split,
     paragraphs: [
-      "DeMix a Track splits a finished song into stems (vocals, drums, bass and more) with our DeMixer engine, running in your browser. DeMixed tracks appear in My Projects.",
+      "DeMix a Track splits a finished song into stems (vocals, drums, bass, guitar, piano and more) with our DeMixer engine, running in your browser — free on every plan. Play, download and keep every stem; DeMixed tracks appear in My Projects.",
       "Generate Instruments creates acoustic parts — piano, guitar, tabla and more — that fit your track's key and tempo.",
     ],
   },
@@ -112,6 +150,14 @@ const SECTIONS: GuideSection[] = [
     link: { label: "Check your usage", href: "/projects/profile" },
   },
   {
+    id: "privacy",
+    title: "Privacy and shared computers",
+    Icon: ShieldCheck,
+    paragraphs: [
+      "Your audio is private. Mix Doctor, Vocal Surgeon and the live sessions keep their work in this browser only. When a different account signs in on the same browser — or you sign out — everything the last account kept here is cleared, so the next person starts fresh. Your saved projects stay safe in your account.",
+    ],
+  },
+  {
     id: "tips",
     title: "Tips for best results",
     Icon: Lightbulb,
@@ -122,6 +168,7 @@ const SECTIONS: GuideSection[] = [
       "Check the tempo / key chip in the DAW; if it says 120 but the song is 60, use ÷2",
       "In Vocal Surgeon, add the reference song — following a real singer beats a plain grid",
       "Work on one device when you can — cached audio makes revisits instant and free",
+      "Mixing in a DAW? Put NOKASHI Link on the master and keep Mix Doctor Live open beside it",
     ],
   },
 ];

@@ -1,4 +1,5 @@
 "use client";
+import VersionTag from "@/components/VersionTag";
 import { saveBlobAs } from "@/intelligence/decoder/client";
 /**
  * Vocal Surgeon — src/app/projects/vocal-surgeon/page.tsx  (Pro)
@@ -721,7 +722,7 @@ export default function VocalSurgeonPage() {
 
       <main className="relative z-10 w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 md:py-12">
         <div className="mb-6">
-          <div className="flex items-center gap-2 mb-2"><MicVocal size={22} style={{ color: ROSE }} /><h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">Vocal Surgeon</h1></div>
+          <div className="flex items-center gap-2 mb-2"><MicVocal size={22} style={{ color: ROSE }} /><h1 className="text-2xl md:text-3xl xl:text-4xl font-bold">Vocal Surgeon</h1><VersionTag id="vocal" /></div>
           <p className="text-sm xl:text-base max-w-3xl" style={{ color: "var(--text-muted)" }}>
             Fix the timing and pitch of one vocal or a whole stack — lead, doubles, harmonies and ad-libs. Add the reference song and the engine finds the tempo,
             key and the singer to follow; then check every take before/after and adjust any word or note by hand. Everything runs in your browser; files are uploaded only when you save the project.
