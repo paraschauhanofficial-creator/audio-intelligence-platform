@@ -204,7 +204,7 @@ export default function NotificationsPage() {
                       : <Square size={16} style={{ color: "var(--text-muted)" }} />}
                   </button>
 
-                  <div onClick={() => { if (!n.read) markAsRead(n.id); if (n.type === "platform_update") router.push("/projects/help/whats-new"); }} className="flex-1 min-w-0 cursor-pointer">
+                  <div onClick={() => { if (!n.read) markAsRead(n.id); if (n.type === "platform_update") router.push("/projects/help/whats-new"); if (n.type === "support") router.push(n.title.startsWith("Support") ? "/admin?tab=support" : "/projects/help/requests"); }} className="flex-1 min-w-0 cursor-pointer">
                     <div className="flex items-center gap-2">
                       <p className="text-sm font-semibold" style={{ color: "var(--text)" }}>{n.title}</p>
                       {!n.read && (

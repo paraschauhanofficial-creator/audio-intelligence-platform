@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import Navbar from "@/components/Navbar";
-import { Shield, Crown, User as UserIcon, Plus, Mail, X, Check, Trash2, Users, Cpu } from "lucide-react";
+import { Shield, Crown, User as UserIcon, Plus, Mail, X, Check, Trash2, Users, Cpu, MessagesSquare } from "lucide-react";
+import SupportInbox from "@/components/support/SupportInbox";
+import { api } from "@/lib/music/client";
 import EnginesPanel from "@/components/admin/EnginesPanel";
 
 interface Profile {
@@ -26,7 +28,15 @@ function formatBytes(bytes: number) {
 export default function AdminPage() {
   const router = useRouter();
   const [authorized, setAuthorized] = useState<boolean | null>(null);
-  const [tab, setTab]               = useState<"users" | "engines">("users");
+  const [tab, setTab]               = useState<"users" | "engines" | "support">("users");
+  const [supportUnread, setSupportUnread] = useState(0);
+  // ?tab=support (from a support notification) opens the support desk
+  useEffect(() => { const t = new URLSearchParams(window.location.search).get("tab"); if (t === "support" || t === "engines") setTab(t); }, []);   // eslint-disable-line react-hooks/set-state-in-effect
+  useEffect(() => {
+    const tick = () => api<{ tickets?: { admin_unread: number; status: string }[] }>("/api/support?scope=admin")
+      .then(r => setSupportUnread((r.tickets ?? []).filter(t => t.admin_unread > 0 || t.status === "open").length)).catch(() => {});
+    void tick(); const iv = setInterval(tick, 30_000); return () => clearInterval(iv);
+  }, []);
   const [users, setUsers]           = useState<Profile[]>([]);
   const [loading, setLoading]       = useState(true);
   const [search, setSearch]         = useState("");
@@ -223,7 +233,7 @@ export default function AdminPage() {
               <Shield size={28} style={{ color: "#FF6B4A" }} />
               Admin Panel
             </h2>
-            <p className="mt-1" style={{ color: "var(--text-muted)" }}>{tab === "users" ? "Manage users, roles, and plans." : "Engine health, live load and usage."}</p>
+            <p className="mt-1" style={{ color: "var(--text-muted)" }}>{tab === "users" ? "Manage users, roles, and plans." : tab === "support" ? "Support requests from users — reply, and set the status." : "Engine health, live load and usage."}</p>
           </div>
           {tab === "users" && <button onClick={() => setShowAddModal(true)}
             className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm"
@@ -234,16 +244,18 @@ export default function AdminPage() {
         </div>
 
         <div role="tablist" aria-label="Admin sections" className="flex gap-1 p-1 rounded-xl mb-6 w-fit border" style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}>
-          {([["users", "Users", Users], ["engines", "Engines", Cpu]] as const).map(([id, label, Icon]) => (
+          {([["users", "Users", Users], ["engines", "Engines", Cpu], ["support", "Support", MessagesSquare]] as const).map(([id, label, Icon]) => (
             <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
               className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition"
               style={tab === id ? { backgroundColor: "#00B7FF22", color: "#00B7FF" } : { color: "var(--text-muted)" }}>
               <Icon size={15} />{label}{id === "users" && users.length ? <span className="text-[11px] font-mono opacity-80">{users.length}</span> : null}
+              {id === "support" && supportUnread > 0 ? <span className="text-[10px] font-bold px-1.5 rounded-full text-white" style={{ background: "#00B7FF" }}>{supportUnread}</span> : null}
             </button>
           ))}
         </div>
 
         {tab === "engines" && <EnginesPanel getAuthHeader={getAuthHeader} />}
+        {tab === "support" && <SupportInbox admin />}
 
         {tab === "users" && <>
 

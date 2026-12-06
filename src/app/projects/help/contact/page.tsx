@@ -1,8 +1,9 @@
 "use client";
+import { useRouter } from "next/navigation";
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/music/client";
 import { Wrench, CreditCard, UserCog, MessageSquareHeart, CircleEllipsis, Send, CheckCircle2, Clock } from "lucide-react";
 
 const ACCENT = "#00B7FF";
@@ -41,52 +42,27 @@ export default function ContactSupportPage() {
   const [error, setError] = useState("");
   const [tickets, setTickets] = useState<TicketRow[]>([]);
 
+  const router = useRouter();
   const loadTickets = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    const { data } = await supabase
-      .from("support_tickets")
-      .select("id, category, subject, status, created_at")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
-      .limit(10);
-    if (data) setTickets(data as TicketRow[]);
+    try { const r = await api<{ tickets?: TicketRow[] }>("/api/support"); setTickets((r.tickets ?? []).slice(0, 10)); }
+    catch { /* signed out */ }
   };
 
-  useEffect(() => { loadTickets(); }, []);
+  useEffect(() => { loadTickets(); }, []);   // eslint-disable-line react-hooks/set-state-in-effect
 
+  // every request becomes a conversation: it opens in My requests, where our replies arrive
   const handleSubmit = async () => {
     setError("");
     if (subject.trim().length < 3) { setError("Give your request a short subject (at least 3 characters)."); return; }
     if (message.trim().length < 10) { setError("Tell us a bit more — at least 10 characters helps us help you."); return; }
-
     setSubmitting(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user || !user.email) {
-      setError("Your session expired. Refresh and sign in again.");
-      setSubmitting(false);
-      return;
-    }
-
-    const { error: insertError } = await supabase.from("support_tickets").insert({
-      user_id: user.id,
-      email: user.email,
-      category,
-      subject: subject.trim(),
-      message: message.trim(),
-    });
-
-    setSubmitting(false);
-    if (insertError) {
-      console.error("support ticket insert failed:", insertError);
-      setError("Couldn't send your request. Try again in a moment.");
-      return;
-    }
-
-    setSubmitted(true);
-    setSubject("");
-    setMessage("");
-    loadTickets();
+    try {
+      const r = await api<{ ticket: { id: string } }>("/api/support", { method: "POST", body: JSON.stringify({ action: "create", category, subject: subject.trim(), message: message.trim() }) });
+      setSubject(""); setMessage(""); setSubmitted(true);
+      router.push(`/projects/help/requests?id=${r.ticket.id}`);
+    } catch (e) {
+      setError((e as Error).message || "Couldn't send your request. Try again in a moment.");
+    } finally { setSubmitting(false); }
   };
 
   return (
@@ -100,7 +76,7 @@ export default function ContactSupportPage() {
             Request sent
           </h2>
           <p className="text-sm mb-5" style={{ color: "var(--text-muted)" }}>
-            We&rsquo;ve got it. You&rsquo;ll hear back at your account email, and the status will update below.
+            We&rsquo;ve got it. Our reply arrives in <b>My requests</b> and as a notification.
           </p>
           <button
             onClick={() => setSubmitted(false)}
@@ -210,12 +186,13 @@ export default function ContactSupportPage() {
             style={{ color: "var(--text-muted)" }}>
             Your recent requests
           </h2>
+          <p className="text-[12px] -mt-2 mb-3" style={{ color: "var(--text-muted)" }}>Open one to see our reply and write back — or see them all in <Link href="/projects/help/requests" style={{ color: ACCENT }}>My requests</Link>.</p>
           <div className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
             {tickets.map((t, i) => {
               const status = STATUS_STYLES[t.status] ?? STATUS_STYLES.open;
               return (
-                <div key={t.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
+                <button key={t.id} onClick={() => router.push(`/projects/help/requests?id=${t.id}`)}
+                  className="w-full text-left flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[color:var(--card)]"
                   style={{ borderTop: i === 0 ? "none" : "1px solid var(--border)" }}>
                   <div className="min-w-0">
                     <p className="text-sm font-medium truncate" style={{ color: "var(--text)" }}>
@@ -232,7 +209,7 @@ export default function ContactSupportPage() {
                     style={{ color: status.color, backgroundColor: `${status.color}15`, border: `1px solid ${status.color}40` }}>
                     {status.label}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>

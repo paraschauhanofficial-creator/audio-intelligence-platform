@@ -5,7 +5,7 @@ import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, ReceiptText, Cable, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, ReceiptText, Cable, Package, MessagesSquare, type LucideIcon } from "lucide-react";
 import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 import OnlineButton from "@/components/admin/OnlineButton";
@@ -244,10 +244,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         match: p => p === "/projects/daw" || /^\/projects\/[^/]+\/daw$/.test(p) },
       { href: "/projects/list", label: "My projects", desc: "Everything you've made", Icon: FolderOpen, color: "#9ab3ae" },
     ] },
-    // every user: NOKASHI plugins for the DAW (NOKASHI Link is free)
-    { title: "Plugins", items: [
-      { href: "/projects/plugins", label: "NOKASHI Link", desc: "Free plugin · connects your DAW to Mix Doctor Live", Icon: Cable, color: "#2DD4BF",
+    // every user: tools for your own DAW — plugins now, bundles (samples, one shots) coming soon
+    { title: "Tools", items: [
+      { href: "/projects/plugins", label: "Plugins", desc: "NOKASHI Link, EQ, Comp, Space, Echo — free & paid", Icon: Cable, color: "#2DD4BF",
         match: (p: string) => p.startsWith("/projects/plugins") },
+      { href: "/projects/bundles", label: "Bundles", desc: "Sample packs, one shots & kits · coming soon", Icon: Package, color: "#F472B6",
+        match: (p: string) => p.startsWith("/projects/bundles") },
     ] },
     { title: "Studio", items: [
       // NOKASHI Sessions: open to every plan (charged separately). Admins also get the admin desk.
@@ -280,6 +282,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     { href: "/projects/help/faqs", label: "FAQs", Icon: HelpCircle },
     { href: "/projects/help/shortcuts", label: "Keyboard shortcuts", Icon: Keyboard },
     { href: "/projects/help/contact", label: "Contact support", Icon: LifeBuoy, divider: true },
+    { href: "/projects/help/requests", label: "My requests", Icon: MessagesSquare },
     { href: "/projects/help/whats-new", label: "What's new", Icon: Megaphone },
   ];
 
@@ -379,7 +382,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                       onMouseEnter={e => e.currentTarget.style.backgroundColor = "var(--card)"}
                       onMouseLeave={e => e.currentTarget.style.backgroundColor = n.read ? "transparent" : "#00B7FF08"}
                     >
-                      <button onClick={() => { markAsRead(n.id); if (n.type === "platform_update") { setNotifOpen(false); router.push("/projects/help/whats-new"); } }} className="flex items-start gap-2 flex-1 min-w-0 text-left">
+                      <button onClick={() => { markAsRead(n.id); if (n.type === "platform_update") { setNotifOpen(false); router.push("/projects/help/whats-new"); } if (n.type === "support") { setNotifOpen(false); router.push(isAdmin ? "/admin?tab=support" : "/projects/help/requests"); } }} className="flex items-start gap-2 flex-1 min-w-0 text-left">
                         {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-[#00B7FF] mt-1.5 flex-shrink-0" />}
                         <div className="min-w-0">
                           <p className="text-xs font-semibold" style={{ color: "var(--text)" }}>{n.title}</p>

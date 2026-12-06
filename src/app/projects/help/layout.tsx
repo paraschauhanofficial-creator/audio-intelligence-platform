@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, usePathname } from "next/navigation";
-import { Rocket, BookOpen, HelpCircle, Keyboard, LifeBuoy, Megaphone, ArrowLeft } from "lucide-react";
+import { Rocket, BookOpen, HelpCircle, Keyboard, LifeBuoy, Megaphone, ArrowLeft, MessagesSquare } from "lucide-react";
 import Navbar from "@/components/Navbar";
 
 const ACCENT = "#00B7FF";
@@ -12,6 +12,7 @@ const helpNav = [
   { href: "/projects/help/faqs", label: "FAQs", Icon: HelpCircle },
   { href: "/projects/help/shortcuts", label: "Keyboard shortcuts", Icon: Keyboard },
   { href: "/projects/help/contact", label: "Contact support", Icon: LifeBuoy },
+  { href: "/projects/help/requests", label: "My requests", Icon: MessagesSquare },
   { href: "/projects/help/whats-new", label: "What's new", Icon: Megaphone },
 ];
 
