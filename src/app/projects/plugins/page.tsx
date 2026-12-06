@@ -3,7 +3,7 @@
 // Downloads go through /api/plugins/download, which serves the newest installer for Windows or macOS.
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Plug, Download, Apple, Monitor, CheckCircle2, ArrowRight, Cable, Sparkles, ShieldCheck, Info, X } from "lucide-react";
+import { Plug, Download, Apple, Monitor, CheckCircle2, ArrowRight, Cable, Sparkles, ShieldCheck, Info, X, SlidersHorizontal, Gauge, Waves, Repeat } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import VersionTag from "@/components/VersionTag";
 import LinkMock from "@/components/plugins/LinkMock";
@@ -12,6 +12,7 @@ import { PLUGINS, OS_LABEL, OS_NOTE, type Plugin, type PluginOS } from "@/lib/pl
 import type { EngineId } from "@/lib/versions";
 
 const TEAL = "#2DD4BF";
+const ICON: Record<string, React.ElementType> = { link: Cable, eq: SlidersHorizontal, comp: Gauge, space: Waves, echo: Repeat };
 
 export default function PluginsPage() {
   return <Suspense fallback={null}><Inner /></Suspense>;
@@ -103,7 +104,7 @@ function PluginCard({ p, os }: { p: Plugin; os: PluginOS | null }) {
       <div className="p-5 sm:p-7 grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <div className="flex items-start gap-4">
-            <span className="w-14 h-14 rounded-2xl grid place-items-center shrink-0" style={{ background: `${p.color}1f`, border: `1px solid ${p.color}40`, color: p.color }}><Cable size={26} /></span>
+            <span className="w-14 h-14 rounded-2xl grid place-items-center shrink-0" style={{ background: `${p.color}1f`, border: `1px solid ${p.color}40`, color: p.color }}>{(() => { const I = ICON[p.id] ?? Cable; return <I size={26} />; })()}</span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-2xl font-bold tracking-tight">{p.name}</h2>
@@ -117,7 +118,14 @@ function PluginCard({ p, os }: { p: Plugin; os: PluginOS | null }) {
             </div>
           </div>
           {/* how it looks in the DAW */}
-          <div className="mt-5">{p.id === "link" ? <LinkMock /> : null}</div>
+          <div className="mt-5">
+            {p.id === "link" ? <LinkMock /> : p.image ? (
+              // the real plugin window, captured from the build
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={p.image} alt={`${p.name} plugin window`} width={780} height={470} loading="lazy"
+                className="w-full h-auto rounded-xl block" style={{ border: "1px solid #3a3a3a", boxShadow: "0 30px 60px -30px rgba(0,0,0,.8)" }} />
+            ) : null}
+          </div>
 
           <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] mt-5" style={{ color: "var(--text-muted)" }}>Works in</p>
           <div className="flex flex-wrap gap-1.5 mt-2">
@@ -144,17 +152,21 @@ function PluginCard({ p, os }: { p: Plugin; os: PluginOS | null }) {
                 </a>
               ))}
             </div>
-            <p className="text-[11.5px] mt-3 flex gap-1.5" style={{ color: "var(--text-muted)" }}><ShieldCheck size={14} className="shrink-0 mt-px" />Audio passes through untouched. Nothing is uploaded — the analysis runs on your computer.</p>
+            <p className="text-[11.5px] mt-3 flex gap-1.5" style={{ color: "var(--text-muted)" }}><ShieldCheck size={14} className="shrink-0 mt-px" />{p.id === "link" ? "Audio passes through untouched. Nothing is uploaded — the analysis runs on your computer." : "One free installer for every NOKASHI plugin — tick the ones you want."}</p>
           </div>
 
           <div className="rounded-2xl border p-4" style={{ borderColor: "var(--border)" }}>
             <p className="text-[10.5px] font-bold uppercase tracking-[0.16em]" style={{ color: "var(--text-muted)" }}>Set up in 3 steps</p>
             <ol className="mt-2.5 flex flex-col gap-2.5">
-              {[
+              {(p.id === "link" ? [
                 ["Install", "Run the installer — it puts every format in the right folder for your DAWs."],
                 ["Insert", "Open your DAW, rescan if asked, and put NOKASHI Link last on the master."],
                 ["Play", "Open the plugin window and sign in once. Press play — it connects by itself."],
-              ].map(([t, d], i) => (
+              ] : [
+                ["Install", "Run the NOKASHI Plugins installer and keep " + p.name + " ticked."],
+                ["Insert", "Rescan plug-ins in your DAW and insert " + p.name + " on any track, bus or the master."],
+                ["Mix", "Same sound as in the NOKASHI DAW — double-click any knob to reset it."],
+              ]).map(([t, d], i) => (
                 <li key={t} className="flex gap-3">
                   <span className="w-6 h-6 rounded-full grid place-items-center text-[11px] font-bold shrink-0" style={{ background: `${p.color}1f`, color: p.color }}>{i + 1}</span>
                   <span className="text-[12.5px]"><b>{t}.</b> <span style={{ color: "var(--text-muted)" }}>{d}</span></span>

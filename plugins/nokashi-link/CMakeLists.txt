@@ -95,6 +95,12 @@ if(NK_CLAP)
     CLAP_FEATURES audio-effect analyzer stereo surround)
 endif()
 
+# NOKASHI EQ, Comp, Space and Echo — the DAW's effects as free plugins (same formats and version)
+option(NK_FX "Also build NOKASHI EQ, Comp, Space and Echo" ON)
+if(NK_FX)
+  add_subdirectory(fx)
+endif()
+
 if(UNIX AND NOT APPLE)
   # Linux build (used to compile-check the code): the web view needs GTK + WebKit
   target_link_libraries(NokashiLink PRIVATE juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)

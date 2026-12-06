@@ -17,7 +17,11 @@ export type Plugin = {
   features: string[];
   downloadable: boolean;              // installers published (see /api/plugins/download)
   opens?: { label: string; href: string };
+  image?: string;                     // the plugin window (public/plugins/*.png, captured from the real build)
 };
+
+const FX_FORMATS: PluginFormat[] = ["VST3", "AU", "AAX", "CLAP"];
+const FX_DAWS = ["Pro Tools", "Logic Pro", "Ableton Live", "FL Studio", "Cubase", "Studio One", "REAPER", "Bitwig", "Reason", "GarageBand"];
 
 export const PLUGINS: Plugin[] = [
   {
@@ -34,9 +38,30 @@ export const PLUGINS: Plugin[] = [
     downloadable: true,
     opens: { label: "Open Mix Doctor Live", href: "/projects/compare?live=1" },
   },
+  {
+    id: "eq", name: "NOKASHI EQ", tagline: "The DAW's graphical EQ, in your DAW", color: "#00B7FF", price: 0,
+    description: "Low cut, low shelf, two bells, high shelf and high cut, with a live response curve and numbered points — the same EQ as the NOKASHI DAW.",
+    formats: FX_FORMATS, os: ["windows", "mac"], daws: FX_DAWS, features: ["6 bands + low / high cut", "Live curve", "Zero latency"], downloadable: true, image: "/plugins/nokashi-eq.png",
+  },
+  {
+    id: "comp", name: "NOKASHI Comp", tagline: "Clean, fast compressor with parallel mix", color: "#F0A500", price: 0,
+    description: "Soft-knee compressor with transfer curve, gain-reduction meter, parallel mix and a sidechain high-pass — the DAW's channel compressor.",
+    formats: FX_FORMATS, os: ["windows", "mac"], daws: FX_DAWS, features: ["Soft knee", "Parallel mix", "Sidechain HPF"], downloadable: true, image: "/plugins/nokashi-comp.png",
+  },
+  {
+    id: "space", name: "NOKASHI Space", tagline: "Six reverbs from room to cosmic", color: "#A78BFA", price: 0,
+    description: "Room, Chamber, Plate, Hall, Airy and Cosmic — size, decay, damping, diffusion, early reflections, width and movement — the DAW's reverb.",
+    formats: FX_FORMATS, os: ["windows", "mac"], daws: FX_DAWS, features: ["6 modes", "Pre-delay + cuts", "Up to 12 s tails"], downloadable: true, image: "/plugins/nokashi-space.png",
+  },
+  {
+    id: "echo", name: "NOKASHI Echo", tagline: "Tempo-synced delay with warmth", color: "#2DD4BF", price: 0,
+    description: "Synced to your DAW's tempo with straight, dotted and triplet notes, ping-pong, filters and analog warmth in the feedback — the DAW's delay.",
+    formats: FX_FORMATS, os: ["windows", "mac"], daws: FX_DAWS, features: ["Tempo sync · D / T", "Ping-pong", "Warmth + movement"], downloadable: true, image: "/plugins/nokashi-echo.png",
+  },
 ];
 
-export const INSTALLER_FILE: Record<PluginOS, string> = { windows: "NOKASHI-Link-Windows.exe", mac: "NOKASHI-Link-macOS.pkg" };
+/** One installer holds every free NOKASHI plugin; it lets the user pick which to install. */
+export const INSTALLER_FILE: Record<PluginOS, string> = { windows: "NOKASHI-Plugins-Windows.exe", mac: "NOKASHI-Plugins-macOS.pkg" };
 export const OS_LABEL: Record<PluginOS, string> = { windows: "Windows", mac: "macOS" };
 export const OS_NOTE: Record<PluginOS, string> = {
   windows: "Windows 10 / 11 · 64-bit · VST3, CLAP, AAX",

@@ -1,12 +1,12 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 rem ===========================================================================
-rem  NOKASHI Link - build the Windows INSTALLER for users (NOKASHI-Link-Windows.exe)
+rem  NOKASHI Link - build the Windows INSTALLER for users (NOKASHI-Plugins-Windows.exe)
 rem  Run setup-windows.bat once first (it installs CMake, the C++ tools and WebView2).
 rem  This makes a Release build pointing at the live site, packs VST3 (+ AAX when
 rem  the SDK is in C:\SDKs\aax-sdk) into one installer and puts it in:
-rem     plugins\nokashi-link\dist\NOKASHI-Link-Windows.exe
-rem     public\downloads\NOKASHI-Link-Windows.exe   (served by the website after a push)
+rem     plugins\nokashi-link\dist\NOKASHI-Plugins-Windows.exe
+rem     public\downloads\NOKASHI-Plugins-Windows.exe   (served by the website after a push)
 rem ===========================================================================
 net session >nul 2>&1
 if errorlevel 1 (
@@ -44,12 +44,12 @@ powershell -NoProfile -Command "Invoke-WebRequest 'https://go.microsoft.com/fwli
 echo === 4/4 Making the installer
 for /f "tokens=4 delims=( " %%v in ('findstr /c:"project(NOKASHI_LINK VERSION" "%HERE%CMakeLists.txt"') do set "FULLVER=%%v"
 for /f "tokens=1,2 delims=." %%a in ("!FULLVER!") do set "VER=%%a.%%b"
-"%ISCC%" /DAppVersion=!VER! "/DArt=%BUILD%\NokashiLink_artefacts\Release" "/DOutDir=%HERE%dist" "/DWebView2=%WV%" "%HERE%installer\windows\NokashiLink.iss" >> "%LOG%" 2>&1
+"%ISCC%" /DAppVersion=!VER! "/DBuild=%BUILD%" "/DOutDir=%HERE%dist" "/DWebView2=%WV%" "%HERE%installer\windows\NokashiLink.iss" >> "%LOG%" 2>&1
 if errorlevel 1 ( echo Installer failed - see installer-log.txt & pause & exit /b 1 )
 if not exist "%HERE%..\..\public\downloads" mkdir "%HERE%..\..\public\downloads"
-copy /Y "%HERE%dist\NOKASHI-Link-Windows.exe" "%HERE%..\..\public\downloads\NOKASHI-Link-Windows.exe" >nul
+copy /Y "%HERE%dist\NOKASHI-Plugins-Windows.exe" "%HERE%..\..\public\downloads\NOKASHI-Plugins-Windows.exe" >nul
 echo.
-echo DONE - NOKASHI Link v!VER! installer:
-echo    %HERE%dist\NOKASHI-Link-Windows.exe
-echo    public\downloads\NOKASHI-Link-Windows.exe  (push to put it on the website)
+echo DONE - NOKASHI Plugins v!VER! installer:
+echo    %HERE%dist\NOKASHI-Plugins-Windows.exe
+echo    public\downloads\NOKASHI-Plugins-Windows.exe  (push to put it on the website)
 pause

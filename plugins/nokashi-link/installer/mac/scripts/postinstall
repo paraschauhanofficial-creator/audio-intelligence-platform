@@ -1,11 +1,11 @@
 #!/bin/bash
 # After installing: clear the download quarantine (unsigned builds) and make macOS re-read Audio Units,
 # so Logic / GarageBand see NOKASHI Link straight away.
-for p in "/Library/Audio/Plug-Ins/Components/NOKASHI Link.component" \
-         "/Library/Audio/Plug-Ins/VST3/NOKASHI Link.vst3" \
-         "/Library/Audio/Plug-Ins/CLAP/NOKASHI Link.clap" \
-         "/Library/Application Support/Avid/Audio/Plug-Ins/NOKASHI Link.aaxplugin"; do
-  [ -e "$p" ] && xattr -dr com.apple.quarantine "$p" 2>/dev/null
+for n in "NOKASHI Link" "NOKASHI EQ" "NOKASHI Comp" "NOKASHI Space" "NOKASHI Echo"; do
+  for p in "/Library/Audio/Plug-Ins/Components/$n.component" "/Library/Audio/Plug-Ins/VST3/$n.vst3" \
+           "/Library/Audio/Plug-Ins/CLAP/$n.clap" "/Library/Application Support/Avid/Audio/Plug-Ins/$n.aaxplugin"; do
+    [ -e "$p" ] && xattr -dr com.apple.quarantine "$p" 2>/dev/null
+  done
 done
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 exit 0

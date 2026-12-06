@@ -12,6 +12,10 @@ export const ENGINE_VERSIONS = {
   daw: "1.0",          // NOKASHI DAW
   studio: "1.0",       // Studio Session
   grow: "1.0",         // Grow
+  eq: "1.0",           // NOKASHI EQ plugin
+  comp: "1.0",         // NOKASHI Comp plugin
+  space: "1.0",        // NOKASHI Space plugin (reverb)
+  echo: "1.0",         // NOKASHI Echo plugin (delay)
   link: "1.0",         // NOKASHI Link plugin (keep in step with plugins/nokashi-link/CMakeLists.txt "project(… VERSION 1.0.0)")
 } as const;
 export type EngineId = keyof typeof ENGINE_VERSIONS;

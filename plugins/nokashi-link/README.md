@@ -32,12 +32,27 @@ Audio passes through untouched. Nothing is uploaded: the analysis runs in the pa
 - The session name is read from the DAW's window title: Pro Tools, Logic, GarageBand, Ableton, FL Studio, Cubase, Nuendo,
   Studio One, REAPER, Bitwig, Reason, Cakewalk, Digital Performer, Luna, Waveform, Mixbus, Ardour, Audition, Samplitude.
 
+## NOKASHI EQ, Comp, Space and Echo (fx/)
+
+The NOKASHI DAW's own effects as free plugins, built by the same CMake project (`-DNK_FX=OFF` skips them):
+
+| Plugin | What it is | Port of |
+|---|---|---|
+| NOKASHI EQ | low cut · low shelf · low-mid bell · mid bell · high shelf · high cut, live curve with numbered points | the DAW channel EQ (Web Audio biquad formulas) |
+| NOKASHI Comp | soft-knee feed-forward compressor, transfer curve, GR meter, parallel mix, sidechain HPF | `nk-comp` in public/worklets/nokashi-dsp.js |
+| NOKASHI Space | generated-impulse reverb: Room, Chamber, Plate, Hall, Airy, Cosmic (mode loads its preset) | src/intelligence/daw/reverb.ts |
+| NOKASHI Echo | stereo delay: tempo sync from the DAW (1/1…1/32, dotted, triplet), ping-pong, filters + warmth in the loop, modulation, width | buildDelay/applyDelay in src/intelligence/daw/graph.ts |
+
+One source (`fx/Source/FxProcessor.*`, `FxEditor.*`, `FxDsp.h`), `NK_FX_KIND` picks the plugin. Mono or stereo, zero latency,
+state saved with the session, double-click a knob to reset it. Tested in the cloud on Linux (VST3): EQ gains, compressor
+gain reduction, reverb decay, echo times/feedback and ping-pong all measured as expected.
+
 ## Installers for users (free download on /projects/plugins)
 
 | | |
 |---|---|
 | Windows | `build-installer-windows.bat` (one click, uses free Inno Setup) → `dist\NOKASHI-Link-Windows.exe`, also copied to `public\downloads\` so the website serves it after a push. Script: `installer/windows/NokashiLink.iss` |
-| macOS | `installer/mac/build-pkg.sh <artefacts/Release> <version>` → `NOKASHI-Link-macOS.pkg` (needs a Mac, or use GitHub Actions) |
+| macOS | `installer/mac/build-pkg.sh <cmake build folder> <version>` → `NOKASHI-Plugins-macOS.pkg` (needs a Mac, or use GitHub Actions) |
 | Both, automatically | GitHub Actions workflow `.github/workflows/nokashi-link.yml` on free Windows + macOS runners: Actions → Run workflow, or push a tag `link-v1.0` to publish a Release |
 
 The installers put each format in the standard folder (VST3 / CLAP / AAX on Windows; AU / VST3 / CLAP / AAX on macOS),

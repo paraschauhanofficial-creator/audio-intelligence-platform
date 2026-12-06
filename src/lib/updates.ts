@@ -12,6 +12,21 @@ export type Release = { id: string; date: string; title: string; entries: Update
 
 export const RELEASES: Release[] = [
   {
+    id: "2026-12-07", date: "7 December 2026",
+    title: "Free plugins: NOKASHI EQ, Comp, Space and Echo",
+    entries: [
+      {
+        title: "The DAW's effects, now in your own DAW", kind: "new",
+        points: [
+          "NOKASHI EQ (graphical EQ), NOKASHI Comp (compressor), NOKASHI Space (six reverbs from Room to Cosmic) and NOKASHI Echo (tempo-synced delay) — free, same sound as the NOKASHI DAW.",
+          "One installer for Windows or macOS puts them, with NOKASHI Link, into Pro Tools, Logic, Ableton, FL Studio, Cubase, Studio One, REAPER, Bitwig and more — tick the ones you want.",
+          "Each plugin window shows what it's doing: the EQ curve, the compressor's curve and gain reduction, the reverb tail and the echo repeats.",
+        ],
+        link: { label: "Open Plugins", href: "/projects/plugins" },
+      },
+    ],
+  },
+  {
     id: "2026-12-06", date: "6 December 2026",
     title: "Studio Session, your bills, Plugins and NOKASHI Link for every DAW",
     entries: [

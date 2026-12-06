@@ -1,10 +1,10 @@
-# NOKASHI Link — builds the Windows installer (.exe) and the macOS installer (.pkg) on GitHub's free runners.
+# NOKASHI Plugins (Link, EQ, Comp, Space, Echo) — builds the Windows installer (.exe) and the macOS installer (.pkg) on GitHub's free runners.
 #
 # Run it: Actions → "NOKASHI Link installers" → Run workflow   (installers appear as downloadable artifacts)
 #   or push a tag:  git tag link-v1.0 && git push origin link-v1.0   (also publishes a GitHub Release)
 #
 # The website's download buttons use the latest release:
-#   …/releases/latest/download/NOKASHI-Link-Windows.exe   and   …/NOKASHI-Link-macOS.pkg
+#   …/releases/latest/download/NOKASHI-Plugins-Windows.exe   and   …/NOKASHI-Plugins-macOS.pkg
 # If this repository is private, visitors can't download from it: create a PUBLIC repo for releases
 # (e.g. nokashi-plugins), set the repository variable RELEASES_REPO=owner/nokashi-plugins and the secret
 # RELEASES_TOKEN (a token with "contents: write" on that repo). Vercel env NOKASHI_RELEASES_REPO = the same.
@@ -13,7 +13,7 @@
 #   AAX_SDK_URL                    direct link to your Avid AAX SDK zip → adds the Pro Tools (AAX) format
 #   MAC_APP_IDENTITY, MAC_INSTALLER_IDENTITY, MAC_CERTS_P12 (base64), MAC_CERTS_PASSWORD   Apple Developer ID signing
 #   NOTARY_APPLE_ID, NOTARY_PASSWORD, NOTARY_TEAM_ID                                       notarisation
-name: NOKASHI Link installers
+name: NOKASHI Plugins installers
 
 on:
   workflow_dispatch:
@@ -61,9 +61,9 @@ jobs:
         run: |
           Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe"
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress; $env:PATH += ";C:\Program Files (x86)\Inno Setup 6" }
-          iscc "/DAppVersion=$env:VER" "/DArt=$pwd\build\NokashiLink_artefacts\Release" "/DOutDir=$pwd\dist" "/DWebView2=$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe" "$env:SRC\installer\windows\NokashiLink.iss"
+          iscc "/DAppVersion=$env:VER" "/DBuild=$pwd\build" "/DOutDir=$pwd\dist" "/DWebView2=$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe" "$env:SRC\installer\windows\NokashiLink.iss"
       - uses: actions/upload-artifact@v4
-        with: { name: NOKASHI-Link-Windows, path: dist/NOKASHI-Link-Windows.exe }
+        with: { name: NOKASHI-Plugins-Windows, path: dist/NOKASHI-Plugins-Windows.exe }
 
   macos:
     runs-on: macos-14
@@ -102,9 +102,9 @@ jobs:
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
           NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-        run: bash "$SRC/installer/mac/build-pkg.sh" "build/NokashiLink_artefacts/Release" "$VER" "$PWD/dist"
+        run: bash "$SRC/installer/mac/build-pkg.sh" "build" "$VER" "$PWD/dist"
       - uses: actions/upload-artifact@v4
-        with: { name: NOKASHI-Link-macOS, path: dist/NOKASHI-Link-macOS.pkg }
+        with: { name: NOKASHI-Plugins-macOS, path: dist/NOKASHI-Plugins-macOS.pkg }
 
   release:
     if: startsWith(github.ref, 'refs/tags/link-v')
@@ -118,8 +118,8 @@ jobs:
           repository: ${{ vars.RELEASES_REPO || github.repository }}
           token: ${{ secrets.RELEASES_TOKEN || github.token }}
           tag_name: ${{ github.ref_name }}
-          name: NOKASHI Link ${{ github.ref_name }}
+          name: NOKASHI Plugins ${{ github.ref_name }}
           make_latest: true
           files: |
-            out/NOKASHI-Link-Windows.exe
-            out/NOKASHI-Link-macOS.pkg
+            out/NOKASHI-Plugins-Windows.exe
+            out/NOKASHI-Plugins-macOS.pkg
