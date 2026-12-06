@@ -63,7 +63,7 @@ function Inner() {
             <h1 className="text-3xl font-extrabold tracking-tight mt-1">Studio Session Admin</h1>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>Every booked track, stage and file — mark a stage done and the artist is notified.</p>
           </div>
-          <div className="ml-auto"><SessionsTabs on="admin" /></div>
+          <div className="ml-auto max-w-full min-w-0"><SessionsTabs on="admin" /></div>
         </div>
 
         {err && <p className="mt-6 text-sm" style={{ color: "#EF4444" }}>{err}</p>}

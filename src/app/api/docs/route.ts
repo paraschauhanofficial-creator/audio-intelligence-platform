@@ -12,7 +12,7 @@ import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
 import { docTotal, normalize, normalizeDefaults, KIND_LABEL, CATEGORY_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
-import { istToday } from "@/lib/ledger";
+import { fyOf, istToday } from "@/lib/ledger";
 
 type Db = ReturnType<typeof adminClient>;
 const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
@@ -22,8 +22,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const setupError = (e: unknown) => /studio_doc|relation .* does not exist|schema cache|Could not find the table/i.test(String((e as Error)?.message ?? e));
 const isAdmin = async (db: Db, id: string) => (await db.from("profiles").select("role").eq("id", id).maybeSingle()).data?.role === "admin";
 
+/** One running sequence per kind and financial year (April–March), shared by every category —
+ *  Studio Session, platform subscription and other invoices all follow on: NOK-INV-2026-27-001, -002, -003…
+ *  Numbers are only given when a document is issued, so deleted drafts never leave gaps. */
 async function nextNumber(db: Db, kind: DocKind) {
-  const prefix = `NOK-${kind === "invoice" ? "INV" : "AG"}-${new Date().getFullYear()}-`;
+  const fy = fyOf(istToday());
+  const prefix = `NOK-${kind === "invoice" ? "INV" : "AG"}-${fy}-${String((fy + 1) % 100).padStart(2, "0")}-`;
   const { data } = await db.from("studio_documents").select("number").eq("kind", kind).like("number", `${prefix}%`).limit(5000);
   const max = (data ?? []).reduce((m: number, r: { number: string | null }) => Math.max(m, parseInt(String(r.number ?? "").slice(prefix.length), 10) || 0), 0);
   return prefix + String(max + 1).padStart(3, "0");
@@ -64,6 +68,15 @@ export async function GET(req: Request) {
       if (!admin) { void logAdminProbe(req, "/api/docs?scope=defaults"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
       const { data } = await db.from("studio_doc_settings").select("data").eq("id", "default").maybeSingle();
       return NextResponse.json({ defaults: normalizeDefaults(data?.data) });
+    }
+    // admin → Ledger → Invoice register: every invoice given a number (issued, paid, void) in a financial year
+    if (q.get("scope") === "register") {
+      if (!admin) { void logAdminProbe(req, "/api/docs?scope=register"); return NextResponse.json({ error: "Admins only" }, { status: 403 }); }
+      const fy = Number(q.get("fy")) || fyOf(istToday());
+      const { data, error } = await db.from("studio_documents").select(COLS).eq("kind", "invoice").neq("status", "draft").order("issued_at", { ascending: false }).limit(10000);
+      if (error) throw new Error(error.message);
+      const inYear = ((data ?? []) as StudioDoc[]).filter(d => d.number && fyOf(new Date(Date.parse(d.issued_at ?? d.created_at) + 5.5 * 3600_000).toISOString().slice(0, 10)) === fy);
+      return NextResponse.json({ fy, invoices: inYear.map(clean) });
     }
     const id = q.get("id");
     if (id) {
@@ -135,7 +148,11 @@ export async function POST(req: Request) {
     const doc = cur as StudioDoc | null;
     if (!doc) return fail("Not found", 404);
     const set = async (patch: Record<string, unknown>) => {
-      const { data: d, error } = await db.from("studio_documents").update({ ...patch, updated_at: now }).eq("id", id).select(COLS).single();
+      let { data: d, error } = await db.from("studio_documents").update({ ...patch, updated_at: now }).eq("id", id).select(COLS).single();
+      // two documents issued at the same moment can pick the same number: take the next free one (unique index)
+      for (let tries = 0; error && /duplicate|unique/i.test(error.message) && !doc.number && "number" in patch && tries < 6; tries++) {
+        ({ data: d, error } = await db.from("studio_documents").update({ ...patch, number: await nextNumber(db, doc.kind), updated_at: now }).eq("id", id).select(COLS).single());
+      }
       if (error) throw new Error(error.message);
       await syncLedger(db, d as StudioDoc);
       return NextResponse.json({ ok: true, doc: clean(d as StudioDoc) });

@@ -7,6 +7,25 @@
 //   • Year end: an Excel workbook (built here, no library) and a printable PDF ledger book.
 
 import { makeZip } from "@/lib/zip";
+import { CATEGORY_LABEL, invoiceTotals, type StudioDoc } from "@/lib/studioDocs";
+
+/** Invoice register: every numbered invoice of the year with where it stands (paid / pending / void). */
+export function registerRows(invoices: StudioDoc[]) {
+  return [...invoices].sort((a, b) => String(a.number).localeCompare(String(b.number), "en", { numeric: true })).map(d => {
+    const t = invoiceTotals(d.data);
+    const due = d.status === "issued" ? Math.max(0, t.balance) : 0;
+    return {
+      id: d.id, number: d.number ?? "", date: (d.issued_at ?? d.created_at).slice(0, 10), client: d.data.client.name,
+      for: CATEGORY_LABEL[d.data.category] ?? "Studio Session", what: d.data.items.map(i => i.desc).filter(Boolean)[0] ?? d.data.pkg.name,
+      amount: Number(d.total), status: d.status === "paid" ? "Paid" : d.status === "void" ? "Void" : "Pending", due, paidOn: d.paid_at ? d.paid_at.slice(0, 10) : "",
+    };
+  });
+}
+export function registerTotals(rows: ReturnType<typeof registerRows>) {
+  const live = rows.filter(r => r.status !== "Void");
+  return { billed: live.reduce((n, r) => n + r.amount, 0), received: live.filter(r => r.status === "Paid").reduce((n, r) => n + r.amount, 0),
+    pending: live.reduce((n, r) => n + r.due, 0), count: rows.length, pendingCount: rows.filter(r => r.status === "Pending").length, voidCount: rows.length - live.length };
+}
 
 export type LedgerType = "income" | "expense";
 export type LedgerEntry = {
@@ -82,7 +101,7 @@ export function buildXlsx(sheets: { name: string; rows: Cell[][]; widths: number
 }
 
 /** the year-end workbook: Ledger (every entry with a running balance), Monthly, By category */
-export function ledgerWorkbook(entries: LedgerEntry[], y: number, studio = "Nokashi Studios") {
+export function ledgerWorkbook(entries: LedgerEntry[], y: number, invoices: StudioDoc[] = [], studio = "Nokashi Studios") {
   const sorted = [...entries].sort((a, b) => a.entry_date.localeCompare(b.entry_date) || a.created_at.localeCompare(b.created_at));
   let bal = 0;
   const ledger: Cell[][] = [["Date", "Type", "Category", "Party", "Description", "Invoice", "Method", "Reference", "Income (₹)", "Expense (₹)", "Balance (₹)", "Notes"]];
@@ -94,11 +113,16 @@ export function ledgerWorkbook(entries: LedgerEntry[], y: number, studio = "Noka
   ledger.push([], ["", "", "", "", `Totals · ${fyLabel(y)}`, "", "", "", s.income, s.expense, s.net, ""]);
   const monthly: Cell[][] = [["Month", "Income (₹)", "Expense (₹)", "Net (₹)", "Entries"], ...s.months.map(m => [m.label, m.income, m.expense, m.net, m.count] as Cell[]), [], ["Total", s.income, s.expense, s.net, entries.length]];
   const cats: Cell[][] = [["Type", "Category", "Amount (₹)"], ...s.incomeByCat.map(c => ["Income", c.category, c.amount] as Cell[]), ...s.expenseByCat.map(c => ["Expense", c.category, c.amount] as Cell[]), [], ["", "Net for the year", s.net]];
+  const reg = registerRows(invoices), rt = registerTotals(reg);
+  const register: Cell[][] = [["Invoice no.", "Date", "Client", "For", "Description", "Amount (₹)", "Status", "Paid on", "Pending (₹)"],
+    ...reg.map(r => [r.number, r.date, r.client, r.for, r.what, r.amount, r.status, r.paidOn, r.due || null] as Cell[]),
+    [], ["", "", "", "", `Billed (excl. void) · ${fyLabel(y)}`, rt.billed, `Received ${rt.received}`, "", rt.pending]];
   const about: Cell[][] = [["Ledger book"], [studio], [fyLabel(y)], [`1 April ${y} – 31 March ${y + 1}`], [`Generated ${new Date().toLocaleString("en-IN")}`], ["Amounts in Indian rupees, GST not split out."]];
   return buildXlsx([
     { name: "Ledger", rows: ledger, widths: [12, 9, 26, 24, 42, 18, 14, 18, 14, 14, 14, 30], money: [8, 9, 10] },
     { name: "Monthly", rows: monthly, widths: [14, 16, 16, 16, 9], money: [1, 2, 3] },
     { name: "By category", rows: cats, widths: [10, 34, 16], money: [2] },
+    { name: "Invoices", rows: register, widths: [22, 12, 24, 22, 42, 14, 10, 12, 14], money: [5, 8] },
     { name: "About", rows: about, widths: [60], money: [] },
   ]);
 }

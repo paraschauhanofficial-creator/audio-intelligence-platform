@@ -4,7 +4,7 @@ import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, type LucideIcon } from "lucide-react";
+import { User, Sparkles, LogOut, ChevronDown, Shield, Bell, Sun, Moon, X, Trash2, HelpCircle, Rocket, BookOpen, Keyboard, LifeBuoy, Megaphone, Home, SlidersHorizontal, AudioWaveform, Stethoscope, MicVocal, Piano, SlidersVertical, FolderOpen, Lock, Crown, Menu, TrendingUp, Headphones, ClipboardCheck, Contact, ReceiptText, type LucideIcon } from "lucide-react";
 import PublishTicker from "@/components/grow/PublishTicker";
 import { notifyLoginSummary } from "@/lib/usageTracking";
 import OnlineButton from "@/components/admin/OnlineButton";
@@ -238,6 +238,11 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
     ] },
   ];
   const isActive = (it: MenuItem) => it.match ? it.match(pathname ?? "") : pathname === it.href || (it.href !== "/projects" && (pathname ?? "").startsWith(it.href + "/"));
+  // Profile tabs: when the profile page is already open, switching only the ?tab wouldn't re-render it — tell it directly
+  const openProfileTab = (tab: "billing" | "journey" | "overview") => {
+    if ((pathname ?? "") === "/projects/profile") window.dispatchEvent(new CustomEvent("nokashi:profile-tab", { detail: tab }));
+    else router.push(`/projects/profile${tab === "overview" ? "" : `?tab=${tab}`}`);
+  };
   const go = (it: MenuItem) => { setMenuOpen(false); router.push(it.locked ? "/projects/upgrade" : it.href); };
 
   const helpItems = [
@@ -408,6 +413,16 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
                   onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
                   <User size={15} style={{ color: "var(--text-muted)" }} />
                   Profile
+                </button>
+
+                {/* everyone: their plan, invoices, agreements and what's due (Profile → Billing tab) */}
+                <button onClick={() => { setDropdownOpen(false); openProfileTab("billing"); }}
+                  className="w-full flex items-center gap-3 px-4 py-3 text-sm transition-colors"
+                  style={{ color: "var(--text)" }}
+                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "rgba(128,128,128,0.1)"}
+                  onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}>
+                  <ReceiptText size={15} style={{ color: "var(--text-muted)" }} />
+                  Billing &amp; subscription
                 </button>
 
                 <button onClick={() => { setDropdownOpen(false); router.push("/projects/upgrade"); }}

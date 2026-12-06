@@ -6,8 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, FileDown, Loader2 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { api } from "@/lib/music/client";
-import { inr } from "@/lib/studioDocs";
-import { fyLabel, summarize, type LedgerEntry } from "@/lib/ledger";
+import { inr, type StudioDoc } from "@/lib/studioDocs";
+import { fyLabel, registerRows, registerTotals, summarize, type LedgerEntry } from "@/lib/ledger";
 
 const INK = "#111827", MUTED = "#4b5563", LINE = "#e5e7eb", ACC = "#b45309";
 const css = `
@@ -37,8 +37,12 @@ function Inner() {
   const params = useSearchParams(), router = useRouter();
   const fy = Number(params.get("fy")) || undefined;
   const [d, setD] = useState<{ fy: number; entries: LedgerEntry[] } | null>(null), [err, setErr] = useState("");
+  const [invoices, setInvoices] = useState<StudioDoc[]>([]);
   useEffect(() => {
-    api<{ fy: number; entries: LedgerEntry[] }>(`/api/ledger${fy ? `?fy=${fy}` : ""}`).then(setD)
+    api<{ fy: number; entries: LedgerEntry[] }>(`/api/ledger${fy ? `?fy=${fy}` : ""}`).then(r => {
+      setD(r);
+      api<{ invoices?: StudioDoc[] }>(`/api/docs?scope=register&fy=${r.fy}`).then(x => setInvoices(x.invoices ?? [])).catch(() => setInvoices([]));
+    })
       .catch(e => { if (/admins only/i.test((e as Error).message)) router.replace("/projects"); else setErr((e as Error).message); });
   }, [fy, router]);
   useEffect(() => {
@@ -53,8 +57,9 @@ function Inner() {
     const sorted = [...d.entries].sort((a, b) => a.entry_date.localeCompare(b.entry_date) || a.created_at.localeCompare(b.created_at));
     let bal = 0;
     const journal = sorted.map(e => { bal += e.type === "income" ? Number(e.amount) : -Number(e.amount); return { e, bal }; });
-    return { s, journal };
-  }, [d]);
+    const reg = registerRows(invoices);
+    return { s, journal, reg, rt: registerTotals(reg) };
+  }, [d, invoices]);
   const day = (x: string) => new Date(x).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
   return (
@@ -98,6 +103,14 @@ function Inner() {
                 {book.s.expenseByCat.map(c => <tr key={"e" + c.category}><td>Expense</td><td>{c.category}</td><td className="n">{inr(c.amount)}</td></tr>)}
                 {!book.s.incomeByCat.length && !book.s.expenseByCat.length && <tr><td colSpan={3} style={{ color: MUTED }}>No entries</td></tr>}
               </tbody></table>
+
+            <h2>Invoice register</h2>
+            <table><thead><tr><th>Invoice no.</th><th>Date</th><th>Client</th><th>For</th><th className="n">Amount</th><th>Status</th></tr></thead>
+              <tbody>
+                {book.reg.length === 0 && <tr><td colSpan={6} style={{ color: MUTED }}>No invoices issued in this year.</td></tr>}
+                {book.reg.map(r => <tr key={r.id}><td style={{ whiteSpace: "nowrap" }}>{r.number}</td><td style={{ whiteSpace: "nowrap" }}>{day(r.date)}</td><td>{r.client}</td><td>{r.for}</td><td className="n" style={{ textDecoration: r.status === "Void" ? "line-through" : "none" }}>{inr(r.amount)}</td><td>{r.status === "Pending" ? `Pending ${inr(r.due)}` : r.status === "Paid" ? `Paid ${r.paidOn ? day(r.paidOn) : ""}` : "Void"}</td></tr>)}
+              </tbody>
+              <tfoot><tr><td colSpan={4}>Billed {inr(book.rt.billed)} · received {inr(book.rt.received)}</td><td className="n">{inr(book.rt.billed)}</td><td>Pending {inr(book.rt.pending)}</td></tr></tfoot></table>
 
             <h2 className="lg-break">Journal</h2>
             <table><thead><tr><th>Date</th><th>Particulars</th><th>Category</th><th className="n">In</th><th className="n">Out</th><th className="n">Balance</th></tr></thead>

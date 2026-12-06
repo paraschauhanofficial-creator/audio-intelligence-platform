@@ -47,7 +47,7 @@ function Inner() {
             <h1 className="text-3xl font-extrabold tracking-tight mt-1">Archive</h1>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>Sessions backed up to a ZIP and cleared from storage. Unarchive by giving the ZIP — or single files — back.</p>
           </div>
-          <div className="ml-auto"><SessionsTabs on="archive" /></div>
+          <div className="ml-auto max-w-full min-w-0"><SessionsTabs on="archive" /></div>
         </div>
 
         {err && <p className="mt-6 text-sm" style={{ color: "#EF4444" }}>{err}</p>}

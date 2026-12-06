@@ -83,7 +83,13 @@ export default function ProfilePage() {
   const [firstProjectAt, setFirstProjectAt] = useState<string | null>(null);
   // ?tab=journey opens the Studio journey tab directly (shareable, survives refresh)
   const [tab, setTab] = useState<"overview" | "journey" | "billing">("overview");
-  useEffect(() => { const t = new URLSearchParams(window.location.search).get("tab"); if (t === "journey" || t === "billing") setTab(t); }, []);
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab"); if (t === "journey" || t === "billing") setTab(t);
+    // the account menu's "Billing & subscription" while this page is already open
+    const on = (e: Event) => { const k = (e as CustomEvent).detail; if (k === "overview" || k === "journey" || k === "billing") switchTab(k); };
+    window.addEventListener("nokashi:profile-tab", on);
+    return () => window.removeEventListener("nokashi:profile-tab", on);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const switchTab = (k: "overview" | "journey" | "billing") => {
     setTab(k);
     const u = new URL(window.location.href);

@@ -48,7 +48,7 @@ function Inner() {
               {admin ? "Every artist's booked tracks — stages, files and revisions. Open Studio Session Admin to mark stages done." : "Your songs, made in the NOKASHI studio — every stage, file and revision in one place."}
             </p>
           </div>
-          <div className="ml-auto flex flex-col items-end gap-2">
+          <div className="ml-auto flex flex-col items-end gap-2 max-w-full min-w-0">
             {admin && <SessionsTabs on="session" />}
             <button onClick={() => setBooking(true)} className="h-10 px-4 rounded-md text-sm font-bold flex items-center gap-2" style={{ background: NS, color: "var(--ns-ink)" }}><Plus size={16} />Book a new session</button>
             {data?.availability && <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Next free start: <b style={{ color: NS }}>{fmtDay(data.availability.nextFree)}</b> · {SESSION_DAYS}-day delivery</p>}

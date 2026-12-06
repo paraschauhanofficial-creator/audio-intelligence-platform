@@ -8,8 +8,8 @@ import { BookOpen, Plus, Loader2, Search, ArrowDownLeft, ArrowUpRight, Scale, Li
 import Navbar from "@/components/Navbar";
 import { api } from "@/lib/music/client";
 import { saveBlob } from "@/lib/zip";
-import { inr } from "@/lib/studioDocs";
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, METHODS, fyLabel, fyRange, istToday, ledgerWorkbook, summarize, type LedgerEntry, type LedgerType } from "@/lib/ledger";
+import { inr, type StudioDoc } from "@/lib/studioDocs";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, METHODS, fyLabel, fyRange, istToday, ledgerWorkbook, registerRows, registerTotals, summarize, type LedgerEntry, type LedgerType } from "@/lib/ledger";
 
 const AMBER = "#F0A500", IN = "#22C55E", OUT = "#F43F5E";
 type Resp = { fy: number; years: number[]; entries: LedgerEntry[]; setupRequired?: boolean; error?: string };
@@ -24,9 +24,16 @@ function Inner() {
   const [d, setD] = useState<Resp | null>(null), [err, setErr] = useState("");
   const [type, setType] = useState<"all" | LedgerType>("all"), [cat, setCat] = useState(""), [q, setQ] = useState("");
   const [edit, setEdit] = useState<Partial<LedgerEntry> | null>(null);
+  // Invoice register: every numbered invoice of the year (Studio Session, platform subscription, other) — paid, pending or void
+  const [view, setView] = useState<"book" | "register">("book");
+  const [invoices, setInvoices] = useState<StudioDoc[]>([]);
+  const [rStatus, setRStatus] = useState<"all" | "Pending" | "Paid" | "Void">("all");
 
   const load = useCallback((y?: number) => {
-    api<Resp>(`/api/ledger${y ? `?fy=${y}` : ""}`).then(r => { setD(r); setFy(r.fy); setErr(""); })
+    api<Resp>(`/api/ledger${y ? `?fy=${y}` : ""}`).then(r => {
+      setD(r); setFy(r.fy); setErr("");
+      api<{ invoices?: StudioDoc[] }>(`/api/docs?scope=register&fy=${r.fy}`).then(x => setInvoices(x.invoices ?? [])).catch(() => setInvoices([]));
+    })
       .catch(e => { if (/admins only/i.test((e as Error).message)) router.replace("/projects"); else setErr((e as Error).message); });
   }, [router]);
   useEffect(() => { load(); }, [load]);
@@ -41,7 +48,13 @@ function Inner() {
   const cats = [...new Set(entries.map(e => e.category))].sort();
   const peak = Math.max(1, ...sum.months.map(m => Math.max(m.income, m.expense)));
 
-  const excel = () => { if (fy == null) return; saveBlob(ledgerWorkbook(entries, fy), `Nokashi Studios - Ledger ${fyLabel(fy)}.xlsx`); };
+  const excel = () => { if (fy == null) return; saveBlob(ledgerWorkbook(entries, fy, invoices), `Nokashi Studios - Ledger ${fyLabel(fy)}.xlsx`); };
+  const reg = useMemo(() => registerRows(invoices), [invoices]);
+  const rt = useMemo(() => registerTotals(reg), [reg]);
+  const regList = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return [...reg].reverse().filter(r => (rStatus === "all" || r.status === rStatus) && (!t || `${r.number} ${r.client} ${r.what} ${r.for}`.toLowerCase().includes(t)));
+  }, [reg, rStatus, q]);
   const remove = async (e: LedgerEntry) => {
     if (!window.confirm(`Delete this ${e.type} of ${inr(e.amount)}?`)) return;
     try { await api("/api/ledger", { method: "POST", body: JSON.stringify({ action: "delete", id: e.id }) }); load(fy ?? undefined); }
@@ -75,7 +88,15 @@ function Inner() {
         {d?.setupRequired && <div className="mt-6 rounded-xl border p-4 text-sm" style={{ borderColor: "#F0A50066", background: "#F0A50012" }}>Run <b>supabase/ledger.sql</b> once in Supabase → SQL Editor, then reload.</div>}
 
         {d && !d.setupRequired && fy != null && <>
-          <p className="text-[12px] mt-4" style={{ color: "var(--text-muted)" }}>{fyLabel(fy)} · {new Date(fyRange(fy).from).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} – {new Date(fyRange(fy).to).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>
+          <div role="tablist" aria-label="Ledger views" className="inline-flex rounded-xl border p-1 gap-1 mt-5" style={{ borderColor: "var(--border)", background: "var(--surface)" }}>
+            {([["book", "Account book", entries.length], ["register", "Invoice register", reg.length]] as const).map(([k, l, n]) => (
+              <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className="h-9 px-3.5 rounded-lg text-[13px] font-semibold flex items-center gap-1.5"
+                style={view === k ? { background: `${AMBER}22`, color: AMBER } : { color: "var(--text-muted)" }}>{l}<span className="text-[11px] opacity-70">{n}</span>{k === "register" && rt.pendingCount > 0 && <span className="text-[10px] font-bold px-1.5 rounded-full" style={{ background: AMBER, color: "#1a1200" }}>{rt.pendingCount} pending</span>}</button>
+            ))}
+          </div>
+          <p className="text-[12px] mt-3" style={{ color: "var(--text-muted)" }}>{fyLabel(fy)} · {new Date(fyRange(fy).from).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} – {new Date(fyRange(fy).to).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</p>
+          {view === "register" && <Register rows={regList} totals={rt} status={rStatus} setStatus={setRStatus} q={q} setQ={setQ} />}
+          {view === "book" && <>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
             {[{ l: "Income", v: inr(sum.income), I: ArrowDownLeft, c: IN }, { l: "Expenses", v: inr(sum.expense), I: ArrowUpRight, c: OUT }, { l: sum.net >= 0 ? "Net profit" : "Net loss", v: inr(Math.abs(sum.net)), I: Scale, c: sum.net >= 0 ? AMBER : OUT }, { l: "Entries", v: String(entries.length), I: ListOrdered, c: "#9ab3ae" }].map(k => (
               <div key={k.l} className="rounded-2xl border p-3 sm:p-4 flex items-center gap-2.5 sm:gap-3 min-w-0" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
@@ -155,6 +176,7 @@ function Inner() {
               ))}
             </div>
           </section>
+          </>}
         </>}
       </main>
       {edit && <EntryDialog e={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(fy ?? undefined); }} />}
@@ -205,5 +227,48 @@ function EntryDialog({ e: start, onClose, onSaved }: { e: Partial<LedgerEntry>; 
         </div>
       </div>
     </div>
+  );
+}
+
+type RegRow = ReturnType<typeof registerRows>[number];
+function Register({ rows, totals, status, setStatus, q, setQ }: { rows: RegRow[]; totals: ReturnType<typeof registerTotals>; status: "all" | "Pending" | "Paid" | "Void"; setStatus: (s: "all" | "Pending" | "Paid" | "Void") => void; q: string; setQ: (s: string) => void }) {
+  const tone = (s: string) => s === "Paid" ? IN : s === "Pending" ? AMBER : "#9ab3ae";
+  return (
+    <>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
+        {[{ l: "Billed (excl. void)", v: inr(totals.billed), c: "#00B7FF" }, { l: "Received", v: inr(totals.received), c: IN }, { l: `Pending · ${totals.pendingCount} bill${totals.pendingCount === 1 ? "" : "s"}`, v: inr(totals.pending), c: AMBER }, { l: "Invoices numbered", v: String(totals.count), c: "#9ab3ae" }].map(k => (
+          <div key={k.l} className="rounded-2xl border p-3 sm:p-4 min-w-0" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+            <p className="text-[17px] sm:text-2xl font-extrabold leading-none whitespace-nowrap" style={{ color: k.c }}>{k.v}</p><p className="text-[11px] mt-1.5" style={{ color: "var(--text-muted)" }}>{k.l}</p>
+          </div>
+        ))}
+      </div>
+      <p className="text-[11.5px] mt-3" style={{ color: "var(--text-muted)" }}>One running number for every invoice — Studio Session, platform subscription or other — in issue order. Paid bills are in the account book as income; pending ones are money still owed.</p>
+      <section className="rounded-2xl border mt-3" style={{ background: "var(--surface)", borderColor: "var(--border)" }} aria-label="Invoice register">
+        <div className="flex flex-wrap gap-2 p-3 sm:p-4 border-b" style={{ borderColor: "var(--border)" }}>
+          <div className="inline-flex rounded-lg border p-1 gap-1 overflow-x-auto max-w-full" style={{ borderColor: "var(--border)" }}>
+            {(["all", "Pending", "Paid", "Void"] as const).map(k => <button key={k} onClick={() => setStatus(k)} className="h-8 px-3 rounded-md text-[12px] font-semibold capitalize whitespace-nowrap" style={status === k ? { background: `${AMBER}22`, color: AMBER } : { color: "var(--text-muted)" }}>{k}</button>)}
+          </div>
+          <div className="flex-1 min-w-[180px] h-10 rounded-lg border flex items-center gap-2 px-3" style={{ borderColor: "var(--border)", background: "var(--background)" }}>
+            <Search size={15} style={{ color: "var(--text-muted)" }} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search number, client…" className="flex-1 bg-transparent outline-none text-sm min-w-0" />
+          </div>
+        </div>
+        {rows.length === 0 && <p className="p-8 text-center text-sm" style={{ color: "var(--text-muted)" }}>No invoices here. Invoices get their number when you issue them from Clients.</p>}
+        <div className="divide-y" style={{ borderColor: "var(--border)" }}>
+          {rows.map(r => (
+            <a key={r.id} href={`/projects/docs/${r.id}`} className="px-3 sm:px-4 py-3 flex items-center gap-3 hover:bg-[color:var(--background)]" style={{ borderColor: "var(--border)" }}>
+              <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0" style={{ background: `${tone(r.status)}1f`, color: tone(r.status) }}><ReceiptText size={16} /></span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-semibold truncate"><span className="font-mono">{r.number}</span> <span className="font-normal" style={{ color: "var(--text-muted)" }}>· {r.client}</span></p>
+                <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>{new Date(r.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })} · {r.for} · {r.what}</p>
+              </div>
+              <div className="text-right shrink-0">
+                <p className="text-[14px] font-bold" style={{ textDecoration: r.status === "Void" ? "line-through" : "none" }}>{inr(r.amount)}</p>
+                <p className="text-[11px] font-bold" style={{ color: tone(r.status) }}>{r.status === "Pending" ? `Pending ${inr(r.due)}` : r.status === "Paid" ? `Paid${r.paidOn ? ` · ${new Date(r.paidOn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}` : "Void"}</p>
+              </div>
+            </a>
+          ))}
+        </div>
+      </section>
+    </>
   );
 }
