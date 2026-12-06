@@ -1,5 +1,6 @@
 "use client";
 
+import { clearUserData } from "@/lib/userScope";
 import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
@@ -183,6 +184,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const handleLogout = async () => {
     navMemo = null; notifMemo = null;
     await supabase.auth.signOut();
+    clearUserData();   // the next person on this browser starts fresh
     router.push("/");
   };
 

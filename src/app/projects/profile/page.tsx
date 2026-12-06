@@ -1,5 +1,6 @@
 "use client";
 
+import { clearUserData } from "@/lib/userScope";
 import { useArtistAvatar } from "@/lib/artistAvatar";
 import { useEffect, useState } from "react";
 import { useCssParallax } from "@/lib/parallax";
@@ -205,6 +206,7 @@ export default function ProfilePage() {
     }
     // Account is gone — clear the local session and leave
     await supabase.auth.signOut();
+    clearUserData();
     window.location.href = "/";
   };
 
