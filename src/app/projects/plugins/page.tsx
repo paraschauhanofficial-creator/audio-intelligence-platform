@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Plug, Download, Apple, Monitor, CheckCircle2, ArrowRight, Cable, Sparkles, ShieldCheck, Info, X } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import VersionTag from "@/components/VersionTag";
+import LinkMock from "@/components/plugins/LinkMock";
 import { supabase } from "@/lib/supabase";
 import { PLUGINS, OS_LABEL, OS_NOTE, type Plugin, type PluginOS } from "@/lib/plugins";
 import type { EngineId } from "@/lib/versions";
@@ -115,11 +116,8 @@ function PluginCard({ p, os }: { p: Plugin; os: PluginOS | null }) {
               <p className="text-[13px] font-semibold mt-0.5" style={{ color: p.color }}>{p.tagline}</p>
             </div>
           </div>
-          <p className="text-[14px] leading-relaxed mt-4" style={{ color: "var(--text-muted)" }}>{p.description}</p>
-
-          <ul className="mt-4 grid sm:grid-cols-2 gap-x-4 gap-y-1.5">
-            {p.features.map(f => <li key={f} className="flex items-center gap-2 text-[13px]"><CheckCircle2 size={14} style={{ color: p.color }} className="shrink-0" />{f}</li>)}
-          </ul>
+          {/* how it looks in the DAW */}
+          <div className="mt-5">{p.id === "link" ? <LinkMock /> : null}</div>
 
           <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] mt-5" style={{ color: "var(--text-muted)" }}>Works in</p>
           <div className="flex flex-wrap gap-1.5 mt-2">

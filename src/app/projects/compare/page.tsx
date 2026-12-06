@@ -158,12 +158,14 @@ export default function ComparePage() {
   const [genre, setGenre] = useState("other");
   const [fixTab, setFixTab] = useState<"reference" | "standards">("standards");
   const [mode, setMode] = useState<"files" | "live">("files");
+  const [pluginWin, setPluginWin] = useState(false);   // inside the NOKASHI Link plugin window: industry standards only
 
   useEffect(() => {
     try { const raw = localStorage.getItem(STORE); if (raw) setSaved(JSON.parse(raw)); } catch { /* ignore */ } // eslint-disable-line react-hooks/set-state-in-effect
     try { const g = localStorage.getItem(GENRE_STORE); if (g) setGenre(g); } catch { /* ignore */ }
     try { if (localStorage.getItem(MODE_STORE) === "live") setMode("live"); } catch { /* ignore */ }
     // opened from the NOKASHI Link plugin window (or ?link=1): straight to live mode
+    if (inPlugin()) setPluginWin(true);
     if (inPlugin() || (new URLSearchParams(window.location.search).has("link") || new URLSearchParams(window.location.search).has("live"))) setMode("live");
   }, []);
   const persist = (s: Saved | null) => {
@@ -272,7 +274,7 @@ export default function ComparePage() {
         </div>
 
         {isLive ? (
-          <LivePanel genre={genre} onGenre={pickGenre} reference={ref ?? null} onAddVersion={addLiveVersion} />
+          <LivePanel genre={genre} onGenre={pickGenre} reference={pluginWin ? null : (ref ?? null)} onAddVersion={addLiveVersion} />
         ) : (<>
         {/* Inputs */}
         <section className="grid md:grid-cols-2 gap-3 md:gap-4 mb-4">
