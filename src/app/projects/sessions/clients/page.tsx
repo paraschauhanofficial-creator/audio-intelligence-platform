@@ -5,7 +5,7 @@
 // the same track list the artist sees on their own profile (Profile → Studio journey).
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Loader2, Search, Users, Disc3, Clock3, Wallet, Mail, CalendarDays, Activity, Music2, ChevronRight, Monitor, FileSignature, ReceiptText, FileDown, Pencil, Send, BadgeIndianRupee, Ban, Trash2 } from "lucide-react";
+import { ArrowLeft, Loader2, Search, Users, Disc3, Clock3, Wallet, Mail, CalendarDays, Activity, Music2, ChevronRight, Monitor, FileSignature, ReceiptText, FileDown, Pencil, Send, BadgeIndianRupee, Ban, Trash2, Plus } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Journey from "@/components/sessions/Journey";
 import { sessionsCss, NS, Pill } from "@/components/sessions/SessionView";
@@ -15,9 +15,28 @@ import { SESSION_COLOR, type Session } from "@/lib/studioSessions";
 import DocEditor from "@/components/docs/DocEditor";
 import { KIND_LABEL, STATUS_LABEL, inr, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 
+/** What actually exists for a client — shown as status chips, never confused with the "+ New" buttons. */
+function DocChips({ docs }: { docs?: Client["docs"] }) {
+  if (!docs) return null;
+  const chips: { t: string; c: string; I: typeof FileSignature }[] = [];
+  const { contracts: k, invoices: v } = docs;
+  if (k.issued) chips.push({ t: k.issued > 1 ? `${k.issued} contracts issued` : "Contract issued", c: "#A3E635", I: FileSignature });
+  if (k.draft) chips.push({ t: k.draft > 1 ? `${k.draft} contract drafts` : "Contract draft", c: "#9ab3ae", I: FileSignature });
+  if (v.due) chips.push({ t: `Invoice due ${inr(v.dueAmount)}`, c: "#F0A500", I: ReceiptText });
+  if (v.paid) chips.push({ t: v.paid > 1 ? `${v.paid} invoices paid` : "Invoice paid", c: "#22C55E", I: ReceiptText });
+  if (v.draft) chips.push({ t: v.draft > 1 ? `${v.draft} invoice drafts` : "Invoice draft", c: "#9ab3ae", I: ReceiptText });
+  if (!chips.length) return <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>No contract or invoice yet</span>;
+  return <>{chips.map(x => (
+    <span key={x.t} className="inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color: x.c, background: `${x.c}1f`, border: `1px solid ${x.c}55` }}>
+      <x.I size={11} />{x.t}
+    </span>
+  ))}</>;
+}
+
 type Client = {
   id: string; name: string; email: string | null; role: string | null; plan: string | null; joined: string | null;
   lastSeen: string | null; projects: number; tracksDone: number; inStudio: number; sessions: number; paymentPending: number; lastTrackAt: string | null;
+  docs?: { contracts: { draft: number; issued: number }; invoices: { draft: number; due: number; paid: number; dueAmount: number } };
 };
 type ClientDetail = {
   profile: { id: string; name: string; email: string | null; role: string | null; plan: string | null; joined: string | null; lastSeen: string | null; device: string | null };
@@ -136,6 +155,7 @@ function Inner() {
                       {c.inStudio > 0 && <Pill color="#F0A500">{c.inStudio} in studio</Pill>}
                     </div>
                     <p className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>{c.email ?? "no email"} · joined {day(c.joined)} · seen {ago(c.lastSeen)}</p>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5"><DocChips docs={c.docs} /></div>
                   </div>
                   <div className="hidden sm:flex items-center gap-5 text-center shrink-0">
                     {[{ v: c.tracksDone, l: "delivered" }, { v: c.sessions, l: "sessions" }, { v: c.projects, l: "projects" }].map(x => (
@@ -146,8 +166,8 @@ function Inner() {
                   <ChevronRight size={17} className="shrink-0" style={{ color: "var(--text-muted)" }} />
                 </button>
                 <div className="flex gap-1.5 px-3.5 pb-3.5 sm:p-0 sm:pr-4 shrink-0">
-                  <button onClick={() => open(c.id, "contract")} className="flex-1 sm:flex-none h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5" style={{ borderColor: "var(--border)" }}><FileSignature size={14} style={{ color: NS }} />Contract</button>
-                  <button onClick={() => open(c.id, "invoice")} className="flex-1 sm:flex-none h-9 px-3 rounded-lg border text-[12px] font-semibold inline-flex items-center justify-center gap-1.5" style={{ borderColor: "var(--border)" }}><ReceiptText size={14} style={{ color: NS }} />Invoice</button>
+                  <button onClick={() => open(c.id, "contract")} title="Make a new contract for this client" className="flex-1 sm:flex-none h-9 px-3 rounded-lg border border-dashed text-[12px] font-semibold inline-flex items-center justify-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Plus size={13} />New contract</button>
+                  <button onClick={() => open(c.id, "invoice")} title="Make a new invoice for this client" className="flex-1 sm:flex-none h-9 px-3 rounded-lg border border-dashed text-[12px] font-semibold inline-flex items-center justify-center gap-1" style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Plus size={13} />New invoice</button>
                 </div>
                 </div>
               );

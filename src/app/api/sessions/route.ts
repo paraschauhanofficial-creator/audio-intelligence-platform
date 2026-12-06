@@ -115,6 +115,8 @@ async function loadMyArchived(db: Db, userId: string): Promise<Session[]> {
 type ClientRow = {
   id: string; name: string; email: string | null; role: string | null; plan: string | null; joined: string | null;
   lastSeen: string | null; projects: number; tracksDone: number; inStudio: number; sessions: number; paymentPending: number; lastTrackAt: string | null;
+  /** what really exists for this client (from studio_documents): counts by kind and status, and what is still owed */
+  docs: { contracts: { draft: number; issued: number }; invoices: { draft: number; due: number; paid: number; dueAmount: number } };
 };
 async function loadClients(db: Db): Promise<ClientRow[]> {
   const [{ data: ps }, { data: ss }, { data: pr }, { data: pres }] = await Promise.all([
@@ -123,6 +125,20 @@ async function loadClients(db: Db): Promise<ClientRow[]> {
     db.from("projects").select("user_id").limit(20000),
     db.from("user_presence").select("user_id, last_seen").limit(2000),
   ]);
+  // documents: the table may not exist yet (studio-docs.sql not run) — then everyone simply has none
+  type D = { user_id: string; kind: string; status: string; total: number | string | null; data: { paid?: number } | null };
+  let docRows: D[] = [];
+  try { const { data, error } = await db.from("studio_documents").select("user_id, kind, status, total, data").neq("status", "void").limit(10000); if (!error) docRows = (data ?? []) as D[]; } catch { /* no table yet */ }
+  const docsOf = (id: string): ClientRow["docs"] => {
+    const mine = docRows.filter(d => d.user_id === id);
+    const inv = mine.filter(d => d.kind === "invoice"), con = mine.filter(d => d.kind === "contract");
+    const due = inv.filter(d => d.status === "issued");
+    return {
+      contracts: { draft: con.filter(d => d.status === "draft").length, issued: con.filter(d => d.status === "issued" || d.status === "paid").length },
+      invoices: { draft: inv.filter(d => d.status === "draft").length, due: due.length, paid: inv.filter(d => d.status === "paid").length,
+        dueAmount: due.reduce((n, d) => n + Math.max(0, Number(d.total ?? 0) - Number(d.data?.paid ?? 0)), 0) },
+    };
+  };
   const seen = new Map((pres ?? []).map((r: { user_id: string; last_seen: string }) => [r.user_id, r.last_seen]));
   const projects = new Map<string, number>();
   for (const r of (pr ?? []) as { user_id: string }[]) projects.set(r.user_id, (projects.get(r.user_id) ?? 0) + 1);
@@ -138,6 +154,7 @@ async function loadClients(db: Db): Promise<ClientRow[]> {
       tracksDone: done.length, inStudio: list.filter(x => x.status === "active").length, sessions: list.length,
       paymentPending: list.filter(x => x.payment === "pending" && x.status !== "cancelled").length,
       lastTrackAt: list.map(x => x.delivered_at ?? x.created_at).sort().reverse()[0] ?? null,
+      docs: docsOf(p.id),
     };
   });
 }
