@@ -54,7 +54,7 @@ function Inner() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 md:px-8 pt-24 pb-16">
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 mr-auto">
-            <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: AMBER }}>Nokashi Studios · admin</p>
+            <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: AMBER }}>FY Accounts · admin</p>
             <h1 className="text-3xl font-extrabold tracking-tight mt-1 flex items-center gap-2"><BookOpen size={26} style={{ color: AMBER }} />Ledger</h1>
             <p className="text-sm mt-1" style={{ color: "var(--text-muted)" }}>Every rupee in and out. Paid invoices come in by themselves — add expenses by hand. Financial year April → March.</p>
           </div>

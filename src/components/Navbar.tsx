@@ -226,8 +226,12 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
         match: p => p === "/projects/sessions" },
       ...(isAdmin ? [{ href: "/projects/sessions/admin", label: "Studio Session Admin", desc: "All bookings, stages, files & availability", Icon: ClipboardCheck, color: "#A3E635" }] : []),
       ...(isAdmin ? [{ href: "/projects/sessions/clients", label: "Clients", desc: "Every client's journey, tracks, contracts & bills", Icon: Contact, color: "#A3E635" }] : []),
-      ...(isAdmin ? [{ href: "/projects/ledger", label: "Ledger", desc: "Income, expenses & the yearly ledger book", Icon: BookOpen, color: "#F0A500" }] : []),
     ] },
+    // admins only: the money side — the ledger fed by paid invoices, plus manual entries
+    ...(isAdmin ? [{ title: "FY Accounts", items: [
+      { href: "/projects/ledger", label: "Ledger", desc: "Income, expenses & the year-end ledger book", Icon: BookOpen, color: "#F0A500",
+        match: (p: string) => p.startsWith("/projects/ledger") },
+    ] }] : []),
     { title: "Grow", items: [
       { href: "/projects/grow", label: "Artist Home", desc: "Your numbers, plan, posting, releases & trends", Icon: TrendingUp, color: "#2DD4BF",
         match: p => p === "/projects/grow" || p.startsWith("/projects/artists") || p === "/projects/trending" || p === "/projects/publish" },
