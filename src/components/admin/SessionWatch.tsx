@@ -23,6 +23,7 @@ export default function SessionWatch() {
   const pathname = usePathname();
   const w = useWatch();
   const lastSent = useRef(0);
+  const lastStatus = useRef<string>(""), lastPath = useRef<string>("");
   const since = useRef<string | null>(null);
   const signals = useRef<string[]>([]);
   const devtoolsSent = useRef(false);
@@ -33,6 +34,9 @@ export default function SessionWatch() {
   useLayoutEffect(() => {
     send.current = async (status = document.visibilityState === "hidden" ? "away" : "active", keepalive = false) => {
       if (busy.current && !keepalive) return;
+      // the page-change beat and the sign-in beat both fire on load — one is enough
+      if (!keepalive && status === lastStatus.current && Date.now() - lastSent.current < 4000 && lastPath.current === window.location.pathname) return;
+      lastStatus.current = status; lastPath.current = window.location.pathname;
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
       if (!token) { if (getWatch().isAdmin) setWatch({ isAdmin: false, online: [], recent: [], events: [] }); return; }

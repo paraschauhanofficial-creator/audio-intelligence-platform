@@ -22,6 +22,12 @@ interface NavbarProps {
   accentColor?: string;
 }
 
+// Every page mounts its own Navbar, so without this each page change re-asked the server for the same
+// profile and notifications (and the login check went over the network each time). Kept in memory
+// for the tab: role/plan for 2 minutes, notifications for 20 seconds.
+let navMemo: { at: number; uid: string; email: string | null; isAdmin: boolean; daw: boolean } | null = null;
+let notifMemo: { at: number; uid: string; rows: NotificationRow[] } | null = null;
+
 export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -72,14 +78,23 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   }, [menuOpen]);
 
   useEffect(() => {
-    supabase.auth.getUser().then(async ({ data }) => {
-      if (data.user?.email) setUserEmail(data.user.email);
-      if (data.user?.id) {
-        const { data: profile } = await supabase
-          .from("profiles").select("role, plan").eq("id", data.user.id).single();
-        if (profile?.role === "admin") setIsAdmin(true);
-        const unrestricted = profile?.role === "admin" || profile?.role === "super_user";
-        if (unrestricted || (profile?.plan ?? "free") !== "free") setDawAllowed(true);
+    // getSession reads the signed-in user locally (no network); the server still checks the token on every API call
+    supabase.auth.getSession().then(async ({ data }) => {
+      const user = data.session?.user;
+      if (user?.email) setUserEmail(user.email);
+      if (user?.id) {
+        if (navMemo && navMemo.uid === user.id && Date.now() - navMemo.at < 120_000) {
+          setIsAdmin(navMemo.isAdmin); setDawAllowed(navMemo.daw);
+        } else {
+          const { data: profile } = await supabase
+            .from("profiles").select("role, plan").eq("id", user.id).single();
+          const admin = profile?.role === "admin";
+          const unrestricted = admin || profile?.role === "super_user";
+          const daw = unrestricted || (profile?.plan ?? "free") !== "free";
+          if (admin) setIsAdmin(true);
+          if (daw) setDawAllowed(true);
+          if (profile) navMemo = { at: Date.now(), uid: user.id, email: user.email ?? null, isAdmin: admin, daw };
+        }
       }
       setPlanLoaded(true);
     });
@@ -97,16 +112,20 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   }, []);
 
   const loadNotifications = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { session } } = await supabase.auth.getSession();
+    const user = session?.user;
     if (!user) return;
+    if (notifMemo && notifMemo.uid === user.id && Date.now() - notifMemo.at < 20_000) { setNotifications(notifMemo.rows); return; }
     const { data, error } = await supabase
       .from("notifications")
       .select("*")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(20);
-    if (!error && data) setNotifications(data as NotificationRow[]);
+    if (!error && data) { setNotifications(data as NotificationRow[]); notifMemo = { at: Date.now(), uid: user.id, rows: data as NotificationRow[] }; }
   };
+  // keep the memory in step with read / delete actions on this page
+  useEffect(() => { if (notifMemo) notifMemo.rows = notifications; }, [notifications]);
 
   const markAsRead = async (id: string) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
@@ -162,6 +181,7 @@ export default function Navbar({ accentColor = "#00B7FF" }: NavbarProps) {
   };
 
   const handleLogout = async () => {
+    navMemo = null; notifMemo = null;
     await supabase.auth.signOut();
     router.push("/");
   };
