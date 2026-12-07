@@ -60,7 +60,14 @@ export const PLUGINS: Plugin[] = [
   },
 ];
 
-/** One installer holds every free NOKASHI plugin; it lets the user pick which to install. */
+/** Every plugin has its own installer (made by plugins/nokashi-link/build-installer-windows.bat → public/downloads). */
+const SLUG: Record<string, string> = { link: "Link", eq: "EQ", comp: "Comp", space: "Space", echo: "Echo" };
+export function installerFile(id: string, os: PluginOS): string | null {
+  const s = SLUG[id];
+  if (!s) return null;
+  return os === "windows" ? `NOKASHI-${s}-Windows.exe` : `NOKASHI-${s}-macOS.pkg`;
+}
+/** Older all-in-one installer, still used as a fallback where a single-plugin one isn't published. */
 export const INSTALLER_FILE: Record<PluginOS, string> = { windows: "NOKASHI-Plugins-Windows.exe", mac: "NOKASHI-Plugins-macOS.pkg" };
 export const OS_LABEL: Record<PluginOS, string> = { windows: "Windows", mac: "macOS" };
 export const OS_NOTE: Record<PluginOS, string> = {
