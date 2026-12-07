@@ -13,7 +13,7 @@ import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
 import { docTotal, normalize, normalizeDefaults, inr, KIND_LABEL, type DocKind, type StudioDoc } from "@/lib/studioDocs";
 import { fyOf, istToday } from "@/lib/ledger";
-import { syncLedger, reconcileInvoices, readPay, paidAtFor, type PayInfo } from "@/lib/invoiceSync";
+import { syncLedger, reconcileInvoices, readPay, paidAtFor, waiveInvoices, unwaiveInvoices, type PayInfo } from "@/lib/invoiceSync";
 
 type Db = ReturnType<typeof adminClient>;
 const COLS = "id, user_id, kind, status, number, title, data, total, issued_at, paid_at, created_at, updated_at";
@@ -166,7 +166,22 @@ export async function POST(req: Request) {
       if (!wasPaid) await notify(db, doc.user_id, "Payment received — thank you", `${doc.number ?? "Your invoice"} (${inr(Number(doc.total))}) is marked paid. The receipt is in Profile → Billing.`);
       return res;
     }
-    if (action === "unpaid") { await syncSessions("pending"); return set({ status: doc.number ? "issued" : "draft", paid_at: null }); }
+    if (action === "unpaid") {
+      await syncSessions("pending");
+      if (normalize(doc.data).waived) {   // undo "No charge": the original amount is due again
+        await unwaiveInvoices(db, [doc as StudioDoc]);
+        const { data: fresh } = await db.from("studio_documents").select(COLS).eq("id", doc.id).single();
+        return NextResponse.json({ ok: true, doc: clean(fresh as StudioDoc) });
+      }
+      return set({ status: doc.number ? "issued" : "draft", paid_at: null });
+    }
+    if (action === "waive") {   // "No charge": the balance is waived, same number, settled at what was received (₹0 if nothing)
+      if (doc.kind !== "invoice" || doc.status !== "issued") return NextResponse.json({ error: "Only an issued invoice can be settled at ₹0" }, { status: 400 });
+      await waiveInvoices(db, [doc as StudioDoc]);
+      for (const sid of (normalize(doc.data).sessionIds ?? []) as string[]) await db.from("studio_sessions").update({ payment: "waived", updated_at: now }).eq("id", sid).eq("user_id", doc.user_id);
+      const { data: fresh } = await db.from("studio_documents").select(COLS).eq("id", doc.id).single();
+      return NextResponse.json({ ok: true, doc: clean(fresh as StudioDoc) });
+    }
     if (action === "void") { if (doc.status === "paid") await syncSessions("pending"); return set({ status: "void", paid_at: null }); }
     if (action === "delete") {
       if (doc.status !== "draft") return fail("Issued documents can't be deleted — void them instead");

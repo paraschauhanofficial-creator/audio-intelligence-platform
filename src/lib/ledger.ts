@@ -18,6 +18,7 @@ export function registerRows(invoices: StudioDoc[]) {
       id: d.id, number: d.number ?? "", date: (d.issued_at ?? d.created_at).slice(0, 10), client: d.data.client.name,
       for: CATEGORY_LABEL[d.data.category] ?? "Studio Session", what: d.data.items.map(i => i.desc).filter(Boolean)[0] ?? d.data.pkg.name,
       amount: Number(d.total), status: d.status === "paid" ? "Paid" : d.status === "void" ? "Void" : "Pending", due, paidOn: d.paid_at ? d.paid_at.slice(0, 10) : "",
+      waived: !!d.data?.waived, waivedAmount: Number(d.data?.waived?.amount) || 0,
     };
   });
 }

@@ -197,12 +197,13 @@ function ClientView({ id, dark, make, pick, onBack }: { id: string; dark: boolea
   useEffect(() => {
     if (d && make && !editor) { setEditor({ kind: make, doc: null, pick: pick ?? undefined }); router.replace(`/projects/sessions/clients?user=${id}`, { scroll: false }); }
   }, [d, make]); // eslint-disable-line react-hooks/exhaustive-deps
-  const act = async (doc: StudioDoc, action: "issue" | "paid" | "unpaid" | "void" | "delete") => {
+  const act = async (doc: StudioDoc, action: "issue" | "paid" | "unpaid" | "void" | "delete" | "waive") => {
+    if (action === "waive" && !window.confirm(`Settle ${doc.number} at ₹0 as No charge? It keeps its number, the balance is waived and its tracks are marked No charge.`)) return;
     if (action === "delete" && !window.confirm(`Delete this draft ${KIND_LABEL[doc.kind].toLowerCase()}?`)) return;
     if (action === "void" && !window.confirm(`Void ${doc.number}? It stays on record, marked VOID.`)) return;
     let extra = {};
     if (action === "paid") { const p = await askPaid(`${doc.number} — payment received`, `${doc.data.client.name} · ${inr(Number(doc.total))}`); if (!p) return; extra = p; }
-    if (action === "unpaid" && !window.confirm(`Undo paid on ${doc.number}? Its tracks go back to payment pending and the income leaves the Ledger.`)) return;
+    if (action === "unpaid" && !window.confirm(doc.data.waived ? `Undo No charge on ${doc.number}? The original amount is due again.` : `Undo paid on ${doc.number}? Its tracks go back to payment pending and the income leaves the Ledger.`)) return;
     setBusy(doc.id + action);
     try { await api("/api/docs", { method: "POST", body: JSON.stringify({ action, id: doc.id, ...extra }) }); await loadDocs(); }
     catch (e) { window.alert((e as Error).message); } finally { setBusy(""); }
@@ -255,7 +256,7 @@ function ClientView({ id, dark, make, pick, onBack }: { id: string; dark: boolea
                 <div className="min-w-0 flex-1">
                   <p className="text-[13px] font-semibold truncate">{doc.number ?? `${KIND_LABEL[doc.kind]} · draft`} <span className="font-normal" style={{ color: "var(--text-muted)" }}>· {doc.data.pkg?.name}</span></p>
                   <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    <span className="font-bold" style={{ color: c }}>{STATUS_LABEL[doc.status]}</span> · {inr(Number(doc.total))} · {day(doc.issued_at ?? doc.created_at)}{doc.data.tracks.length ? ` · ${doc.data.tracks.length} track${doc.data.tracks.length === 1 ? "" : "s"}` : ""}
+                    <span className="font-bold" style={{ color: c }}>{doc.data.waived ? "No charge" : STATUS_LABEL[doc.status]}</span> · {inr(Number(doc.total))} · {day(doc.issued_at ?? doc.created_at)}{doc.data.tracks.length ? ` · ${doc.data.tracks.length} track${doc.data.tracks.length === 1 ? "" : "s"}` : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -263,7 +264,8 @@ function ClientView({ id, dark, make, pick, onBack }: { id: string; dark: boolea
                   <a href={`/projects/docs/${doc.id}`} className={btn} style={{ borderColor: "var(--border)" }}><FileDown size={12} />PDF</a>
                   {doc.status === "draft" && <button disabled={!!busy} onClick={() => act(doc, "issue")} className={btn} style={{ borderColor: NS, color: NS }}>{b("issue") ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}Issue</button>}
                   {doc.kind === "invoice" && doc.status === "issued" && <button disabled={!!busy} onClick={() => act(doc, "paid")} className={btn} style={{ borderColor: "#16a34a", color: "#16a34a" }}>{b("paid") ? <Loader2 size={12} className="animate-spin" /> : <BadgeIndianRupee size={12} />}Mark paid</button>}
-                  {doc.status === "paid" && <button disabled={!!busy} onClick={() => act(doc, "unpaid")} className={btn} style={{ borderColor: "var(--border)" }}>Undo paid</button>}
+                  {doc.status === "paid" && <button disabled={!!busy} onClick={() => act(doc, "unpaid")} className={btn} style={{ borderColor: "var(--border)" }}>{doc.data.waived ? "Undo no charge" : "Undo paid"}</button>}
+                  {doc.kind === "invoice" && doc.status === "issued" && <button disabled={!!busy} onClick={() => act(doc, "waive")} className={btn} style={{ borderColor: "var(--border)" }}>No charge (₹0)</button>}
                   {doc.status === "draft"
                     ? <button disabled={!!busy} onClick={() => act(doc, "delete")} className={btn} style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Trash2 size={12} />Delete</button>
                     : doc.status !== "void" && <button disabled={!!busy} onClick={() => act(doc, "void")} className={btn} style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}><Ban size={12} />Void</button>}

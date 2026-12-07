@@ -4,7 +4,7 @@
 //   • session payment set to paid / pending → the invoice(s) covering it, and the ledger income entry
 //   • reconcileInvoices()                   → catches anything set before this existed (run when the ledger opens)
 import { adminClient } from "@/lib/delete-user";
-import { normalize, normalizeDefaults, newDoc, docTotal, CATEGORY_LABEL, PLATFORM_PLANS, type StudioDoc } from "@/lib/studioDocs";
+import { normalize, normalizeDefaults, newDoc, docTotal, waiveData, unwaiveData, CATEGORY_LABEL, PLATFORM_PLANS, type StudioDoc } from "@/lib/studioDocs";
 import { istToday, METHODS } from "@/lib/ledger";
 
 type Db = ReturnType<typeof adminClient>;
@@ -54,6 +54,31 @@ export async function invoicesFor(db: Db, sessionId: string, userId: string) {
   return ((data ?? []) as StudioDoc[]).filter(d => d.number && ids(d).includes(sessionId));
 }
 
+/** "No charge": settle the given invoices at what was received (₹0 if nothing) — same number, status paid, marked waived.
+ *  The ledger keeps only money actually received (nothing for ₹0). */
+export async function waiveInvoices(db: Db, docs: StudioDoc[]) {
+  const on = istToday();
+  for (const d of docs) {
+    const data = waiveData(normalize(d.data), on);
+    const { data: row } = await db.from("studio_documents")
+      .update({ data, total: docTotal("invoice", data), status: "paid", paid_at: paidAtFor(on), updated_at: new Date().toISOString() })
+      .eq("id", d.id).select(COLS).single();
+    if (row) await syncLedger(db, row as StudioDoc, { paidOn: on });
+  }
+}
+/** Undo "No charge" on invoices that were waived (the track went back to payment pending): due again. */
+export async function unwaiveInvoices(db: Db, docs: StudioDoc[]) {
+  for (const d of docs) {
+    const cur = normalize(d.data);
+    if (!cur.waived) continue;
+    const data = unwaiveData(cur);
+    const { data: row } = await db.from("studio_documents")
+      .update({ data, total: docTotal("invoice", data), status: "issued", paid_at: null, updated_at: new Date().toISOString() })
+      .eq("id", d.id).select(COLS).single();
+    if (row) await syncLedger(db, row as StudioDoc);
+  }
+}
+
 /** Void the given invoices (a waived track has no bill). Ledger entries go with them. */
 export async function voidInvoices(db: Db, docs: StudioDoc[]) {
   for (const d of docs) {
@@ -73,7 +98,7 @@ export async function syncInvoicesFromSession(db: Db, sessionId: string, userId:
       // an invoice is paid once every session it covers is paid; any of them back to pending → invoice pending again
       const allPaid = ids(d).every(id => (id === sessionId ? payment : status.get(id)) === "paid");
       if (d.status === "issued" && allPaid) await setPaid(db, d, true, pay);
-      else if (d.status === "paid" && payment === "pending") await setPaid(db, d, false);
+      else if (d.status === "paid" && payment === "pending") { if (normalize(d.data).waived) await unwaiveInvoices(db, [d]); else await setPaid(db, d, false); }
     }
   } catch { /* never block the session action */ }
 }

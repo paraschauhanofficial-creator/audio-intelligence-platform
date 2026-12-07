@@ -365,7 +365,12 @@ function Releases({ defaultGenre }: { defaultGenre: string }) {
     if (!genre) return;
     setList(null); setNote(""); setMore(false);
     cachedApi<{ releases: GenreRelease[]; note?: string }>(`/api/music/releases?genre=${genre}&region=${region}`, 3 * 3600_000)
-      .then(r => { setList(r.releases); setNote(r.note ?? ""); })
+      .then(r => {
+        // the charts feed can list the same release twice (editions / regions) — show it once
+        const seen = new Set<string>();
+        setList(r.releases.filter(x => { const k = `${x.title}|${x.artist}`.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }));
+        setNote(r.note ?? "");
+      })
       .catch(e => { setList([]); setNote((e as Error).message); });
   }, [genre, region]);
 

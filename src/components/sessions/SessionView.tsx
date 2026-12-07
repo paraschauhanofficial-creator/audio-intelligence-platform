@@ -177,7 +177,7 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
     if (v === (s.payment ?? "pending") || busy) return;
     setBusy("pay"); setErr("");
     try {
-      const { invoices: bills } = await api<{ invoices: { id: string; number: string; status: string; total: number }[] }>("/api/sessions", { method: "POST", body: JSON.stringify({ sessionId: s.id, action: "payment", value: v, dryRun: true }) });
+      const { invoices: bills } = await api<{ invoices: { id: string; number: string; status: string; total: number; waived?: boolean }[] }>("/api/sessions", { method: "POST", body: JSON.stringify({ sessionId: s.id, action: "payment", value: v, dryRun: true }) });
       const open = bills.filter(x => x.status === "issued"), paid = bills.filter(x => x.status === "paid");
       const list = (xs: typeof bills) => xs.map(x => `${x.number} (${inr(x.total)})`).join(", ");
       let extra: Record<string, unknown> = {};
@@ -195,11 +195,15 @@ export function SessionDetail({ s, controls, canArchive, viewerId, onChanged, on
         }
       }
       if (v === "waived") {
-        if (paid.length) { setErr(`${list(paid)} is already paid — undo paid on the bill first.`); return; }
+        const paidReal = paid.filter(x => !(x as { waived?: boolean }).waived);
+        if (paidReal.length) { setErr(`${list(paidReal)} is already paid — undo paid on the bill first.`); return; }
         if (open.length) {
-          const c = await askChoice("Waive this track?", `A waived track has no bill. ${list(open)} will be voided — it stays on record marked VOID and the client no longer owes it.`, [{ key: "void", label: "Waive & void the bill", danger: true }]);
-          if (c !== "void") return;
-          extra = { voidInvoices: true };
+          const c = await askChoice("No charge for this track?",
+            `${list(open)} is still open. Settle it at ₹0 to keep the same bill number in the sequence (it shows “No charge” to the client and in the Ledger), or void it.`,
+            [{ key: "void", label: "Void the bill", danger: true }, { key: "settle", label: "Settle at ₹0", primary: true }]);
+          if (c === "settle") extra = { settleInvoices: true };
+          else if (c === "void") extra = { voidInvoices: true };
+          else return;
         }
       }
       if (v === "pending" && paid.length) {

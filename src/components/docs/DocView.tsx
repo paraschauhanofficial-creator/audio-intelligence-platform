@@ -54,18 +54,18 @@ function Head({ title, number, status, d, kind }: { title: string; number: strin
         <p style={{ color: MUTED, marginTop: 2 }}>{number ?? (status === "draft" ? "Not issued yet" : "")}</p>
         <p style={{ color: MUTED }}>{kind === "invoice" ? "Invoice date" : "Date"}: {fmtDate(d.date)}</p>
         {kind === "invoice" && <p style={{ color: MUTED }}>Due: {fmtDate(d.dueDate)}</p>}
-        <Badge status={status} />
+        <Badge status={status} waived={!!d.waived} />
       </div>
     </div>
   );
 }
 
-function Badge({ status }: { status: DocStatus }) {
+function Badge({ status, waived }: { status: DocStatus; waived?: boolean }) {
   if (status === "issued") return null;
   const c = status === "paid" ? "#15803d" : status === "void" ? "#b91c1c" : "#6b7280";
   return (
     <span style={{ display: "inline-block", marginTop: 6, border: `2px solid ${c}`, color: c, padding: "1px 10px", fontWeight: 800, fontSize: 11, letterSpacing: ".18em", borderRadius: 4 }}>
-      {status === "draft" ? "DRAFT" : status.toUpperCase()}
+      {status === "draft" ? "DRAFT" : waived ? "NO CHARGE" : status.toUpperCase()}
     </span>
   );
 }
@@ -166,7 +166,10 @@ function Invoice({ d, number, status }: { d: DocData; number: string | null; sta
         <table style={{ width: 300 }}>
           <tbody>
             <tr><td>Subtotal</td><td className="num">{inr(t.subtotal)}</td></tr>
-            {Number(d.discount) > 0 && <tr><td>Discount</td><td className="num">− {inr(Number(d.discount))}</td></tr>}
+            {d.waived ? <>
+              {Number(d.waived.prevDiscount) > 0 && <tr><td>Discount</td><td className="num">− {inr(Number(d.waived.prevDiscount))}</td></tr>}
+              <tr><td>Waived — no charge</td><td className="num">− {inr(Math.max(0, Number(d.discount) - (Number(d.waived.prevDiscount) || 0)))}</td></tr>
+            </> : Number(d.discount) > 0 && <tr><td>Discount</td><td className="num">− {inr(Number(d.discount))}</td></tr>}
             {Number(d.taxPct) > 0 && <tr><td>Tax ({d.taxPct}%)</td><td className="num">{inr(t.tax)}</td></tr>}
             <tr><td style={{ fontWeight: 800, borderBottom: `1.5px solid ${INK}` }}>Total</td><td className="num" style={{ fontWeight: 800, borderBottom: `1.5px solid ${INK}` }}>{inr(t.total)}</td></tr>
             {Number(d.paid) > 0 && <tr><td>Paid</td><td className="num">− {inr(Number(d.paid))}</td></tr>}

@@ -12,7 +12,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/social/server";
 import { adminClient } from "@/lib/delete-user";
 import { logAdminProbe } from "@/lib/security-log";
-import { syncInvoicesFromSession, invoicesFor, voidInvoices, readPay } from "@/lib/invoiceSync";
+import { syncInvoicesFromSession, invoicesFor, voidInvoices, waiveInvoices, readPay } from "@/lib/invoiceSync";
 import {
   SESSION_DAYS, STUDIO_CAPACITY, FREE_REVISIONS, stageOf, today, addDays, fmtDay,
   type Session, type Availability,
@@ -316,13 +316,15 @@ export async function POST(req: Request) {
     const bills = await invoicesFor(db, id, s.user_id);
     const open = bills.filter(d => d.status === "issued"), paidBills = bills.filter(d => d.status === "paid");
     // look before changing: the page asks the admin what to do with the bill(s) first
-    if (b.dryRun) return NextResponse.json({ ok: true, invoices: bills.map(d => ({ id: d.id, number: d.number, status: d.status, total: Number(d.total) })) });
+    if (b.dryRun) return NextResponse.json({ ok: true, invoices: bills.map(d => ({ id: d.id, number: d.number, status: d.status, total: Number(d.total), waived: !!(d.data as { waived?: unknown } | null)?.waived })) });
     if (v === "paid" && !bills.length && !b.withoutInvoice) return NextResponse.json({ error: "This track has no invoice yet — generate one first", needInvoice: true }, { status: 409 });
-    if (v === "waived" && paidBills.length) return fail(`${paidBills.map(d => d.number).join(", ")} is already paid — undo paid on the bill first`, 409);
-    if (v === "waived" && open.length && !b.voidInvoices) return NextResponse.json({ error: "This track has an open bill", openInvoices: open.map(d => d.number) }, { status: 409 });
+    const paidReal = paidBills.filter(d => !(d.data as { waived?: unknown } | null)?.waived);
+    if (v === "waived" && paidReal.length) return fail(`${paidReal.map(d => d.number).join(", ")} is already paid — undo paid on the bill first`, 409);
+    // "No charge" with an open bill: settle it at ₹0 under the same number (settleInvoices) or void it (voidInvoices)
+    if (v === "waived" && open.length && !b.voidInvoices && !b.settleInvoices) return NextResponse.json({ error: "This track has an open bill", openInvoices: open.map(d => d.number) }, { status: 409 });
     const { error } = await db.from("studio_sessions").update({ payment: v, updated_at: new Date().toISOString() }).eq("id", id);
     if (error) return fail(error.message, 500);
-    if (v === "waived") await voidInvoices(db, open);                              // a waived track has no bill
+    if (v === "waived") { if (b.settleInvoices) await waiveInvoices(db, open); else await voidInvoices(db, open); }   // no charge: settle at ₹0 or void
     else await syncInvoicesFromSession(db, id, s.user_id, v, readPay(b));         // the bill covering this track follows → ledger
     if (v === "paid" && was !== "paid") await notify(db, [s.user_id], `${s.title}: payment received`, `Thank you — ${s.code} is confirmed.${bills.length ? " The paid bill is in Profile → Billing." : ""}`);
     return NextResponse.json({ ok: true });

@@ -34,6 +34,8 @@ export type DocData = {
   discount: number;
   taxPct: number;               // GST etc. — 0 by default
   paid: number;
+  /** the studio waived what was left (track marked "No charge"): the bill keeps its number, settled at what was actually received */
+  waived?: { on: string; amount: number; prevDiscount: number } | null;
   paymentDetails: string;       // bank / UPI
   notes: string;
 };
@@ -135,6 +137,22 @@ export function normalizeDefaults(x: Partial<Defaults> | null | undefined): Defa
     packages: Array.isArray(x?.packages) && x!.packages.length ? x!.packages : DEFAULTS.packages,
     revisionPolicy: Array.isArray(x?.revisionPolicy) ? x!.revisionPolicy : DEFAULTS.revisionPolicy,
     paymentTerms: Array.isArray(x?.paymentTerms) ? x!.paymentTerms : DEFAULTS.paymentTerms };
+}
+
+/** Settle an invoice as "No charge": the unpaid balance is waived, the total becomes what was already received (₹0 if nothing). */
+export function waiveData(d: DocData, on: string): DocData {
+  if (d.waived) return d;
+  const t = invoiceTotals(d);
+  const target = Math.max(0, Number(d.paid) || 0);               // keep only what was actually received
+  const tax = (Number(d.taxPct) || 0) / 100;
+  const after = Math.round((target / (1 + tax)) * 100) / 100;
+  const discount = Math.max(0, Math.round((t.subtotal - after) * 100) / 100);
+  return { ...d, discount, waived: { on, amount: Math.max(0, Math.round((t.total - target) * 100) / 100), prevDiscount: Number(d.discount) || 0 } };
+}
+/** Undo the waiver (track back to payment pending) */
+export function unwaiveData(d: DocData): DocData {
+  if (!d.waived) return d;
+  return { ...d, discount: d.waived.prevDiscount ?? 0, waived: null };
 }
 
 export const KIND_LABEL: Record<DocKind, string> = { contract: "Contract", invoice: "Invoice" };

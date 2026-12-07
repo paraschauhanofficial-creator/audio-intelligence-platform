@@ -294,7 +294,7 @@ function Register({ rows, totals, status, setStatus, q, setQ, onPaid, paying }: 
               </div>
               <div className="text-right shrink-0">
                 <p className="text-[14px] font-bold" style={{ textDecoration: r.status === "Void" ? "line-through" : "none" }}>{inr(r.amount)}</p>
-                <p className="text-[11px] font-bold" style={{ color: tone(r.status) }}>{r.status === "Pending" ? `Pending ${inr(r.due)}` : r.status === "Paid" ? `Paid${r.paidOn ? ` · ${new Date(r.paidOn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}` : "Void"}</p>
+                <p className="text-[11px] font-bold" style={{ color: tone(r.status) }}>{r.status === "Pending" ? `Pending ${inr(r.due)}` : r.status === "Paid" ? r.waived ? `No charge · ${inr(r.waivedAmount)} waived` : `Paid${r.paidOn ? ` · ${new Date(r.paidOn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}` : "Void"}</p>
               </div>
               {r.status === "Pending" && (
                 <button onClick={() => onPaid(r.id, r.number, r.due || r.amount, r.client)} disabled={!!paying} className="h-8 px-2.5 rounded-md text-[11.5px] font-bold shrink-0 inline-flex items-center gap-1 disabled:opacity-60" style={{ background: IN, color: "#04210f" }}>

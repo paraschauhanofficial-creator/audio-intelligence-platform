@@ -42,7 +42,7 @@ export default function Billing({ plan, role, dark }: { plan: string | null; rol
         </div>
         <div className="text-right shrink-0">
           <p className="text-[13px] font-bold">{inr(Number(d.total))}</p>
-          <p className="text-[11px] font-semibold" style={{ color: c }}>{d.status === "issued" && d.kind === "invoice" ? `Due ${inr(due)}` : STATUS_LABEL[d.status]}</p>
+          <p className="text-[11px] font-semibold" style={{ color: c }}>{d.status === "issued" && d.kind === "invoice" ? `Due ${inr(due)}` : d.data?.waived ? "No charge" : STATUS_LABEL[d.status]}</p>
         </div>
         <Download size={15} className="shrink-0" style={{ color: dark ? "#A3E635" : "#4d7c0f" }} />
       </a>

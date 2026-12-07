@@ -45,7 +45,7 @@ function Inner() {
           </button>
           {doc && <div className="min-w-0 mr-auto">
             <p className="text-[15px] font-bold truncate">{KIND_LABEL[doc.kind]} {doc.number ?? ""}</p>
-            <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>{STATUS_LABEL[doc.status]} · {inr(Number(doc.total))} · {doc.data.client.name}</p>
+            <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>{doc.data.waived ? "No charge" : STATUS_LABEL[doc.status]} · {inr(Number(doc.total))} · {doc.data.client.name}</p>
           </div>}
           {doc && <button onClick={() => window.print()} className="h-9 px-3.5 rounded-lg text-[12.5px] font-bold inline-flex items-center gap-1.5" style={{ background: "#A3E635", color: "#0b1a06" }}>
             <FileDown size={14} />Download PDF
