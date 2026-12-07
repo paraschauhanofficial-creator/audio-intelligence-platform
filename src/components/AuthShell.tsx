@@ -109,13 +109,14 @@ function Equaliser() {
   return (
     <div className="auth-eq mt-14 flex items-end gap-[6px] h-16" aria-hidden>
       {Array.from({ length: BARS }, (_, i) => {
-        const h = 30 + 70 * Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21));
+        // rounded so the server and the browser print the exact same numbers (raw sin/cos differ in the last digits → hydration error)
+        const h = Math.round((30 + 70 * Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21))) * 10) / 10;
         return (
           <span key={i} className="block w-[4px] rounded-full"
             style={{
               height: `${h}%`, animationDelay: `${(i * 97) % 1800}ms`,
               background: `linear-gradient(180deg, var(--primary), var(--secondary))`,
-              opacity: 0.35 + 0.5 * (h / 100),
+              opacity: Math.round((0.35 + 0.5 * (h / 100)) * 100) / 100,
             }} />
         );
       })}
