@@ -107,8 +107,9 @@ export default function SessionWatch() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (devtoolsSent.current || getWatch().isAdmin) return;
-      const k = e.key.toLowerCase();
-      const tools = e.key === "F12" || ((e.ctrlKey || e.metaKey) && (e.shiftKey || e.altKey) && ["i", "j", "c"].includes(k)) || ((e.ctrlKey || e.metaKey) && k === "u");
+      const key = typeof e.key === "string" ? e.key : "";   // autofill / IME keydown events can come without a key
+      const k = key.toLowerCase();
+      const tools = key === "F12" || ((e.ctrlKey || e.metaKey) && (e.shiftKey || e.altKey) && ["i", "j", "c"].includes(k)) || ((e.ctrlKey || e.metaKey) && k === "u");
       if (tools) { devtoolsSent.current = true; signals.current.push("devtools"); void send.current(); }
     };
     window.addEventListener("keydown", onKey, true);
