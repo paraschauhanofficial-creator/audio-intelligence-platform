@@ -25,6 +25,9 @@ function formatBytes(bytes: number) {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
+// the last users list, so coming back to the Admin panel shows it at once while it refreshes
+let usersMemo: { uid: string; users: Profile[] } | null = null;
+
 export default function AdminPage() {
   const router = useRouter();
   const [authorized, setAuthorized] = useState<boolean | null>(null);
@@ -74,19 +77,16 @@ export default function AdminPage() {
 
   useEffect(() => { checkAdminAndLoad(); }, []);
 
+  // Fast start: the session is read locally (no network), the users list asks the server straight away —
+  // the server checks admin rights itself (403 = not an admin). Usage numbers fill in after the list shows.
   const checkAdminAndLoad = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { router.push("/login"); return; }
-
-    const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-    if (profile?.role !== "admin") {
-      setAuthorized(false);
-      setLoading(false);
-      return;
-    }
-
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) { router.push("/login"); return; }
+    if (usersMemo && usersMemo.uid === session.user.id) { setUsers(usersMemo.users); setAuthorized(true); setLoading(false); }
+    const ok = await loadUsers();
+    if (!ok) { setAuthorized(false); setLoading(false); return; }
     setAuthorized(true);
-    await Promise.all([loadUsers(), loadUsageData()]);
+    void loadUsageData();
   };
 
   const getAuthHeader = async () => {
@@ -94,13 +94,19 @@ export default function AdminPage() {
     return { Authorization: `Bearer ${session?.access_token}` };
   };
 
-  const loadUsers = async () => {
-    setLoading(true);
+  const loadUsers = async (): Promise<boolean> => {
+    if (!usersMemo) setLoading(true);
     const headers = await getAuthHeader();
     const res = await fetch("/api/admin/users", { headers });
-    const data = await res.json();
-    if (data.users) setUsers(data.users);
+    if (res.status === 403 || res.status === 401) return false;
+    const data = await res.json().catch(() => ({}));
+    if (data.users) {
+      setUsers(data.users);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) usersMemo = { uid: session.user.id, users: data.users };
+    }
     setLoading(false);
+    return true;
   };
 
   const loadUsageData = async () => {

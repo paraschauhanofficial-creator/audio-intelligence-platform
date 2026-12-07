@@ -31,8 +31,9 @@ export async function GET(req: NextRequest) {
 
   const { data: profiles, error } = await supabaseAdmin
     .from("profiles")
-    .select("*")
-    .order("created_at", { ascending: false });
+    .select("id, email, full_name, role, plan, created_at")   // only what the list shows (no avatars or settings)
+    .order("created_at", { ascending: false })
+    .limit(5000);
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
