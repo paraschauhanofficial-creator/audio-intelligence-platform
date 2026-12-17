@@ -183,6 +183,7 @@ export function clearLiveCache() { try { localStorage.removeItem(STORE); } catch
 
 export class LiveAnalyser {
   private ctx: AudioContext | null = null;
+  private srcNode: AudioNode | null = null;   // the stereo input (device or NOKASHI Link) — shared with the 3D Space tab
   private stream: MediaStream | null = null;
   private node: AudioWorkletNode | null = null;
   private rec: AudioWorkletNode | null = null; // raw audio of an instrument capture (stays on this device)
@@ -353,7 +354,11 @@ export class LiveAnalyser {
   }
 
   /** Analysis graph shared by both sources (audio input / NOKASHI Link). */
+  /** The live stereo signal, for the 3D Space tab (it only listens; nothing is played). */
+  spatialSource(): { ctx: AudioContext; node: AudioNode } | null { return this.ctx && this.srcNode ? { ctx: this.ctx, node: this.srcNode } : null; }
+
   private buildGraph(ctx: AudioContext, src: AudioNode) {
+    this.srcNode = src;
     const node = new AudioWorkletNode(ctx, "nk-live", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 2, channelCountMode: "explicit" });
     this.node = node;
     // mid / side for the spectrum + stereo width
@@ -593,7 +598,7 @@ export class LiveAnalyser {
     this.stream?.getTracks().forEach(t => t.stop());
     this.stream = null; this.node = null; this.rec = null; this.aMid = null; this.aSide = null;
     if (this.ctx) { try { await this.ctx.close(); } catch { /* closed */ } }
-    this.ctx = null;
+    this.ctx = null; this.srcNode = null;
     if (markIdle) { this.state = { ...this.state, status: "idle" }; this.emit(); }
   }
 

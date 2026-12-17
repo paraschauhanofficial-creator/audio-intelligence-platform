@@ -14,7 +14,7 @@ import { LiveAnalyser, listInputs, requestInputPermission, loadLiveCache, saveLi
 import { BANDS } from "@/intelligence/compare/analyze";
 import { inPlugin, probeLink, LINK_USED_KEY } from "@/intelligence/compare/link";
 import { ENVIRONMENTS } from "@/intelligence/compare/environments";
-import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2, TrendingUp, BarChart3, Headphones, Activity } from "lucide-react";
+import { Repeat, Pin, PinOff, Eye, Disc3, Square, Link2, Gauge as GaugeIcon, ListChecks, Mic2, TrendingUp, BarChart3, Headphones, Activity, Orbit } from "lucide-react";
 import { INDUSTRY_LABEL, STANDARD_GENRES, type IndustryCategory } from "@/intelligence/compare/industry";
 import type { TrackProfile } from "@/intelligence/compare/analyze";
 import { Ring, StandardsChart, LoudnessScale, Gauge, scoreColor, REF } from "./Charts";
@@ -22,6 +22,7 @@ import EnvironmentPanel from "./EnvironmentPanel";
 import { StepByStep, InstrumentCheck, useCaptures } from "./ImprovePanels";
 import { useLiveProject, ProjectBar, JourneyCard, journeyOverall } from "./LiveProject";
 import TimelinePanel from "./TimelinePanel";
+import SpacePanel from "./SpacePanel";
 
 export const LIVE = "#2DD4BF";
 /** Live mode's own petrol palette lives in console.css (class "live-theme"):
@@ -147,6 +148,7 @@ export default function LivePanel({ genre, onGenre, reference, onAddVersion }: {
           ))}
           {view === "standard" && st.profile && st.ind && <LiveStandard st={st} genre={genre} reference={reference} />}
           {view === "playback" && st.profile && <EnvironmentPanel key="live-env" mine={st.profile} reference={reference} genre={genre} version={0} mineColor={LIVE} refColor={REF} />}
+          {view === "space" && <SpacePanel an={an} st={st} />}
           {view === "timeline" && st.profile && <TimelinePanel key="live-tl" mine={st.profile} reference={null} genre={genre} version={0} mineColor={LIVE} refColor={REF} />}
           {view === "changes" && <ChangesAndSnapshots st={st} snaps={snaps} reference={reference}
             onDeleteSnap={t => setSnaps(s => s.filter(x => x.t !== t))} onAddVersion={onAddVersion}
@@ -554,13 +556,14 @@ function Meters({ st }: { st: LiveState }) {
 
 // ── live scores: industry ring + history + standards ───────────────────────
 // ── tabs ────────────────────────────────────────────────────────────────────
-type LiveView = "live" | "progress" | "standard" | "playback" | "timeline" | "changes" | "steps" | "instruments";
+type LiveView = "live" | "progress" | "standard" | "playback" | "space" | "timeline" | "changes" | "steps" | "instruments";
 const TAB_KEY = "nokashi-live-tab";
 const TABS: { id: LiveView; label: string; icon: typeof GaugeIcon; hint: string }[] = [
   { id: "live", label: "Live", icon: GaugeIcon, hint: "Song map / loop, meters, industry score and its history" },
   { id: "progress", label: "Progress", icon: TrendingUp, hint: "First play → now: every band and score" },
   { id: "standard", label: "Standard", icon: BarChart3, hint: "Your mix against the genre standard, band by band, loudness and peaks" },
   { id: "playback", label: "Playback check", icon: Headphones, hint: "How it sounds on nine real listening systems" },
+  { id: "space", label: "3D Space", icon: Orbit, hint: "Where each part of the mix is heard around the listener, in 3D" },
   { id: "timeline", label: "Timeline", icon: Activity, hint: "The whole song, moment by moment: mud, harsh, boomy, dull" },
   { id: "changes", label: "Changes", icon: History, hint: "Every move the page caught, and your snapshots" },
   { id: "steps", label: "Step by step", icon: ListChecks, hint: "Fix the mix from the bottom up, region by region" },

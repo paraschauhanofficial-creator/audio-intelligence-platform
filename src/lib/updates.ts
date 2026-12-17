@@ -12,6 +12,22 @@ export type Release = { id: string; date: string; title: string; entries: Update
 
 export const RELEASES: Release[] = [
   {
+    id: "2026-12-17", date: "17 December 2026",
+    title: "Mix Doctor Live: see your mix in 3D",
+    entries: [
+      {
+        title: "3D Space — where every part of your mix is heard", kind: "new",
+        points: [
+          "A new 3D Space tab in Mix Doctor Live puts a listener's head in the middle of your mix and shows each part — sub, bass, mids, vocal range, presence, air — as a light around it: left and right, front and back, and how high.",
+          "Turn or tilt the head, or switch on Head tracking, and the panel tells you where each part is heard from at that angle.",
+          "Try your mix in a studio, small room, concert hall, open space or cathedral, and see the Stereo, 5.1, 7.1 and Dolby Atmos speaker layouts around you.",
+          "Load a song to play it there: with Binaural and headphones you hear each part come from its place, and hear it move as you turn the head. Your song stays on your computer.",
+        ],
+        link: { label: "Open Mix Doctor Live", href: "/projects/compare?live=1" },
+      },
+    ],
+  },
+  {
     id: "2026-12-07", date: "7 December 2026",
     title: "Free plugins: NOKASHI EQ, Comp, Space and Echo",
     entries: [

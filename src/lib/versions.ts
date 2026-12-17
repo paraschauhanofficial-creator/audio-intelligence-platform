@@ -6,7 +6,7 @@ export const ENGINE_VERSIONS = {
   producer: "1.0",     // Take Control
   decoder: "1.0",      // DeMixer (DeMix a Track)
   compare: "1.0",      // Mix Doctor
-  live: "1.0",         // Mix Doctor Live
+  live: "1.1",         // Mix Doctor Live (1.1: 3D Space tab)
   vocal: "1.0",        // Vocal Surgeon
   instruments: "1.0",  // Generate Instruments
   daw: "1.0",          // NOKASHI DAW
