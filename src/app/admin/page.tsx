@@ -42,6 +42,7 @@ export default function AdminPage() {
   }, []);
   const [users, setUsers]           = useState<Profile[]>([]);
   const [loading, setLoading]       = useState(true);
+  const [usersErr, setUsersErr]     = useState("");
   const [search, setSearch]         = useState("");
   const [showAddModal, setShowAddModal] = useState(false);
   const [toast, setToast]           = useState("");
@@ -97,9 +98,16 @@ export default function AdminPage() {
   const loadUsers = async (): Promise<boolean> => {
     if (!usersMemo) setLoading(true);
     const headers = await getAuthHeader();
-    const res = await fetch("/api/admin/users", { headers });
-    if (res.status === 403 || res.status === 401) return false;
-    const data = await res.json().catch(() => ({}));
+    setUsersErr("");
+    const res = await fetch("/api/admin/users", { headers }).catch(() => null);
+    if (res && (res.status === 403 || res.status === 401)) return false;
+    const data = res ? await res.json().catch(() => ({})) : {};
+    // don't show an empty list when the server failed — say why (a 404 on localhost = restart the dev server)
+    if (!res || !res.ok || !data.users) {
+      setUsersErr(!res ? "Couldn't reach the server." : res.status === 404 ? "The users service wasn't found (404). On localhost, restart the dev server (dev.bat)." : (data.error || `The server answered ${res.status}.`));
+      setLoading(false);
+      return true;
+    }
     if (data.users) {
       setUsers(data.users);
       const { data: { session } } = await supabase.auth.getSession();
@@ -380,7 +388,7 @@ export default function AdminPage() {
                   </tr>
                 ))}
                 {filteredUsers.length === 0 && (
-                  <tr><td colSpan={7} className="text-center py-8" style={{ color: "var(--text-muted)" }}>No users found.</td></tr>
+                  <tr><td colSpan={7} className="text-center py-8" style={{ color: usersErr ? "#EF4444" : "var(--text-muted)" }}>{usersErr ? <>Couldn&apos;t load users: {usersErr} <button onClick={() => void loadUsers()} className="underline font-semibold ml-1">Try again</button></> : "No users found."}</td></tr>
                 )}
               </tbody>
             </table>
