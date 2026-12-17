@@ -8,18 +8,23 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { SPACE_BANDS, SPACE_MODES, SPACE_ROOMS, newPlace, placeBand, decayBand, heardFrom, roomImpulse, type SpaceMode, type SpaceRoom, type BandPlace } from "./engine";
+import { SPACE_BANDS, SPACE_MODES, SPACE_ROOMS, SPOTS, newPlace, placeBand, decayBand, heardFrom, roomImpulse, type SpaceMode, type SpaceRoom, type BandPlace, type StereoSpectrum } from "./engine";
 
 const TEAL = 0x2dd4bf;
 const R = 2.2;                       // sphere radius, metres
-const FFT = 1024;
+const FFT = 4096;
 
 export interface SpaceReadout {
   band: number; name: string; color: string; heard: string; az: number; el: number; dist: number; width: number; corr: number; level: number;
   x: number; y: number; z: number; source: "live" | "file" | "none"; playing: boolean; time: number; duration: number; fileName: string;
+  /** every light of the selected band: where it is heard and its share of the band */
+  spots: { heard: string; share: number; kind: string }[];
 }
 
-interface Tap { L: AnalyserNode; R: AnalyserNode; pan: PannerNode | null; bL: Float32Array<ArrayBuffer>; bR: Float32Array<ArrayBuffer> }
+/** One stereo spectrum tap: L, R, mid and side analysers on the full signal. */
+interface Tap { an: AnalyserNode[]; spec: StereoSpectrum & { L: Float32Array<ArrayBuffer>; R: Float32Array<ArrayBuffer>; M: Float32Array<ArrayBuffer>; S: Float32Array<ArrayBuffer> } }
+/** Binaural preview: each band's left and right signal through its own HRTF panner. */
+interface BinBand { pL: PannerNode; pR: PannerNode }
 
 const toWorld = (az: number, el: number, dist: number) => {
   const a = (az * Math.PI) / 180, e = (el * Math.PI) / 180;
@@ -47,15 +52,15 @@ export class SpaceScene {
   private roomGrp = new THREE.Group();
   private sphereGrp = new THREE.Group();
   private floor = new THREE.Group();
-  private srcs: { g: THREE.Group; core: THREE.Mesh; glow: THREE.Mesh; cloud: THREE.Points; beam: THREE.Line; seeds: number[][] }[] = [];
+  private srcs: { band: number; g: THREE.Group; core: THREE.Mesh; glow: THREE.Mesh; cloud: THREE.Points; beam: THREE.Line; seeds: number[][] }[] = [];
   private place: BandPlace[] = SPACE_BANDS.map(newPlace);
   private raf = 0; private last = 0; private t = 0; private lastRead = 0; private ro: ResizeObserver;
 
   mode: SpaceMode = "stereo"; room: SpaceRoom = "studio"; sel = 3; yaw = 0; pitch = 0; follow = false;
 
   // audio
-  private live: { ctx: AudioContext; taps: Tap[]; nodes: AudioNode[] } | null = null;
-  private file: { ctx: AudioContext; taps: Tap[]; input: GainNode; stereo: GainNode; binaural: GainNode; dry: GainNode; wet: GainNode; conv: ConvolverNode; buffer: AudioBuffer | null; src: AudioBufferSourceNode | null; startAt: number; offset: number; playing: boolean; name: string } | null = null;
+  private live: { ctx: AudioContext; tap: Tap; nodes: AudioNode[] } | null = null;
+  private file: { ctx: AudioContext; tap: Tap; bin: BinBand[]; input: GainNode; stereo: GainNode; binaural: GainNode; dry: GainNode; wet: GainNode; conv: ConvolverNode; buffer: AudioBuffer | null; src: AudioBufferSourceNode | null; startAt: number; offset: number; playing: boolean; name: string } | null = null;
 
   constructor(private host: HTMLElement, private onRead: (r: SpaceReadout) => void) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -64,7 +69,7 @@ export class SpaceScene {
     this.renderer.domElement.style.display = "block";
     this.scene.fog = new THREE.FogExp2(0x041416, 0.035);
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 200);
-    this.camera.position.set(1.7, 1.6, -6.6);           // in front of the listener, so the face shows
+    this.camera.position.set(1.4, 2.4, 6.4);            // behind the listener: left on screen is left in the mix
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true; this.controls.minDistance = 2.5; this.controls.maxDistance = 16; this.controls.target.set(0, 0.15, 0);
     this.build();
@@ -111,17 +116,17 @@ export class SpaceScene {
     this.head.position.y = 0.05; s.add(this.head);
     s.add(this.speakers, this.roomGrp);
 
-    for (const b of SPACE_BANDS) {
+    SPACE_BANDS.forEach((b, bi) => { for (let j = 0; j < SPOTS; j++) {
       const g = new THREE.Group();
       const core = new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), new THREE.MeshBasicMaterial({ color: b.color }));
       const glow = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 16), new THREE.MeshBasicMaterial({ color: b.color, transparent: true, opacity: 0.18, depthWrite: false }));
       g.add(core, glow);
-      const N = 70;
+      const N = 45;
       const cloud = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(N * 3), 3)), new THREE.PointsMaterial({ color: b.color, size: 0.035, transparent: true, opacity: 0.7, depthWrite: false }));
       const beam = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: b.color, transparent: true, opacity: 0.25 }));
       s.add(g, cloud, beam);
-      this.srcs.push({ g, core, glow, cloud, beam, seeds: Array.from({ length: N }, () => [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1]) });
-    }
+      this.srcs.push({ band: bi, g, core, glow, cloud, beam, seeds: Array.from({ length: N }, () => [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1]) });
+    } });
     this.setMode(this.mode); this.setRoom(this.room);
   }
 
@@ -150,23 +155,32 @@ export class SpaceScene {
   }
 
   // ── audio: live tap (visual only) ───────────────────────────────────────
-  private makeTaps(ctx: BaseAudioContext, from: AudioNode, withPanner: boolean, out: AudioNode | null, keep: AudioNode[]): Tap[] {
+  /** Stereo spectrum tap on `from`: analysers for L, R, mid (L+R)/2 and side (L−R)/2. */
+  private makeTap(ctx: BaseAudioContext, from: AudioNode, keep: AudioNode[]): Tap {
     const split = ctx.createChannelSplitter(2); from.connect(split); keep.push(split);
+    const an = () => { const a = ctx.createAnalyser(); a.fftSize = FFT; a.smoothingTimeConstant = 0.6; keep.push(a); return a; };
+    const aL = an(), aR = an(), aM = an(), aS = an();
+    split.connect(aL, 0); split.connect(aR, 1);
+    const g = (v: number) => { const n = ctx.createGain(); n.gain.value = v; n.channelCount = 1; n.channelCountMode = "explicit"; keep.push(n); return n; };
+    const lm = g(0.5), rm = g(0.5), ls = g(0.5), rs = g(-0.5), mid = g(1), side = g(1);
+    split.connect(lm, 0); split.connect(rm, 1); split.connect(ls, 0); split.connect(rs, 1);
+    lm.connect(mid); rm.connect(mid); ls.connect(side); rs.connect(side); mid.connect(aM); side.connect(aS);
+    const n = FFT / 2, f = () => new Float32Array(n);
+    return { an: [aL, aR, aM, aS], spec: { L: f(), R: f(), M: f(), S: f(), sampleRate: ctx.sampleRate, fftSize: FFT } };
+  }
+  private readTap(t: Tap) { t.an[0].getFloatFrequencyData(t.spec.L); t.an[1].getFloatFrequencyData(t.spec.R); t.an[2].getFloatFrequencyData(t.spec.M); t.an[3].getFloatFrequencyData(t.spec.S); }
+  /** Binaural preview of a song: per band, its left and its right signal each through an HRTF panner. */
+  private makeBinaural(ctx: BaseAudioContext, from: AudioNode, out: AudioNode): BinBand[] {
+    const split = ctx.createChannelSplitter(2); from.connect(split);
     return SPACE_BANDS.map(b => {
       const chain = (ch: number) => {
         const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = b.lo; hp.Q.value = 0.7;
         const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = Math.min(b.hi, ctx.sampleRate / 2 - 100); lp.Q.value = 0.7;
-        const an = ctx.createAnalyser(); an.fftSize = FFT;
-        split.connect(hp, ch); hp.connect(lp); lp.connect(an); keep.push(hp, lp, an);
-        return { lp, an };
+        const pan = ctx.createPanner(); pan.panningModel = "HRTF"; pan.distanceModel = "inverse"; pan.refDistance = 1;
+        split.connect(hp, ch); hp.connect(lp); lp.connect(pan); pan.connect(out);
+        return pan;
       };
-      const l = chain(0), r = chain(1);
-      let pan: PannerNode | null = null;
-      if (withPanner && out) {
-        const mono = ctx.createGain(); mono.gain.value = 0.5; l.lp.connect(mono); r.lp.connect(mono);
-        pan = ctx.createPanner(); pan.panningModel = "HRTF"; pan.distanceModel = "inverse"; pan.refDistance = 1; mono.connect(pan); pan.connect(out); keep.push(mono, pan);
-      }
-      return { L: l.an, R: r.an, pan, bL: new Float32Array(FFT), bR: new Float32Array(FFT) };
+      return { pL: chain(0), pR: chain(1) };
     });
   }
   /** Show the sound Mix Doctor Live is hearing. Nothing is played here — the DAW plays it. */
@@ -174,11 +188,11 @@ export class SpaceScene {
     this.detachLive();
     if (this.file?.playing) this.pause();
     const keep: AudioNode[] = [];
-    const taps = this.makeTaps(ctx, node, false, null, keep);
+    const tap = this.makeTap(ctx, node, keep);
     // analysers must be pulled: route through a silent gain
     const mute = ctx.createGain(); mute.gain.value = 0; mute.connect(ctx.destination); keep.push(mute);
-    taps.forEach(t => { t.L.connect(mute); t.R.connect(mute); });
-    this.live = { ctx, taps, nodes: keep };
+    tap.an.forEach(a => a.connect(mute));
+    this.live = { ctx, tap, nodes: keep };
   }
   detachLive() {
     if (!this.live) return;
@@ -192,8 +206,9 @@ export class SpaceScene {
     const ctx = new AudioContext();
     const input = ctx.createGain(), stereo = ctx.createGain(), binaural = ctx.createGain(), dry = ctx.createGain(), wet = ctx.createGain(), conv = ctx.createConvolver();
     input.connect(stereo); stereo.connect(dry); dry.connect(ctx.destination); stereo.connect(conv); conv.connect(wet); wet.connect(ctx.destination); binaural.connect(ctx.destination);
-    const taps = this.makeTaps(ctx, input, true, binaural, []);
-    this.file = { ctx, taps, input, stereo, binaural, dry, wet, conv, buffer: null, src: null, startAt: 0, offset: 0, playing: false, name: "" };
+    const tap = this.makeTap(ctx, input, []);
+    const bin = this.makeBinaural(ctx, input, binaural);
+    this.file = { ctx, tap, bin, input, stereo, binaural, dry, wet, conv, buffer: null, src: null, startAt: 0, offset: 0, playing: false, name: "" };
     this.setMode(this.mode); this.setRoom(this.room);
     return this.file;
   }
@@ -225,7 +240,7 @@ export class SpaceScene {
     const mp = new THREE.Vector2(((e.clientX - rc.left) / rc.width) * 2 - 1, -((e.clientY - rc.top) / rc.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(mp, this.camera);
     const hit = ray.intersectObjects(this.srcs.map(s => s.glow))[0];
-    if (hit) this.sel = this.srcs.findIndex(s => s.glow === hit.object);
+    if (hit) { const h = this.srcs.find(s => s.glow === hit.object); if (h) this.sel = h.band; }
   };
   private resize() {
     const w = this.host.clientWidth, h = this.host.clientHeight; if (!w || !h) return;
@@ -234,36 +249,50 @@ export class SpaceScene {
   }
   private frame = (now: number) => {
     const dt = Math.min(0.05, this.last ? (now - this.last) / 1000 : 0.016); this.last = now; this.t += dt;
-    const fx = this.file, active: { taps: Tap[]; on: boolean } | null = fx?.playing ? { taps: fx.taps, on: true } : this.live ? { taps: this.live.taps, on: true } : null;
-    SPACE_BANDS.forEach((b, k) => {
-      const p = this.place[k];
-      if (active) { const tp = active.taps[k]; tp.L.getFloatTimeDomainData(tp.bL); tp.R.getFloatTimeDomainData(tp.bR); placeBand(p, b, tp.bL, tp.bR, dt, this.room, R * 0.95); }
-      else decayBand(p, dt);
-    });
+    const fx = this.file, tap: Tap | null = fx?.playing ? fx.tap : this.live ? this.live.tap : null;
+    if (tap) this.readTap(tap);
+    SPACE_BANDS.forEach((b, k) => { const p = this.place[k]; if (tap) placeBand(p, b, tap.spec, dt, this.room, R * 0.95); else decayBand(p, dt); });
     if (this.follow) { const v = this.camera.position.clone().sub(this.controls.target); this.yaw = Math.round((Math.atan2(-v.x, -v.z) * 180) / Math.PI); }
     this.head.rotation.set((-this.pitch * Math.PI) / 180, (-this.yaw * Math.PI) / 180, 0, "YXZ");
     const inv = this.head.quaternion.clone().invert();
     const wetSpread = SPACE_ROOMS[this.room].wet * 0.5;
     this.srcs.forEach((s, i) => {
-      const p = this.place[i];
-      s.g.position.lerp(toWorld(p.az, p.el, p.dist), 0.25);
-      const sc = 0.4 + p.level * 1.0; s.core.scale.setScalar(sc * (i === this.sel ? 1.25 : 1)); s.glow.scale.setScalar(sc * (1 + p.width * 0.6));
-      s.g.visible = p.level > 0.015 || !active;
-      const pos = s.cloud.geometry.attributes.position.array as Float32Array, spread = 0.12 + p.width * 0.55 + wetSpread;
+      const p = this.place[s.band], sp = p.spots[i % SPOTS], first = i % SPOTS === 0;
+      const lv = tap ? sp.level : first ? Math.max(sp.level, 0.25) : sp.level;   // idle: one dim light per band
+      s.g.position.lerp(toWorld(sp.az, sp.el, sp.dist), 0.25);
+      const sc = 0.35 + lv * 1.0; s.core.scale.setScalar(sc * (s.band === this.sel ? 1.25 : 1)); s.glow.scale.setScalar(sc * (1 + (sp.kind === "direct" ? 0 : 0.5)));
+      s.g.visible = lv > 0.05;
+      s.cloud.visible = s.beam.visible = s.g.visible;
+      const pos = s.cloud.geometry.attributes.position.array as Float32Array, spread = 0.1 + (sp.kind === "direct" ? 0.05 : 0.3) + wetSpread;
       s.seeds.forEach((sd, j) => { const w = this.t * 0.6 + j; pos[j * 3] = s.g.position.x + (sd[0] + Math.sin(w) * 0.2) * spread; pos[j * 3 + 1] = s.g.position.y + (sd[1] * 0.5 + Math.cos(w * 1.3) * 0.1) * spread; pos[j * 3 + 2] = s.g.position.z + (sd[2] + Math.cos(w) * 0.2) * spread; });
-      s.cloud.geometry.attributes.position.needsUpdate = true; (s.cloud.material as THREE.PointsMaterial).opacity = 0.15 + p.level * 0.7;
+      s.cloud.geometry.attributes.position.needsUpdate = true; (s.cloud.material as THREE.PointsMaterial).opacity = 0.15 + lv * 0.7;
       const bp = s.beam.geometry.attributes.position.array as Float32Array; bp[0] = 0; bp[1] = 0.15; bp[2] = 0; bp[3] = s.g.position.x; bp[4] = s.g.position.y; bp[5] = s.g.position.z; s.beam.geometry.attributes.position.needsUpdate = true;
-      (s.beam.material as THREE.LineBasicMaterial).opacity = 0.05 + p.level * 0.35;
-      const pan = fx?.taps[i]?.pan;
-      if (pan && fx) { const rel = s.g.position.clone().applyQuaternion(inv); const t0 = fx.ctx.currentTime; pan.positionX.setTargetAtTime(rel.x, t0, 0.05); pan.positionY.setTargetAtTime(rel.y, t0, 0.05); pan.positionZ.setTargetAtTime(rel.z, t0, 0.05); }
+      (s.beam.material as THREE.LineBasicMaterial).opacity = 0.05 + lv * 0.35;
     });
+    // binaural: each band's left signal sits at its left-most light, its right signal at its right-most (never narrower than the speakers)
+    if (fx && this.mode === "binaural") {
+      const t0 = fx.ctx.currentTime;
+      fx.bin.forEach((bb, k) => {
+        const on = this.place[k].spots.filter(x => x.share > 0.05);
+        const azs = on.length ? on.map(x => x.az) : [0];
+        const elv = this.place[k].el, dist = this.place[k].dist;
+        const set = (pn: PannerNode, az: number) => {
+          const w = toWorld(az - this.yaw, elv - this.pitch, dist);
+          pn.positionX.setTargetAtTime(w.x, t0, 0.05); pn.positionY.setTargetAtTime(w.y, t0, 0.05); pn.positionZ.setTargetAtTime(w.z, t0, 0.05);
+        };
+        set(bb.pL, Math.min(-30, ...azs)); set(bb.pR, Math.max(30, ...azs));
+      });
+    }
     this.sphereGrp.rotation.y += dt * 0.02; this.floor.rotation.y -= dt * 0.03;
     this.controls.update(); this.renderer.render(this.scene, this.camera);
     if (now - this.lastRead > 100) { this.lastRead = now; this.emitRead(inv); }
     this.raf = requestAnimationFrame(this.frame);
   };
   private emitRead(inv: THREE.Quaternion) {
-    const i = this.sel, s = this.srcs[i], p = this.place[i], b = SPACE_BANDS[i];
+    const i = this.sel, p = this.place[i], b = SPACE_BANDS[i];
+    const mainJ = p.spots.reduce((a, x, j) => (x.share > p.spots[a].share ? j : a), 0);
+    const s = this.srcs[i * SPOTS + mainJ];
+    const relAz = (az: number) => Math.round(((((az - this.yaw + 180) % 360) + 360) % 360) - 180);
     const rel = s.g.position.clone().applyQuaternion(inv);
     const az = Math.round((Math.atan2(rel.x, -rel.z) * 180) / Math.PI);
     const el = Math.round((Math.atan2(rel.y - 0.15, Math.hypot(rel.x, rel.z)) * 180) / Math.PI);
@@ -273,6 +302,7 @@ export class SpaceScene {
       x: s.g.position.x, y: -s.g.position.z, z: s.g.position.y,
       source: fx?.playing ? "file" : this.live ? "live" : "none", playing: !!fx?.playing,
       time: fx?.buffer ? ((fx.playing ? fx.ctx.currentTime - fx.startAt : fx.offset) % fx.buffer.duration) : 0, duration: fx?.buffer?.duration ?? 0, fileName: fx?.name ?? "",
+      spots: p.spots.filter(x => x.share > 0.05 && x.level > 0.03).sort((a, c) => c.share - a.share).map(x => ({ heard: heardFrom(relAz(x.az)), share: x.share, kind: x.kind })),
     });
   }
 

@@ -110,6 +110,18 @@ export default function SpacePanel({ an, st }: { an: LiveAnalyser | null; st: Li
               <span className="w-3 h-3 rounded-full" style={{ background: read?.color ?? "var(--text-muted)" }} />{read?.name ?? "—"}
             </div>
             <Row k="Heard from" v={read?.heard ?? "—"} />
+            {read && read.spots.length > 1 && (
+              <div className="flex flex-col gap-1 py-1.5 border-b" style={{ borderColor: "var(--border)" }}>
+                <span className="text-xs" style={{ color: "var(--text-muted)" }}>Spread across {read.spots.length} places</span>
+                {read.spots.map((x, j) => (
+                  <div key={j} className="flex items-center gap-2 text-[11px]">
+                    <span className="w-20 font-semibold">{x.heard}</span>
+                    <span className="flex-1 h-1 rounded-full overflow-hidden" style={{ background: "var(--border)" }}><span className="block h-full" style={{ width: `${Math.round(x.share * 100)}%`, background: read.color }} /></span>
+                    <span className="w-14 text-right" style={{ color: "var(--text-muted)" }}>{x.kind === "wide" ? "wide" : x.kind === "behind" ? "phase" : `${Math.round(x.share * 100)}%`}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <Row k="Azimuth (X)" v={read ? `${read.az > 0 ? "+" : ""}${read.az}°` : "—"} />
             <Row k="Elevation (Z)" v={read ? `${read.el > 0 ? "+" : ""}${read.el}°` : "—"} />
             <Row k="Distance (Y)" v={read ? `${read.dist.toFixed(2)} m` : "—"} />
@@ -157,7 +169,7 @@ export default function SpacePanel({ an, st }: { an: LiveAnalyser | null; st: Li
 
       <p className="text-[11px] mt-2 flex items-start gap-1.5" style={{ color: "var(--text-muted)" }}>
         <Info size={12} className="mt-0.5 shrink-0" />
-        Placed live from your mix, band by band: left/right from the level difference, width and &ldquo;behind&rdquo; from how alike the two channels are, depth from punch vs wash, height from pitch and width. A stereo mix has no real height or rear channels, so those are how it&rsquo;s perceived. Live sound is only shown here — your DAW plays it. A loaded song plays here and never leaves this computer.
+        Placed live from your mix, slice by slice across the spectrum, so parts in the same band that are panned apart get their own lights: left/right from the level difference, wide sound to both sides and out-of-phase sound behind, depth from punch vs wash, height from pitch and width. A stereo mix has no real height or rear channels, so those are how it&rsquo;s perceived. Live sound is only shown here — your DAW plays it. A loaded song plays here and never leaves this computer.
       </p>
     </section>
   );

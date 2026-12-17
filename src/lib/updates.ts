@@ -20,6 +20,7 @@ export const RELEASES: Release[] = [
         points: [
           "A new 3D Space tab in Mix Doctor Live puts a listener's head in the middle of your mix and shows each part — sub, bass, mids, vocal range, presence, air — as a light around it: left and right, front and back, and how high.",
           "Turn or tilt the head, or switch on Head tracking, and the panel tells you where each part is heard from at that angle.",
+          "Parts that share a range but are panned apart — a guitar on the left, keys on the right — each get their own light, wide sounds spread to both sides and out-of-phase sound shows behind you. With headphones, a loaded song now plays as wide as the mix really is.",
           "Try your mix in a studio, small room, concert hall, open space or cathedral, and see the Stereo, 5.1, 7.1 and Dolby Atmos speaker layouts around you.",
           "Load a song to play it there: with Binaural and headphones you hear each part come from its place, and hear it move as you turn the head. Your song stays on your computer.",
         ],
